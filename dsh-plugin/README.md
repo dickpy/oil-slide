@@ -7,7 +7,7 @@ DeepSeek Harness (`dsh`) plugin for **Oil Slide (`oil-slide`)**.
 Use DeepSeek Harness 0.2.1-rc.2 or later in the 0.2 series. Replace `web` with your profile name if needed, then restart Harness to open the Oil Slide panel.
 
 ```bash
-dsh plugin --profile web add dsh-oil-slide@0.2.0
+dsh plugin --profile web add "github:oil-oil/oil-slide#path:/dsh-plugin"
 ```
 
 ## What It Provides
@@ -40,4 +40,4 @@ pnpm sync:assets
 pnpm check
 ```
 
-Packaging runs `scripts/sync-assets.mjs` to bundle `oil-slide` skill files and brand assets into `bundled-assets/` (gitignored).
+`pnpm release:build` runs `scripts/sync-assets.mjs` and the build, writing `bundled-assets/` (the `oil-slide` skill and brand assets) and `lib/`. Both are committed so the plugin installs straight from GitHub with no build step; rerun it and commit after changing the skill or the plugin source.

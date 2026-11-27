@@ -37,7 +37,7 @@ npx skills add oil-oil/oil-slide
 安装后重启 Harness，就能在右侧的 Oil Slide 面板查看设计稿、预览幻灯片和导出 PPTX。如果你用的是其他 profile，把 `web` 换成对应名称。
 
 ```bash
-dsh plugin --profile web add dsh-oil-slide@0.2.0
+dsh plugin --profile web add "github:oil-oil/oil-slide#path:/dsh-plugin"
 ```
 
 Oil Slide 网页工作台将在后续上线。

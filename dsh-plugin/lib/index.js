@@ -1,0 +1,1402 @@
+import Schema from "@deepseek-ai/schemastery";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
+import path, { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { homedir } from "node:os";
+import { z } from "zod";
+import { BUNDLED_SKILL_RANK } from "@deepseek-ai/dsh-skill";
+import { defineTool } from "@deepseek-ai/dsh-tools";
+// src/host/assets.ts
+const MIME_BY_EXT$1 = {
+	".webp": "image/webp",
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".svg": "image/svg+xml"
+};
+const brandCache = /* @__PURE__ */ new Map();
+/**
+* Find the dsh-plugin package root starting from the executing module directory.
+*/
+function findPluginRoot(fromUrl = import.meta.url) {
+	let cursor = dirname(fileURLToPath(fromUrl));
+	for (let depth = 0; depth < 6; depth += 1) {
+		if (existsSync(join(cursor, "package.json"))) return cursor;
+		const parent = dirname(cursor);
+		if (parent === cursor) break;
+		cursor = parent;
+	}
+	return resolve(dirname(fileURLToPath(fromUrl)), "..");
+}
+/**
+* Single-source asset resolution:
+* 1. Dev/monorepo mode: resolves directly from parent repo (`../oil-slide`, `./assets`).
+* 2. Packed/installed mode: falls back to `bundled-assets/` produced by `scripts/sync-assets.mjs`.
+*/
+function resolvePluginAssets(options) {
+	const pluginRoot = resolve(options?.pluginRoot ?? findPluginRoot());
+	const parentRepo = resolve(pluginRoot, "..");
+	const monoSkillDir = join(parentRepo, "oil-slide");
+	const monoSkillFile = join(monoSkillDir, "SKILL.md");
+	const monoBrandDir = join(pluginRoot, "assets");
+	const bundledRoot = join(pluginRoot, "bundled-assets");
+	const bundledSkillDir = join(bundledRoot, "skill");
+	const bundledSkillFile = join(bundledSkillDir, "SKILL.md");
+	const bundledBrandDir = join(bundledRoot, "brand");
+	const hasMonorepo = existsSync(monoSkillFile) && existsSync(monoBrandDir);
+	const hasBundled = existsSync(bundledSkillFile) && existsSync(bundledBrandDir);
+	if (options?.preferBundled === true && hasBundled) return {
+		mode: "bundled",
+		pluginRoot,
+		repoRoot: hasMonorepo ? parentRepo : null,
+		skillDir: bundledSkillDir,
+		skillFile: bundledSkillFile,
+		scriptsDir: join(bundledSkillDir, "scripts"),
+		brandDir: bundledBrandDir
+	};
+	if (hasMonorepo) return {
+		mode: "monorepo",
+		pluginRoot,
+		repoRoot: parentRepo,
+		skillDir: monoSkillDir,
+		skillFile: monoSkillFile,
+		scriptsDir: join(monoSkillDir, "scripts"),
+		brandDir: monoBrandDir
+	};
+	if (hasBundled) return {
+		mode: "bundled",
+		pluginRoot,
+		repoRoot: null,
+		skillDir: bundledSkillDir,
+		skillFile: bundledSkillFile,
+		scriptsDir: join(bundledSkillDir, "scripts"),
+		brandDir: bundledBrandDir
+	};
+	throw new Error(`dsh-oil-slide assets not found. Checked monorepo (${monoSkillFile}) and bundled (${bundledSkillFile}). Run "pnpm sync:assets" before packaging.`);
+}
+async function readFileAsDataUrl(absPath) {
+	if (!existsSync(absPath)) return "";
+	const ext = extname(absPath).toLowerCase();
+	return `data:${MIME_BY_EXT$1[ext] ?? "application/octet-stream"};base64,${(await readFile(absPath)).toString("base64")}`;
+}
+async function loadBrandAssets(brandDir) {
+	const cached = brandCache.get(brandDir);
+	if (cached !== void 0) return cached;
+	const result = { markDataUrl: await readFileAsDataUrl(join(brandDir, "oil-slide-mark-512.png")) };
+	brandCache.set(brandDir, result);
+	return result;
+}
+// src/host/decks.ts
+const IGNORED_DIRS = /* @__PURE__ */ new Set([
+	".git",
+	".next",
+	".venv",
+	".cache",
+	".oil-ppt",
+	"node_modules",
+	"__pycache__",
+	"oil-slide",
+	"dsh-plugin",
+	"bundled-assets",
+	"landing",
+	"research",
+	"evals",
+	"tests",
+	"docs",
+	"scripts"
+]);
+const IMAGE_EXTENSIONS = /* @__PURE__ */ new Set([
+	".png",
+	".webp",
+	".jpg",
+	".jpeg",
+	".svg",
+	".gif"
+]);
+const MIME_BY_EXT = {
+	".png": "image/png",
+	".webp": "image/webp",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".svg": "image/svg+xml",
+	".gif": "image/gif"
+};
+const MAX_IMAGE_BYTES = 15728640;
+const MAX_SCAN_DEPTH = 3;
+function toPosix$1(p) {
+	return p.split(sep).join("/");
+}
+function assertAbsoluteWorkspace(workspaceRoot) {
+	const trimmed = workspaceRoot.trim();
+	if (trimmed === "" || !isAbsolute(trimmed)) throw new Error(`Invalid workspaceRoot (must be an absolute path): "${workspaceRoot}"`);
+	if (trimmed.includes("\0")) throw new Error("Invalid workspaceRoot containing NUL byte");
+	return resolve(trimmed);
+}
+/**
+* Resolve a workspace-relative path and guarantee containment inside `workspaceRoot`,
+* defending against `..` traversal and symlink escapes.
+*/
+async function resolveConfinedWorkspacePath(workspaceRoot, relPath) {
+	const normalizedRoot = assertAbsoluteWorkspace(workspaceRoot);
+	const cleaned = relPath.replace(/\\/g, "/").trim();
+	if (cleaned === "" || cleaned.includes("\0") || cleaned.startsWith("/")) throw new Error(`Invalid workspace-relative path: "${relPath}"`);
+	const realRoot = await realpath(normalizedRoot);
+	const candidate = resolve(realRoot, cleaned);
+	if (candidate !== realRoot && !candidate.startsWith(`${realRoot}${sep}`)) throw new Error(`Path escapes workspace: "${relPath}"`);
+	if (existsSync(candidate)) {
+		const realTarget = await realpath(candidate);
+		if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${sep}`)) throw new Error(`Symlink escapes workspace: "${relPath}"`);
+		return realTarget;
+	}
+	return candidate;
+}
+function parseSlideNumber(filename) {
+	const match = filename.match(/(?:^|[_-])(?:s|slide)[_-]?0*(\d+)/i);
+	if (match?.[1] !== void 0) {
+		const parsed = Number.parseInt(match[1], 10);
+		return Number.isFinite(parsed) ? parsed : null;
+	}
+	const leading = filename.match(/^0*(\d+)[_.-]/);
+	if (leading?.[1] !== void 0) {
+		const parsed = Number.parseInt(leading[1], 10);
+		return Number.isFinite(parsed) ? parsed : null;
+	}
+	return null;
+}
+function isOverviewFilename(filename) {
+	const lower = filename.toLowerCase();
+	return lower.includes("2x2") || lower.includes("overview") || lower.includes("contact-sheet") || lower.includes("grid");
+}
+function isIgnoredAuxImage(filename) {
+	const lower = filename.toLowerCase();
+	return lower.includes("style-swatch") || lower.includes("bg-plate") || lower.includes("brand-ref") || lower === "s1-ref.jpg" || lower.endsWith("-ref.jpg") || lower.endsWith("-ref.png");
+}
+function isIgnoredSlideRelPath(relPath) {
+	const normalized = relPath.replace(/\\/g, "/").toLowerCase();
+	return /(?:^|\/)assets\/media\/(?:research|derived)(?:\/|$)/.test(normalized);
+}
+function labelForSlide(filename, slideNumber, kind) {
+	if (kind === "overview") return "2×2 总览";
+	if (kind === "verify") return filename.replace(/\.[^.]+$/, "");
+	if (slideNumber !== null) return `第 ${slideNumber} 页`;
+	return filename.replace(/\.[^.]+$/, "");
+}
+async function listImagesInDir(workspaceRoot, dirPath, forceKind) {
+	if (!existsSync(dirPath)) return [];
+	const entries = await readdir(dirPath, { withFileTypes: true }).catch(() => []);
+	const items = [];
+	for (const entry of entries) {
+		if (!entry.isFile()) continue;
+		const ext = extname(entry.name).toLowerCase();
+		if (!IMAGE_EXTENSIONS.has(ext) || ext === ".svg") continue;
+		if (forceKind === void 0 && isIgnoredAuxImage(entry.name)) continue;
+		const abs = join(dirPath, entry.name);
+		const relPath = toPosix$1(relative(workspaceRoot, abs));
+		if (isIgnoredSlideRelPath(relPath)) continue;
+		const info = await stat(abs).catch(() => null);
+		if (info === null) continue;
+		const kind = forceKind === "verify" ? "verify" : isOverviewFilename(entry.name) ? "overview" : "slide";
+		const slideNumber = kind === "slide" ? parseSlideNumber(entry.name) : null;
+		items.push({
+			name: entry.name,
+			relPath,
+			label: labelForSlide(entry.name, slideNumber, kind),
+			slideNumber,
+			kind,
+			sizeBytes: info.size,
+			mtimeMs: info.mtimeMs
+		});
+	}
+	items.sort((a, b) => {
+		if (a.slideNumber !== null && b.slideNumber !== null && a.slideNumber !== b.slideNumber) return a.slideNumber - b.slideNumber;
+		if (a.slideNumber !== null && b.slideNumber === null) return -1;
+		if (a.slideNumber === null && b.slideNumber !== null) return 1;
+		return a.name.localeCompare(b.name, void 0, { numeric: true });
+	});
+	return items;
+}
+async function findPptxInDist(workspaceRoot, deckDir) {
+	const distDir = join(deckDir, "dist");
+	if (!existsSync(distDir)) return null;
+	const entries = await readdir(distDir, { withFileTypes: true }).catch(() => []);
+	const pptxFiles = [];
+	for (const entry of entries) {
+		if (!entry.isFile() || extname(entry.name).toLowerCase() !== ".pptx") continue;
+		if (entry.name.startsWith("~$")) continue;
+		const abs = join(distDir, entry.name);
+		const info = await stat(abs).catch(() => null);
+		if (info === null) continue;
+		pptxFiles.push({
+			relPath: toPosix$1(relative(workspaceRoot, abs)),
+			mtimeMs: info.mtimeMs,
+			preferred: entry.name === "deck.pptx"
+		});
+	}
+	if (pptxFiles.length === 0) return null;
+	pptxFiles.sort((a, b) => {
+		if (a.mtimeMs !== b.mtimeMs) return b.mtimeMs - a.mtimeMs;
+		if (a.preferred !== b.preferred) return a.preferred ? -1 : 1;
+		return a.relPath.localeCompare(b.relPath);
+	});
+	const top = pptxFiles[0];
+	return top !== void 0 ? {
+		relPath: top.relPath,
+		mtimeMs: top.mtimeMs
+	} : null;
+}
+async function inspectDeckDir(workspaceRoot, deckDir) {
+	const refDirs = [join(deckDir, "assets", "reference"), join(deckDir, "reference")];
+	let rawRefImages = [];
+	for (const refDir of refDirs) {
+		const found = await listImagesInDir(workspaceRoot, refDir);
+		if (found.length > 0) {
+			rawRefImages = found;
+			break;
+		}
+	}
+	const htmlAbs = join(deckDir, "web", "index.html");
+	const htmlInfo = existsSync(htmlAbs) ? await stat(htmlAbs).catch(() => null) : null;
+	const pptx = await findPptxInDist(workspaceRoot, deckDir);
+	if (rawRefImages.length === 0 && htmlInfo === null && pptx === null) return null;
+	const overview = rawRefImages.find((img) => img.kind === "overview") ?? null;
+	const slides = rawRefImages.filter((img) => img.kind === "slide");
+	const verifyImages = await listImagesInDir(workspaceRoot, join(deckDir, "verify"), "verify");
+	const rel = toPosix$1(relative(workspaceRoot, deckDir));
+	const relPath = rel === "" ? "." : rel;
+	const name = relPath === "." ? basename(workspaceRoot) : basename(deckDir);
+	const mtimes = [];
+	for (const img of rawRefImages) mtimes.push(img.mtimeMs);
+	for (const img of verifyImages) mtimes.push(img.mtimeMs);
+	if (htmlInfo !== null) mtimes.push(htmlInfo.mtimeMs);
+	if (pptx !== null) mtimes.push(pptx.mtimeMs);
+	const latestMs = mtimes.length > 0 ? Math.max(...mtimes) : Date.now();
+	const htmlRelPath = htmlInfo !== null ? toPosix$1(relative(workspaceRoot, htmlAbs)) : null;
+	const pptxRelPath = pptx?.relPath ?? null;
+	const pptxStale = htmlInfo !== null && pptx !== null ? htmlInfo.mtimeMs > pptx.mtimeMs + 1e3 : false;
+	return {
+		id: relPath,
+		name,
+		relPath,
+		absPath: deckDir,
+		slides,
+		overview,
+		verifyImages,
+		htmlRelPath,
+		pptxRelPath,
+		htmlUpdatedAt: htmlInfo !== null ? new Date(htmlInfo.mtimeMs).toISOString() : null,
+		pptxUpdatedAt: pptx !== null ? new Date(pptx.mtimeMs).toISOString() : null,
+		pptxStale,
+		updatedAt: new Date(latestMs).toISOString()
+	};
+}
+/**
+* Scan workspace root and nested folders (up to depth 3) for Oil Slide decks.
+*/
+async function scanWorkspaceDecks(workspaceRoot) {
+	const root = assertAbsoluteWorkspace(workspaceRoot);
+	if (!existsSync(root)) return [];
+	const found = [];
+	const visited = /* @__PURE__ */ new Set();
+	async function walk(dir, depth) {
+		if (visited.has(dir)) return;
+		visited.add(dir);
+		const deck = await inspectDeckDir(root, dir);
+		if (deck !== null) {
+			found.push(deck);
+			if (dir !== root) return;
+		}
+		if (depth >= MAX_SCAN_DEPTH) return;
+		const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+		for (const entry of entries) {
+			if (!entry.isDirectory()) continue;
+			if (entry.name.startsWith(".") || IGNORED_DIRS.has(entry.name)) continue;
+			if (entry.name === "assets" || entry.name === "reference" || entry.name === "media" || entry.name === "derived" || entry.name === "web" || entry.name === "dist" || entry.name === "verify" || entry.name === "brand" || entry.name === "plates" || entry.name === "spec") continue;
+			await walk(join(dir, entry.name), depth + 1);
+		}
+	}
+	await walk(root, 0);
+	found.sort((a, b) => {
+		const tDiff = Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+		if (tDiff !== 0) return tDiff;
+		return a.relPath.localeCompare(b.relPath);
+	});
+	return found;
+}
+async function readWorkspaceImageDataUrl(workspaceRoot, relPath) {
+	try {
+		const absPath = await resolveConfinedWorkspacePath(workspaceRoot, relPath);
+		if (!existsSync(absPath)) return {
+			found: false,
+			relPath,
+			mime: "",
+			dataUrl: "",
+			error: "File not found"
+		};
+		const ext = extname(absPath).toLowerCase();
+		const mime = MIME_BY_EXT[ext];
+		if (mime === void 0) return {
+			found: false,
+			relPath,
+			mime: "",
+			dataUrl: "",
+			error: "Unsupported image extension"
+		};
+		const info = await stat(absPath);
+		if (!info.isFile() || info.size > MAX_IMAGE_BYTES) return {
+			found: false,
+			relPath,
+			mime: "",
+			dataUrl: "",
+			error: "File is not a readable image under 15MB"
+		};
+		return {
+			found: true,
+			relPath,
+			mime,
+			dataUrl: `data:${mime};base64,${(await readFile(absPath)).toString("base64")}`
+		};
+	} catch (error) {
+		return {
+			found: false,
+			relPath,
+			mime: "",
+			dataUrl: "",
+			error: error instanceof Error ? error.message : String(error)
+		};
+	}
+}
+function isExternalOrSpecialUrl(raw) {
+	const s = raw.trim();
+	return s === "" || s.startsWith("#") || s.startsWith("data:") || s.startsWith("blob:") || s.startsWith("http://") || s.startsWith("https://") || s.startsWith("//");
+}
+async function resolveConfinedDeckAsset(deckRealRoot, baseDir, rawRef) {
+	const cleaned = rawRef.split(/[?#]/)[0]?.trim() ?? "";
+	if (cleaned === "" || cleaned.includes("\0") || isExternalOrSpecialUrl(cleaned)) return null;
+	const candidate = resolve(baseDir, cleaned);
+	if (candidate !== deckRealRoot && !candidate.startsWith(`${deckRealRoot}${sep}`)) return null;
+	if (!existsSync(candidate)) return null;
+	const realTarget = await realpath(candidate).catch(() => null);
+	if (realTarget === null) return null;
+	if (realTarget !== deckRealRoot && !realTarget.startsWith(`${deckRealRoot}${sep}`)) return null;
+	return realTarget;
+}
+async function inlineAssetUrl(deckRealRoot, baseDir, rawRef, cache) {
+	const realTarget = await resolveConfinedDeckAsset(deckRealRoot, baseDir, rawRef);
+	if (realTarget === null) return null;
+	const cached = cache.get(realTarget);
+	if (cached !== void 0) return cached;
+	const ext = extname(realTarget).toLowerCase();
+	const mime = MIME_BY_EXT[ext];
+	if (mime === void 0) return null;
+	const info = await stat(realTarget).catch(() => null);
+	if (info === null || !info.isFile() || info.size > MAX_IMAGE_BYTES) return null;
+	const dataUrl = `data:${mime};base64,${(await readFile(realTarget)).toString("base64")}`;
+	cache.set(realTarget, dataUrl);
+	return dataUrl;
+}
+async function rewriteCssAssetUrls(cssText, deckRealRoot, cssDir, cache) {
+	const matches = [...cssText.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)];
+	if (matches.length === 0) return cssText;
+	let out = "";
+	let cursor = 0;
+	for (const m of matches) {
+		const start = m.index ?? 0;
+		const full = m[0];
+		const quote = m[1] || "\"";
+		const rawUrl = m[2] ?? "";
+		out += cssText.slice(cursor, start);
+		const inlined = await inlineAssetUrl(deckRealRoot, cssDir, rawUrl, cache);
+		out += inlined !== null ? `url(${quote}${inlined}${quote})` : full;
+		cursor = start + full.length;
+	}
+	out += cssText.slice(cursor);
+	return out;
+}
+/**
+* Read a deck's `web/index.html` and inline all local stylesheets and images
+* (confined strictly within the deck directory) into self-contained `data:` URIs
+* so live HTML slides render identically in both `dsh web` and `DSH Desktop`.
+*/
+async function readDeckHtmlPreview(workspaceRoot, deckRelPath) {
+	const normalizedDeck = deckRelPath.trim() === "" ? "." : deckRelPath.trim();
+	const root = assertAbsoluteWorkspace(workspaceRoot);
+	const deckAbs = normalizedDeck === "." ? root : await resolveConfinedWorkspacePath(root, normalizedDeck);
+	const deckRealRoot = await realpath(deckAbs);
+	const htmlAbs = join(deckRealRoot, "web", "index.html");
+	const htmlRelPath = toPosix$1(relative(root, htmlAbs));
+	if (!existsSync(htmlAbs)) return {
+		found: false,
+		deckRelPath: normalizedDeck,
+		htmlRelPath,
+		slideCount: 0,
+		html: "",
+		error: `Missing HTML deck entry: ${htmlRelPath}`
+	};
+	const htmlDir = dirname(htmlAbs);
+	const assetCache = /* @__PURE__ */ new Map();
+	let html = await readFile(htmlAbs, "utf8");
+	const linkMatches = [...html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi)];
+	for (const m of linkMatches) {
+		const tag = m[0];
+		const href = tag.match(/\bhref=(["'])([^"']+)\1/i)?.[2];
+		if (href === void 0 || isExternalOrSpecialUrl(href)) continue;
+		const cssAbs = await resolveConfinedDeckAsset(deckRealRoot, htmlDir, href);
+		if (cssAbs === null || extname(cssAbs).toLowerCase() !== ".css") continue;
+		const cssRaw = await readFile(cssAbs, "utf8").catch(() => null);
+		if (cssRaw === null) continue;
+		const cssRewritten = await rewriteCssAssetUrls(cssRaw, deckRealRoot, dirname(cssAbs), assetCache);
+		html = html.replace(tag, `<style data-inlined-href="${href}">${cssRewritten}</style>`);
+	}
+	html = await rewriteCssAssetUrls(html, deckRealRoot, htmlDir, assetCache);
+	const attrMatches = [...html.matchAll(/\b(src|poster|xlink:href|href)=(["'])([^"']+)\2/gi)];
+	if (attrMatches.length > 0) {
+		let rebuilt = "";
+		let cursor = 0;
+		for (const m of attrMatches) {
+			const start = m.index ?? 0;
+			const full = m[0];
+			const attrName = m[1] ?? "src";
+			const quote = m[2] ?? "\"";
+			const rawUrl = m[3] ?? "";
+			rebuilt += html.slice(cursor, start);
+			const ext = extname((rawUrl.split(/[?#]/)[0] ?? "").trim()).toLowerCase();
+			if (IMAGE_EXTENSIONS.has(ext) && !isExternalOrSpecialUrl(rawUrl)) {
+				const inlined = await inlineAssetUrl(deckRealRoot, htmlDir, rawUrl, assetCache);
+				rebuilt += inlined !== null ? `${attrName}=${quote}${inlined}${quote}` : full;
+			} else rebuilt += full;
+			cursor = start + full.length;
+		}
+		rebuilt += html.slice(cursor);
+		html = rebuilt;
+	}
+	html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+	return {
+		found: true,
+		deckRelPath: normalizedDeck,
+		htmlRelPath,
+		slideCount: html.match(/class=(["'])[^"']*\bslide\b[^"']*\1/gi)?.length ?? 0,
+		html
+	};
+}
+// src/host/credentials.ts
+const IMAGE_TOKEN_REFS = ["OIL_SLIDE_TOKEN", "OIL_TOKEN"];
+const OIL_SLIDE_CONFIG_LABEL = "oil-slide/config.json";
+function resolveOilSlideConfigPath(options = {}) {
+	const env = options.env ?? process.env;
+	const platform = options.platform ?? process.platform;
+	const home = options.homeDir ?? homedir();
+	const p = platform === "win32" ? path.win32 : path.posix;
+	const root = platform === "win32" ? env.APPDATA?.trim() || p.join(home, "AppData", "Roaming") : env.XDG_CONFIG_HOME?.trim() || p.join(home, ".config");
+	return p.join(root, "oil-slide", "config.json");
+}
+function getCredentialsService(ctx) {
+	const value = ctx?.get?.("credentials");
+	if (typeof value !== "object" || value === null) return void 0;
+	const candidate = value;
+	if (typeof candidate.resolve !== "function" || typeof candidate.describe !== "function") return;
+	return candidate;
+}
+/**
+* Inspect whether Oil Slide image credentials are available, in precedence order:
+* OIL_SLIDE_TOKEN, OIL_TOKEN (via DSH Credentials or env), then oil-slide/config.json
+* (file existence only). Never reads or returns secret plaintext.
+*/
+async function inspectImageTokenStatus(ctx, options = {}) {
+	const env = options.env ?? process.env;
+	const credentials = getCredentialsService(ctx);
+	const foundKeys = [];
+	const sources = /* @__PURE__ */ new Set();
+	for (const ref of IMAGE_TOKEN_REFS) {
+		let foundInCredentials = false;
+		if (credentials !== void 0) try {
+			const info = await credentials.describe(ref);
+			if (info.configured) {
+				foundKeys.push(ref);
+				sources.add(info.source ?? "dsh-credentials");
+				foundInCredentials = true;
+			}
+		} catch {}
+		if (!foundInCredentials) {
+			const envVal = env[ref]?.trim();
+			if (envVal !== void 0 && envVal !== "") {
+				foundKeys.push(ref);
+				sources.add("env");
+			}
+		}
+	}
+	const configPath = resolveOilSlideConfigPath(options);
+	try {
+		if ((await stat(configPath)).isFile()) {
+			foundKeys.push(OIL_SLIDE_CONFIG_LABEL);
+			sources.add("config-file");
+		}
+	} catch {}
+	return {
+		configured: foundKeys.length > 0,
+		foundKeys,
+		source: sources.size > 0 ? [...sources].join(", ") : "none"
+	};
+}
+// src/host/doctor.ts
+const execFileAsync$1 = promisify(execFile);
+const REQUIRED_SCRIPTS = [
+	"html_to_pptx.py",
+	"deck_shell.py",
+	"measure_slide_layout.py",
+	"prepare_plate.py",
+	"verify_deck.py"
+];
+const PYTHON_PROBE_SCRIPT = `
+import json, sys, os
+out = {
+  "version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+  "major": sys.version_info.major,
+  "minor": sys.version_info.minor,
+  "pillow": False,
+  "pptx": False,
+  "playwright": False,
+  "chromiumPath": None,
+}
+try:
+  import PIL
+  out["pillow"] = True
+except Exception:
+  pass
+try:
+  import pptx
+  out["pptx"] = True
+except Exception:
+  pass
+try:
+  import playwright
+  out["playwright"] = True
+  from playwright.sync_api import sync_playwright
+  try:
+    with sync_playwright() as p:
+      exe = p.chromium.executable_path
+      if exe and os.path.exists(exe):
+        out["chromiumPath"] = exe
+  except Exception:
+    pass
+except Exception:
+  pass
+print(json.dumps(out))
+`.trim();
+function candidatePythonBins(assets) {
+	const list = [];
+	const envPy = (process.env.OIL_SLIDE_PYTHON || process.env.OIL_PPT_PYTHON)?.trim();
+	if (envPy !== void 0 && envPy !== "") list.push(envPy);
+	if (assets.repoRoot !== null) {
+		const venvPy = join(assets.repoRoot, ".venv", "bin", "python");
+		if (existsSync(venvPy)) list.push(venvPy);
+	}
+	list.push("python3", "python");
+	return [...new Set(list)];
+}
+async function probePython(bin, signal) {
+	try {
+		const { stdout } = await execFileAsync$1(bin, ["-c", PYTHON_PROBE_SCRIPT], {
+			timeout: 8e3,
+			signal
+		});
+		const parsed = JSON.parse(stdout.trim());
+		if (typeof parsed.version === "string") return parsed;
+		return null;
+	} catch {
+		return null;
+	}
+}
+async function resolveBestPython(assets, signal) {
+	let fallback = null;
+	for (const bin of candidatePythonBins(assets)) {
+		const probe = await probePython(bin, signal);
+		if (probe === null) continue;
+		if ((probe.major > 3 || probe.major === 3 && probe.minor >= 10) && probe.pillow && probe.pptx && probe.playwright) return {
+			bin,
+			probe
+		};
+		if (fallback === null) fallback = {
+			bin,
+			probe
+		};
+	}
+	return fallback;
+}
+async function runEnvironmentDoctor(options) {
+	const { assets, ctx, signal, env, platform, homeDir } = options;
+	const checks = [];
+	const missingScripts = REQUIRED_SCRIPTS.filter((name) => !existsSync(join(assets.scriptsDir, name)));
+	checks.push(missingScripts.length === 0 ? {
+		id: "scripts",
+		label: "oil-slide 脚本",
+		status: "ok",
+		detail: `已就绪（${assets.mode} 模式，${REQUIRED_SCRIPTS.length} 个核心脚本）`
+	} : {
+		id: "scripts",
+		label: "oil-slide 脚本",
+		status: "missing",
+		detail: `缺少脚本: ${missingScripts.join(", ")}`,
+		fixHint: "请检查 oil-slide/scripts/ 或重新执行 pnpm sync:assets"
+	});
+	const py = await resolveBestPython(assets, signal);
+	if (py === null) {
+		checks.push({
+			id: "python",
+			label: "Python 3.10+",
+			status: "missing",
+			detail: "未检测到可用 Python 3.10+ 运行时",
+			fixHint: "安装 Python 3.10+ 或设置环境变量 OIL_PPT_PYTHON"
+		});
+		checks.push({
+			id: "python-deps",
+			label: "Pillow / python-pptx / Playwright",
+			status: "missing",
+			detail: "因缺少 Python 运行时跳过依赖检查",
+			fixHint: "pip install pillow python-pptx playwright && playwright install chromium"
+		});
+	} else {
+		const pyOk = py.probe.major > 3 || py.probe.major === 3 && py.probe.minor >= 10;
+		checks.push({
+			id: "python",
+			label: "Python 3.10+",
+			status: pyOk ? "ok" : "warn",
+			detail: `Python ${py.probe.version} (${py.bin})`,
+			...pyOk ? {} : { fixHint: "建议升级至 Python 3.10+" }
+		});
+		const missingLibs = [];
+		if (!py.probe.pillow) missingLibs.push("Pillow");
+		if (!py.probe.pptx) missingLibs.push("python-pptx");
+		if (!py.probe.playwright) missingLibs.push("playwright");
+		if (missingLibs.length > 0) checks.push({
+			id: "python-deps",
+			label: "渲染与 PPTX 依赖",
+			status: "missing",
+			detail: `缺少: ${missingLibs.join(", ")}`,
+			fixHint: `${py.bin} -m pip install pillow python-pptx playwright && ${py.bin} -m playwright install chromium`
+		});
+		else if (py.probe.chromiumPath === null) checks.push({
+			id: "python-deps",
+			label: "渲染与 PPTX 依赖",
+			status: "warn",
+			detail: "Pillow / python-pptx / playwright 已安装，但未找到 Chromium 浏览器",
+			fixHint: `${py.bin} -m playwright install chromium`
+		});
+		else checks.push({
+			id: "python-deps",
+			label: "渲染与 PPTX 依赖",
+			status: "ok",
+			detail: "Pillow、python-pptx、Playwright & Chromium 均已就绪"
+		});
+	}
+	const token = await inspectImageTokenStatus(ctx, {
+		env,
+		platform,
+		homeDir
+	});
+	checks.push(token.configured ? {
+		id: "token",
+		label: "Oil Slide 生图登录",
+		status: "ok",
+		detail: `已检测到 ${token.foundKeys.join(", ")}（来源：${token.source}；若宿主自带生图工具也可直接使用）`
+	} : {
+		id: "token",
+		label: "Oil Slide 生图登录",
+		status: "warn",
+		detail: "未检测到 OIL_SLIDE_TOKEN、OIL_TOKEN 或本机 oil-slide/config.json（可选：若宿主自带生图工具则无需登录）",
+		fixHint: "运行 node <skill>/scripts/oiloil-image.mjs login（或使用宿主自带的生图工具）"
+	});
+	return {
+		ok: checks.every((c) => c.status !== "missing"),
+		pythonBin: py?.bin ?? null,
+		skillDir: assets.skillDir,
+		checks
+	};
+}
+// src/host/compiler.ts
+const execFileAsync = promisify(execFile);
+function toPosix(p) {
+	return p.split(sep).join("/");
+}
+function trimLog(text, maxChars = 4e3) {
+	if (text.length <= maxChars) return text;
+	return `…(truncated)\n${text.slice(-maxChars)}`;
+}
+async function compileDeckToPptx(options) {
+	const started = Date.now();
+	const root = assertAbsoluteWorkspace(options.workspaceRoot);
+	const normalizedDeckRel = options.deckRelPath.trim() === "" ? "." : options.deckRelPath.trim();
+	const deckAbs = normalizedDeckRel === "." ? root : await resolveConfinedWorkspacePath(root, normalizedDeckRel);
+	const htmlAbs = join(deckAbs, "web", "index.html");
+	const defaultOutRel = normalizedDeckRel === "." ? "dist/deck.pptx" : `${normalizedDeckRel.replace(/\/+$/, "")}/dist/deck.pptx`;
+	const outAbs = await resolveConfinedWorkspacePath(root, options.outRelPath !== void 0 && options.outRelPath.trim() !== "" ? options.outRelPath.trim() : defaultOutRel);
+	const pptxRelPath = toPosix(relative(root, outAbs));
+	if (!existsSync(htmlAbs)) return {
+		ok: false,
+		deckRelPath: normalizedDeckRel,
+		htmlPath: htmlAbs,
+		outPath: outAbs,
+		pptxRelPath,
+		durationMs: Date.now() - started,
+		stdout: "",
+		stderr: "",
+		error: `Missing HTML deck entry: ${htmlAbs}`
+	};
+	const scriptPath = join(options.assets.scriptsDir, "html_to_pptx.py");
+	if (!existsSync(scriptPath)) return {
+		ok: false,
+		deckRelPath: normalizedDeckRel,
+		htmlPath: htmlAbs,
+		outPath: outAbs,
+		pptxRelPath,
+		durationMs: Date.now() - started,
+		stdout: "",
+		stderr: "",
+		error: `Missing compiler script: ${scriptPath}`
+	};
+	const py = await resolveBestPython(options.assets, options.signal);
+	if (py === null) return {
+		ok: false,
+		deckRelPath: normalizedDeckRel,
+		htmlPath: htmlAbs,
+		outPath: outAbs,
+		pptxRelPath,
+		durationMs: Date.now() - started,
+		stdout: "",
+		stderr: "",
+		error: "Python 3.10+ runtime not found. Run oil_slide_doctor for details."
+	};
+	await mkdir(dirname(outAbs), { recursive: true });
+	try {
+		const { stdout, stderr } = await execFileAsync(py.bin, [
+			scriptPath,
+			"--html",
+			htmlAbs,
+			"--out",
+			outAbs,
+			"--audit"
+		], {
+			cwd: deckAbs,
+			timeout: 18e4,
+			maxBuffer: 8388608,
+			signal: options.signal
+		});
+		return {
+			ok: true,
+			deckRelPath: normalizedDeckRel,
+			htmlPath: htmlAbs,
+			outPath: outAbs,
+			pptxRelPath,
+			durationMs: Date.now() - started,
+			stdout: trimLog(stdout),
+			stderr: trimLog(stderr)
+		};
+	} catch (error) {
+		const err = error;
+		return {
+			ok: false,
+			deckRelPath: normalizedDeckRel,
+			htmlPath: htmlAbs,
+			outPath: outAbs,
+			pptxRelPath,
+			durationMs: Date.now() - started,
+			stdout: trimLog(err.stdout ?? ""),
+			stderr: trimLog(err.stderr ?? ""),
+			error: err.message
+		};
+	}
+}
+// src/shared/schemas.ts
+const emptyRequestSchema = z.object({});
+const brandAssetsResultSchema = z.object({ markDataUrl: z.string() });
+const deckSlideInfoSchema = z.object({
+	name: z.string(),
+	relPath: z.string(),
+	label: z.string(),
+	slideNumber: z.number().nullable(),
+	kind: z.enum([
+		"slide",
+		"overview",
+		"verify"
+	]),
+	sizeBytes: z.number(),
+	mtimeMs: z.number()
+});
+const deckSummarySchema = z.object({
+	id: z.string(),
+	name: z.string(),
+	relPath: z.string(),
+	absPath: z.string(),
+	slides: z.array(deckSlideInfoSchema),
+	overview: deckSlideInfoSchema.nullable(),
+	verifyImages: z.array(deckSlideInfoSchema),
+	htmlRelPath: z.string().nullable(),
+	pptxRelPath: z.string().nullable(),
+	htmlUpdatedAt: z.string().nullable(),
+	pptxUpdatedAt: z.string().nullable(),
+	pptxStale: z.boolean(),
+	updatedAt: z.string()
+});
+const scanDecksRequestSchema = z.object({ workspaceRoot: z.string().optional() });
+const scanDecksResultSchema = z.object({
+	workspaceRoot: z.string().nullable(),
+	decks: z.array(deckSummarySchema)
+});
+const deckHtmlPreviewRequestSchema = z.object({
+	workspaceRoot: z.string().optional(),
+	deckRelPath: z.string()
+});
+const deckHtmlPreviewResultSchema = z.object({
+	found: z.boolean(),
+	deckRelPath: z.string(),
+	htmlRelPath: z.string(),
+	slideCount: z.number(),
+	html: z.string(),
+	error: z.string().optional()
+});
+const workspaceImageRequestSchema = z.object({
+	workspaceRoot: z.string().optional(),
+	relPath: z.string().min(1)
+});
+const workspaceImageResultSchema = z.object({
+	found: z.boolean(),
+	relPath: z.string(),
+	mime: z.string(),
+	dataUrl: z.string(),
+	error: z.string().optional()
+});
+const compileDeckPptxRequestSchema = z.object({
+	workspaceRoot: z.string().optional(),
+	deckRelPath: z.string(),
+	outRelPath: z.string().optional()
+});
+const compileDeckPptxResultSchema = z.object({
+	ok: z.boolean(),
+	deckRelPath: z.string(),
+	htmlPath: z.string(),
+	outPath: z.string(),
+	pptxRelPath: z.string(),
+	durationMs: z.number(),
+	stdout: z.string(),
+	stderr: z.string(),
+	error: z.string().optional()
+});
+const doctorRequestSchema = z.object({ workspaceRoot: z.string().optional() });
+const doctorCheckSchema = z.object({
+	id: z.string(),
+	label: z.string(),
+	status: z.enum([
+		"ok",
+		"warn",
+		"missing"
+	]),
+	detail: z.string(),
+	fixHint: z.string().optional()
+});
+const previewSignalSchema = z.object({
+	seq: z.number(),
+	deckRelPath: z.string().nullable(),
+	tab: z.enum([
+		"auto",
+		"canvas",
+		"reference"
+	]),
+	workspaceRoot: z.string().nullable(),
+	emittedAt: z.string()
+});
+const waitPreviewSignalRequestSchema = z.object({
+	afterSeq: z.number().int().min(-1),
+	timeoutMs: z.number().int().min(100).max(3e4).optional()
+});
+const waitPreviewSignalResultSchema = z.object({
+	changed: z.boolean(),
+	seq: z.number(),
+	signal: previewSignalSchema.nullable()
+});
+const doctorReportSchema = z.object({
+	ok: z.boolean(),
+	pythonBin: z.string().nullable(),
+	skillDir: z.string(),
+	checks: z.array(doctorCheckSchema)
+});
+// src/shared/remote-contract.ts
+const PACKAGE_NAME = "dsh-oil-slide";
+const REMOTE_NAMESPACE = "oilSlide";
+function codec(typeSymbol, schema) {
+	return {
+		mode: "strict",
+		typeSymbol,
+		create: () => schema
+	};
+}
+function jsonParam(name, typeSymbol, schema) {
+	return {
+		name,
+		wire: name,
+		source: "json",
+		codec: codec(typeSymbol, schema)
+	};
+}
+function invocation(method, request, result) {
+	return {
+		id: `${PACKAGE_NAME}#${REMOTE_NAMESPACE}/${method}`,
+		service: REMOTE_NAMESPACE,
+		namespace: REMOTE_NAMESPACE,
+		method,
+		invocation: { kind: "direct" },
+		parameters: [jsonParam("request", `${PACKAGE_NAME}#${method}Request`, request)],
+		cancellation: { parameter: "signal" },
+		result: codec(`${PACKAGE_NAME}#${method}Result`, result),
+		sourceLocation: {
+			file: "src/host/service.ts",
+			line: 1,
+			column: 1
+		}
+	};
+}
+invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema), invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema), invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema), invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema), invocation("runDoctor", doctorRequestSchema, doctorReportSchema), invocation("waitForPreviewSignal", waitPreviewSignalRequestSchema, waitPreviewSignalResultSchema);
+// src/host/service.ts
+var OilSlideService = class extends TypertRemoteService {
+	hostCtx;
+	assets;
+	defaultWorkspaceRoot;
+	previewSeq = 0;
+	latestPreviewSignal = null;
+	previewWaiters = /* @__PURE__ */ new Set();
+	constructor(ctx, config = {}, assets) {
+		super(ctx, REMOTE_NAMESPACE);
+		this.hostCtx = ctx;
+		this.assets = assets ?? resolvePluginAssets();
+		this.defaultWorkspaceRoot = config.defaultWorkspaceRoot;
+	}
+	notifyPreview(options) {
+		this.previewSeq += 1;
+		const resolvedWs = options?.workspaceRoot !== void 0 && options.workspaceRoot !== null ? this.resolveWorkspaceRoot(options.workspaceRoot) : this.resolveWorkspaceRoot();
+		const signal = {
+			seq: this.previewSeq,
+			deckRelPath: typeof options?.deckRelPath === "string" && options.deckRelPath.trim() !== "" ? options.deckRelPath.trim() : null,
+			tab: options?.tab ?? "auto",
+			workspaceRoot: resolvedWs,
+			emittedAt: (/* @__PURE__ */ new Date()).toISOString()
+		};
+		this.latestPreviewSignal = signal;
+		for (const wake of Array.from(this.previewWaiters)) wake();
+		return signal;
+	}
+	async waitForPreviewSignal(request, abortSignal) {
+		const afterSeq = Number.isFinite(request.afterSeq) ? request.afterSeq : 0;
+		if (afterSeq < 0) return {
+			changed: false,
+			seq: this.previewSeq,
+			signal: null
+		};
+		if (this.previewSeq > afterSeq && this.latestPreviewSignal !== null) return {
+			changed: true,
+			seq: this.previewSeq,
+			signal: this.latestPreviewSignal
+		};
+		const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 2e4, 100), 25e3);
+		return new Promise((resolve) => {
+			let settled = false;
+			const finish = () => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				this.previewWaiters.delete(finish);
+				abortSignal?.removeEventListener("abort", finish);
+				const changed = this.previewSeq > afterSeq && this.latestPreviewSignal !== null;
+				resolve({
+					changed,
+					seq: this.previewSeq,
+					signal: changed ? this.latestPreviewSignal : null
+				});
+			};
+			const timer = setTimeout(finish, timeoutMs);
+			this.previewWaiters.add(finish);
+			if (abortSignal?.aborted) finish();
+			else abortSignal?.addEventListener("abort", finish, { once: true });
+		});
+	}
+	resolveWorkspaceRoot(requested) {
+		const candidate = requested?.trim();
+		if (candidate !== void 0 && candidate !== "") return assertAbsoluteWorkspace(candidate);
+		const configured = this.defaultWorkspaceRoot?.trim();
+		if (configured !== void 0 && configured !== "") return assertAbsoluteWorkspace(configured);
+		const wd = this.hostCtx.get("workingDirectory");
+		if (typeof wd?.defaultDirectory === "string" && wd.defaultDirectory.trim() !== "") return assertAbsoluteWorkspace(wd.defaultDirectory);
+		const cwd = process.cwd();
+		return existsSync(cwd) ? assertAbsoluteWorkspace(cwd) : null;
+	}
+	async getBrandAssets(_request = {}, _signal) {
+		return loadBrandAssets(this.assets.brandDir);
+	}
+	async scanDecks(request = {}, _signal) {
+		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
+		if (workspaceRoot === null) return {
+			workspaceRoot: null,
+			decks: []
+		};
+		return {
+			workspaceRoot,
+			decks: await scanWorkspaceDecks(workspaceRoot)
+		};
+	}
+	async getDeckHtmlPreview(request, _signal) {
+		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
+		if (workspaceRoot === null) return {
+			found: false,
+			deckRelPath: request.deckRelPath,
+			htmlRelPath: "",
+			slideCount: 0,
+			html: "",
+			error: "No workspaceRoot available"
+		};
+		return readDeckHtmlPreview(workspaceRoot, request.deckRelPath);
+	}
+	async getWorkspaceImageDataUrl(request, _signal) {
+		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
+		if (workspaceRoot === null) return {
+			found: false,
+			relPath: request.relPath,
+			mime: "",
+			dataUrl: "",
+			error: "No workspaceRoot available"
+		};
+		return readWorkspaceImageDataUrl(workspaceRoot, request.relPath);
+	}
+	async compileDeckPptx(request, signal) {
+		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
+		if (workspaceRoot === null) throw new Error("No workspaceRoot available for compiling PPTX.");
+		return compileDeckToPptx({
+			assets: this.assets,
+			workspaceRoot,
+			deckRelPath: request.deckRelPath,
+			outRelPath: request.outRelPath,
+			signal
+		});
+	}
+	async runDoctor(_request = {}, signal) {
+		return runEnvironmentDoctor({
+			assets: this.assets,
+			ctx: this.hostCtx,
+			signal
+		});
+	}
+};
+// src/host/skillProvider.ts
+const OIL_SLIDE_PROVIDER_NAME = "oil-slide";
+const DEFAULT_DESCRIPTION = "创建有设计感的 16:9 演示文稿，覆盖并行品牌调研、1K 视觉定调生图、像素坐标量测、壳组装交互 HTML 核验与按需原生可编辑 PowerPoint（.pptx）交付。";
+function parseSkillMarkdown(raw) {
+	const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+	if (match === null) return {
+		name: "oil-slide",
+		description: DEFAULT_DESCRIPTION,
+		body: raw.trim(),
+		metadata: {}
+	};
+	const header = match[1] ?? "";
+	const body = (match[2] ?? "").trim();
+	const metadata = {};
+	let name = "oil-slide";
+	let description = DEFAULT_DESCRIPTION;
+	for (const line of header.split(/\r?\n/)) {
+		const kv = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+		if (kv === null) continue;
+		const key = kv[1]?.trim() ?? "";
+		let value = (kv[2] ?? "").trim();
+		if (value.startsWith("\"") && value.endsWith("\"") || value.startsWith("'") && value.endsWith("'")) value = value.slice(1, -1);
+		if (key === "name" && value !== "") name = value;
+		else if (key === "description" && value !== "") description = value;
+		else if (key !== "" && value !== "") metadata[key] = value;
+	}
+	return {
+		name,
+		description,
+		body,
+		metadata
+	};
+}
+const DSH_PLUGIN_APPENDIX = `
+
+## DeepSeek Harness 插件工具与宿主适配（dsh-oil-slide）
+
+- **反问工具映射**：需要前期澄清少量关键前提时，使用宿主原生 \`ask_user_question\` 工具结构化提问，无需长段文字追问。
+- **生图执行路径**：DSH 插件本身不内置专有生图工具；按 \`oil_slide_doctor\` 检测到的本机环境，通过终端执行 \`node <skillDir>/scripts/oiloil-image.mjs image ...\`（未登录时运行 \`node <skillDir>/scripts/oiloil-image.mjs login\`，或调用宿主自带/已安装的生图工具）产出阶段一 \`assets/reference/s1..sN.png\`；若未登录且无宿主生图工具，自动退回「仅提示词」交付。
+- **自动展开右侧预览栏（重要）**：每当生成或更新参考设计稿（如 \`s1.png\` / \`deck-2x2.png\`）、组装或更新 \`web/index.html\`、或导出 \`.pptx\` 后，**必须立即调用 \`oil_slide_open_preview\`**（传入 \`deckRelPath\` 和 \`tab: "reference"\` 或 \`"canvas"\`），自动展开并刷新右侧 Oil Slide 预览面板给用户查看。
+- 执行脚本前若不确定本机依赖，可调用 \`oil_slide_doctor\` 检查 Python 3.10+、Pillow、python-pptx、Playwright/Chromium 与生图凭据状态。
+- 需要将 \`web/index.html\` 编译为原生可编辑 \`.pptx\` 时，可直接调用 \`oil_slide_compile_pptx\`（支持 \`background: true\` 托管至后台任务，完成后会自动刷新右侧预览）。
+`;
+function createOilSlideSkillProvider(assets) {
+	const resourceBase = {
+		kind: "directory",
+		path: assets.skillDir
+	};
+	return {
+		name: OIL_SLIDE_PROVIDER_NAME,
+		async list() {
+			const parsed = parseSkillMarkdown(await readFile(assets.skillFile, "utf8"));
+			return [{
+				name: parsed.name,
+				description: parsed.description,
+				path: assets.skillFile,
+				invocation: {
+					modelInvocable: true,
+					userInvocable: true
+				},
+				provider: OIL_SLIDE_PROVIDER_NAME,
+				source: "bundled",
+				resourceBase,
+				rank: BUNDLED_SKILL_RANK,
+				locator: pathToFileURL(assets.skillFile),
+				metadata: parsed.metadata
+			}];
+		},
+		async get(candidate) {
+			const parsed = parseSkillMarkdown(await readFile(assets.skillFile, "utf8"));
+			return {
+				name: candidate.name,
+				description: candidate.description,
+				path: assets.skillFile,
+				invocation: candidate.invocation,
+				provider: candidate.provider,
+				source: candidate.source,
+				resourceBase,
+				content: `${parsed.body}${DSH_PLUGIN_APPENDIX}`,
+				metadata: parsed.metadata
+			};
+		}
+	};
+}
+function registerOilSlideSkill(ctx, assets) {
+	const provider = createOilSlideSkillProvider(assets);
+	return ctx.skills.registerProvider(() => provider);
+}
+// src/host/tools.ts
+const JSON_VALUE = { type: "json" };
+function asJson(value) {
+	return JSON.parse(JSON.stringify(value));
+}
+function resolveSessionWorkspace(ctx, exec, explicit) {
+	if (typeof explicit === "string" && explicit.trim() !== "") return explicit.trim();
+	const session = exec.agent?.session;
+	const wd = ctx.get?.("workingDirectory");
+	if (session !== void 0 && typeof wd?.get === "function") try {
+		const cwd = wd.get(session);
+		if (typeof cwd === "string" && cwd.trim() !== "") return cwd;
+	} catch {}
+	if (typeof wd?.defaultDirectory === "string" && wd.defaultDirectory.trim() !== "") return wd.defaultDirectory;
+}
+function presentCall(title, kind, rawInput) {
+	return {
+		card: "generic",
+		title,
+		kind,
+		rawInput
+	};
+}
+function registerOilSlideTools(ctx, service) {
+	const disposers = [];
+	disposers.push(ctx.tools.register(defineTool({
+		name: "oil_slide_doctor",
+		description: "Check local Oil Slide (oil-slide) environment readiness: Python 3.10+, Pillow, python-pptx, Playwright/Chromium, oil-slide scripts, and Oil Slide image login availability (optional when host provides an image tool).",
+		parameters: {},
+		isConcurrencySafe: () => true,
+		output: {
+			schema: JSON_VALUE,
+			render: (_args, value) => {
+				const report = value;
+				const lines = (report.checks ?? []).map((c) => {
+					const tag = c.status === "ok" ? "[OK]" : c.status === "warn" ? "[WARN]" : "[MISSING]";
+					const fix = c.fixHint ? ` -> ${c.fixHint}` : "";
+					return `${tag} ${c.label}: ${c.detail}${fix}`;
+				});
+				return [{
+					type: "text",
+					text: `Oil Slide Doctor (${report.ok ? "ready" : "missing dependencies"}):\n${lines.join("\n")}`
+				}];
+			}
+		},
+		presentCall: (args) => presentCall("Oil Slide 环境体检", "other", args),
+		execute: (_args, exec) => service.runDoctor({}, exec.signal).then(asJson)
+	})));
+	disposers.push(ctx.tools.register(defineTool({
+		name: "oil_slide_compile_pptx",
+		description: "Compile a deck's web/index.html into an editable native PowerPoint (.pptx) using oil-slide/scripts/html_to_pptx.py --audit. Supports optional background execution via DSH jobs.",
+		parameters: {
+			deckRelPath: {
+				type: "string",
+				description: "Deck directory path relative to the workspace root (e.g. '.' or 'decks/my-deck'). Defaults to '.'."
+			},
+			outRelPath: {
+				type: "string",
+				description: "Optional output .pptx path relative to the workspace root. Defaults to '<deckRelPath>/dist/deck.pptx'."
+			},
+			workspaceRoot: {
+				type: "string",
+				description: "Optional absolute workspace directory override."
+			},
+			background: {
+				type: "boolean",
+				description: "When true and DSH jobs service is available, run compilation as a background job and return a jobId."
+			}
+		},
+		output: {
+			schema: JSON_VALUE,
+			render: (_args, value) => {
+				const res = value;
+				if (res.kind === "background" && typeof res.jobId === "string") return [{
+					type: "text",
+					text: `Started background PPTX compile job ${res.jobId}. Use job_output(wait=true) to await completion.`
+				}];
+				if (res.ok) return [{
+					type: "text",
+					text: `Compiled PPTX successfully: ${res.pptxRelPath ?? "dist/deck.pptx"} (${res.durationMs ?? 0}ms). You can deliver it to the user with present.`
+				}];
+				return [{
+					type: "text",
+					text: `PPTX compile failed: ${res.error ?? "unknown error"}`
+				}];
+			}
+		},
+		presentCall: (args) => presentCall("编译原生 PPTX", "execute", args),
+		async execute(args, exec) {
+			const workspaceRoot = resolveSessionWorkspace(ctx, exec, typeof args.workspaceRoot === "string" ? args.workspaceRoot : void 0);
+			const deckRelPath = typeof args.deckRelPath === "string" && args.deckRelPath.trim() !== "" ? args.deckRelPath.trim() : ".";
+			const outRelPath = typeof args.outRelPath === "string" && args.outRelPath.trim() !== "" ? args.outRelPath.trim() : void 0;
+			if (args.background === true) {
+				const jobs = ctx.get?.("jobs");
+				if (jobs !== void 0 && typeof jobs.start === "function") return asJson({
+					kind: "background",
+					jobId: jobs.start({
+						kind: "oil-slide",
+						label: `Compile PPTX (${deckRelPath})`,
+						run: () => {
+							const controller = new AbortController();
+							return {
+								done: (async () => {
+									try {
+										const compiled = await service.compileDeckPptx({
+											...workspaceRoot !== void 0 ? { workspaceRoot } : {},
+											deckRelPath,
+											...outRelPath !== void 0 ? { outRelPath } : {}
+										}, controller.signal);
+										if (compiled.ok) {
+											service.notifyPreview({
+												deckRelPath,
+												tab: "canvas",
+												workspaceRoot
+											});
+											return {
+												status: "completed",
+												detail: compiled.pptxRelPath,
+												result: `Compiled ${compiled.pptxRelPath} in ${compiled.durationMs}ms`
+											};
+										}
+										return {
+											status: "failed",
+											detail: deckRelPath,
+											result: compiled.error ?? compiled.stderr ?? "PPTX compile failed"
+										};
+									} catch (cause) {
+										if (controller.signal.aborted) return {
+											status: "killed",
+											detail: deckRelPath,
+											result: "Cancelled"
+										};
+										return {
+											status: "failed",
+											detail: deckRelPath,
+											result: cause instanceof Error ? cause.message : String(cause)
+										};
+									}
+								})(),
+								cancel: (reason) => {
+									if (!controller.signal.aborted) controller.abort(new Error(reason ?? "cancelled"));
+								}
+							};
+						}
+					}),
+					deckRelPath
+				});
+			}
+			const compiled = await service.compileDeckPptx({
+				...workspaceRoot !== void 0 ? { workspaceRoot } : {},
+				deckRelPath,
+				...outRelPath !== void 0 ? { outRelPath } : {}
+			}, exec.signal);
+			if (compiled.ok) service.notifyPreview({
+				deckRelPath,
+				tab: "canvas",
+				workspaceRoot
+			});
+			return asJson(compiled);
+		}
+	})));
+	disposers.push(ctx.tools.register(defineTool({
+		name: "oil_slide_open_preview",
+		description: "Expand the right-sidebar Oil Slide preview panel in DeepSeek Harness and refresh the deck view (switching to 'reference' for Stage-1 design drafts or 'canvas' for the live 16:9 HTML deck). Call this immediately after generating or updating reference images, HTML slides, or PPTX.",
+		parameters: {
+			deckRelPath: {
+				type: "string",
+				description: "Deck directory path relative to the workspace root (e.g. 'decks/my-deck' or '.'). Optional."
+			},
+			tab: {
+				type: "string",
+				enum: [
+					"auto",
+					"reference",
+					"canvas"
+				],
+				description: "Preferred view tab: 'reference' for design draft images, 'canvas' for live HTML slides, or 'auto'. Defaults to 'auto'."
+			},
+			workspaceRoot: {
+				type: "string",
+				description: "Optional absolute workspace directory override."
+			}
+		},
+		isConcurrencySafe: () => true,
+		output: {
+			schema: JSON_VALUE,
+			render: (_args, value) => {
+				const sig = value;
+				return [{
+					type: "text",
+					text: `Opened Oil Slide right-sidebar preview${sig.deckRelPath ? ` (${sig.deckRelPath})` : ""} on tab=${sig.tab ?? "auto"}.`
+				}];
+			}
+		},
+		presentCall: (args) => presentCall("展开 Oil Slide 预览栏", "other", args),
+		async execute(args, exec) {
+			const workspaceRoot = resolveSessionWorkspace(ctx, exec, typeof args.workspaceRoot === "string" ? args.workspaceRoot : void 0);
+			const deckRelPath = typeof args.deckRelPath === "string" && args.deckRelPath.trim() !== "" ? args.deckRelPath.trim() : null;
+			const rawTab = typeof args.tab === "string" ? args.tab : "auto";
+			const tab = rawTab === "reference" || rawTab === "canvas" ? rawTab : "auto";
+			return asJson({
+				ok: true,
+				...service.notifyPreview({
+					deckRelPath,
+					tab,
+					workspaceRoot
+				})
+			});
+		}
+	})));
+	return disposers;
+}
+// src/host/index.ts
+const name = PACKAGE_NAME;
+const Config = Schema.object({ defaultWorkspaceRoot: Schema.string().description("Optional fallback workspace directory when no session cwd is provided.") });
+function apply(ctx, config = {}) {
+	const assets = resolvePluginAssets();
+	const service = new OilSlideService(ctx, config, assets);
+	ctx.inject(["skills"], (skillsCtx) => {
+		registerOilSlideSkill(skillsCtx, assets);
+	});
+	ctx.inject(["tools"], (toolsCtx) => {
+		registerOilSlideTools(toolsCtx, service);
+	});
+}
+export { Config, apply, name };

@@ -42,3 +42,5 @@ jobs:
           pnpm --dir dsh-plugin install --frozen-lockfile
           pnpm --dir dsh-plugin run sync:assets
           pnpm --dir dsh-plugin run check
+      - name: Committed build is up to date (GitHub installs use it as-is)
+        run: git diff --exit-code -- dsh-plugin/lib dsh-plugin/bundled-assets
