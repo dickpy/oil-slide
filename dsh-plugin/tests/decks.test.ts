@@ -1,0 +1,315 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, win32 } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { resolvePluginAssets } from "../src/host/assets.ts";
+import {
+  IMAGE_TOKEN_REFS,
+  inspectImageTokenStatus,
+  resolveOilSlideConfigPath,
+} from "../src/host/credentials.ts";
+import {
+  readDeckHtmlPreview,
+  readWorkspaceImageDataUrl,
+  resolveConfinedWorkspacePath,
+  scanWorkspaceDecks,
+} from "../src/host/decks.ts";
+import { runEnvironmentDoctor } from "../src/host/doctor.ts";
+
+// Minimal 1x1 PNG
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+  "base64",
+);
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("workspace deck scanner, HTML preview inliner & doctor", () => {
+  it("scans nested decks, sorts slides numerically, detects 2x2 overview and stale PPTX", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "dsh-oil-decks-ws-"));
+    tempDirs.push(ws);
+
+    const deckDir = join(ws, "decks", "q4-launch");
+    await mkdir(join(deckDir, "assets", "reference"), { recursive: true });
+    await mkdir(join(deckDir, "assets", "plates"), { recursive: true });
+    await mkdir(join(deckDir, "web"), { recursive: true });
+    await mkdir(join(deckDir, "dist"), { recursive: true });
+    await mkdir(join(deckDir, "verify"), { recursive: true });
+
+    await writeFile(join(deckDir, "assets", "reference", "s10-close.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "reference", "s2-metrics.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "reference", "s1-cover.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "reference", "deck-2x2-overview.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "reference", "style-swatch.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "reference", "bg-plate.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "reference", "bg-plate.json"), '{"source":"s1"}');
+    await writeFile(join(deckDir, "assets", "plates", "s1-clean.png"), TINY_PNG);
+    await writeFile(join(deckDir, "verify", "compare-ref-vs-html.png"), TINY_PNG);
+
+    const cssPath = join(deckDir, "web", "styles.css");
+    const htmlPath = join(deckDir, "web", "index.html");
+    const pptxPath = join(deckDir, "dist", "deck.pptx");
+    await writeFile(cssPath, `.slide { background-image: url("../assets/plates/s1-clean.png"); }`);
+    await writeFile(pptxPath, "fake-pptx");
+    await writeFile(
+      htmlPath,
+      `<!DOCTYPE html><html><head><link rel="stylesheet" href="./styles.css" /></head><body>` +
+        `<section class="slide is-active"><img src="../assets/plates/s1-clean.png" /></section>` +
+        `<section class="slide"><p>Slide 2</p></section>` +
+        `<script>window.__hack = 1;</script></body></html>`,
+    );
+
+    const older = new Date(Date.now() - 60_000);
+    const newer = new Date(Date.now());
+    await utimes(pptxPath, older, older);
+    await utimes(htmlPath, newer, newer);
+
+    const decks = await scanWorkspaceDecks(ws);
+    expect(decks).toHaveLength(1);
+    const deck = decks[0]!;
+    expect(deck.relPath).toBe("decks/q4-launch");
+    expect(deck.slides.map((s) => s.slideNumber)).toEqual([1, 2, 10]);
+    expect(deck.slides.some((s) => s.name.includes("bg-plate"))).toBe(false);
+    expect(deck.overview?.name).toBe("deck-2x2-overview.png");
+    expect(deck.verifyImages).toHaveLength(1);
+    expect(deck.htmlRelPath).toBe("decks/q4-launch/web/index.html");
+    expect(deck.pptxRelPath).toBe("decks/q4-launch/dist/deck.pptx");
+    expect(deck.pptxStale).toBe(true);
+
+    const img = await readWorkspaceImageDataUrl(ws, deck.slides[0]!.relPath);
+    expect(img.found).toBe(true);
+    expect(img.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
+
+    // HTML preview inliner should inline CSS, images, strip <script>, and count slides
+    const preview = await readDeckHtmlPreview(ws, deck.relPath);
+    expect(preview.found).toBe(true);
+    expect(preview.slideCount).toBe(2);
+    expect(preview.html).toContain("data:image/png;base64,");
+    expect(preview.html).toContain('data-inlined-href="./styles.css"');
+    expect(preview.html).not.toContain("__hack");
+  });
+
+  it("blocks path traversal and symlink escapes outside workspace", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "dsh-oil-safe-ws-"));
+    const outside = await mkdtemp(join(tmpdir(), "dsh-oil-outside-"));
+    tempDirs.push(ws, outside);
+
+    const secretFile = join(outside, "leak.png");
+    await writeFile(secretFile, TINY_PNG);
+    await symlink(secretFile, join(ws, "escape.png"));
+
+    await expect(resolveConfinedWorkspacePath(ws, "../secret.png")).rejects.toThrow(/escapes/i);
+    await expect(resolveConfinedWorkspacePath(ws, "escape.png")).rejects.toThrow(/escapes/i);
+
+    const blocked = await readWorkspaceImageDataUrl(ws, "escape.png");
+    expect(blocked.found).toBe(false);
+  });
+
+  it("excludes bg-plate.png/bg-plate.json and assets/media/{research,derived}/** from slide listings", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "dsh-oil-gallery-filter-"));
+    tempDirs.push(ws);
+
+    // 1. A folder with only bg-plate.png + bg-plate.json should not register as a deck or slide
+    const bgOnlyDir = join(ws, "bg-only");
+    await mkdir(join(bgOnlyDir, "assets", "reference"), { recursive: true });
+    await writeFile(join(bgOnlyDir, "assets", "reference", "bg-plate.png"), TINY_PNG);
+    await writeFile(join(bgOnlyDir, "assets", "reference", "bg-plate.json"), '{"kind":"plate"}');
+
+    // 2. A deck with real slides plus bg-plate and assets/media/{research,derived} artifacts
+    const deckDir = join(ws, "real-deck");
+    await mkdir(join(deckDir, "assets", "reference"), { recursive: true });
+    await mkdir(join(deckDir, "assets", "media", "research", "reference"), { recursive: true });
+    await mkdir(join(deckDir, "assets", "media", "derived", "reference"), { recursive: true });
+    await writeFile(join(deckDir, "assets", "reference", "s1-cover.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "reference", "bg-plate.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "reference", "bg-plate.json"), '{"kind":"plate"}');
+    await writeFile(join(deckDir, "assets", "reference", "s2-body.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "media", "research", "s3-chart.png"), TINY_PNG);
+    await writeFile(
+      join(deckDir, "assets", "media", "research", "reference", "s4-leak.png"),
+      TINY_PNG,
+    );
+    await writeFile(join(deckDir, "assets", "media", "derived", "s5-crop.png"), TINY_PNG);
+    await writeFile(
+      join(deckDir, "assets", "media", "derived", "reference", "s6-leak.png"),
+      TINY_PNG,
+    );
+
+    const decks = await scanWorkspaceDecks(ws);
+    expect(decks).toHaveLength(1);
+    const deck = decks[0]!;
+    expect(deck.relPath).toBe("real-deck");
+    expect(deck.slides.map((s) => s.name)).toEqual(["s1-cover.png", "s2-body.png"]);
+    expect(deck.slides.map((s) => s.slideNumber)).toEqual([1, 2]);
+    expect(deck.overview).toBeNull();
+
+    // Even scanning directly inside deckDir/assets must not surface media/research or media/derived
+    const fromAssets = await scanWorkspaceDecks(join(deckDir, "assets"));
+    expect(fromAssets).toHaveLength(1);
+    expect(fromAssets[0]!.slides.map((s) => s.name)).toEqual(["s1-cover.png", "s2-body.png"]);
+
+    // Even if workspaceRoot points at a folder whose assets/media/{research,derived} is scanned directly
+    const mediaRoot = join(ws, "media-only");
+    await mkdir(join(mediaRoot, "assets", "media", "research", "reference"), { recursive: true });
+    await mkdir(join(mediaRoot, "assets", "media", "derived", "assets", "reference"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(mediaRoot, "assets", "media", "research", "reference", "s1.png"),
+      TINY_PNG,
+    );
+    await writeFile(
+      join(mediaRoot, "assets", "media", "derived", "assets", "reference", "s2.png"),
+      TINY_PNG,
+    );
+    expect(await scanWorkspaceDecks(mediaRoot)).toEqual([]);
+  });
+
+  it("checks Oil Slide image credentials in order, ignores ZENMUX_API_KEY & oil/config.json, and never leaks token values", async () => {
+    expect([...IMAGE_TOKEN_REFS]).toEqual(["OIL_SLIDE_TOKEN", "OIL_TOKEN"]);
+
+    const fakeHome = await mkdtemp(join(tmpdir(), "dsh-oil-home-"));
+    tempDirs.push(fakeHome);
+
+    const xdgDir = join(fakeHome, "xdg");
+    const appData = win32.join("C:\\", "test", "AppData", "Roaming");
+    const unrelatedKey = randomUUID();
+    const slideToken = randomUUID();
+    const oilToken = randomUUID();
+
+    expect(
+      resolveOilSlideConfigPath({
+        env: { XDG_CONFIG_HOME: xdgDir },
+        platform: "linux",
+        homeDir: fakeHome,
+      }),
+    ).toBe(join(xdgDir, "oil-slide", "config.json"));
+    expect(
+      resolveOilSlideConfigPath({
+        env: {},
+        platform: "darwin",
+        homeDir: fakeHome,
+      }),
+    ).toBe(join(fakeHome, ".config", "oil-slide", "config.json"));
+    expect(
+      resolveOilSlideConfigPath({
+        env: { APPDATA: appData },
+        platform: "win32",
+        homeDir: "C:\\test",
+      }),
+    ).toBe(win32.join(appData, "oil-slide", "config.json"));
+
+    // Legacy oil/config.json and ZENMUX_API_KEY must be ignored
+    await mkdir(join(fakeHome, ".config", "oil"), { recursive: true });
+    await writeFile(
+      join(fakeHome, ".config", "oil", "config.json"),
+      JSON.stringify({ token: randomUUID() }),
+    );
+
+    const emptyStatus = await inspectImageTokenStatus(undefined, {
+      env: { ZENMUX_API_KEY: unrelatedKey },
+      platform: "darwin",
+      homeDir: fakeHome,
+    });
+    expect(emptyStatus).toEqual({
+      configured: false,
+      foundKeys: [],
+      source: "none",
+    });
+
+    // Doctor warns with expected label and fixHint when unconfigured
+    const assets = resolvePluginAssets();
+    const warnReport = await runEnvironmentDoctor({
+      assets,
+      env: { ZENMUX_API_KEY: unrelatedKey },
+      platform: "darwin",
+      homeDir: fakeHome,
+    });
+    const warnToken = warnReport.checks.find((c) => c.id === "token");
+    expect(warnToken?.label).toBe("Oil Slide 生图登录");
+    expect(warnToken?.status).toBe("warn");
+    expect(warnToken?.fixHint).toBe(
+      "运行 node <skill>/scripts/oiloil-image.mjs login（或使用宿主自带的生图工具）",
+    );
+    expect(warnToken?.detail).toContain("宿主自带生图工具");
+    expect(warnToken?.detail).not.toContain("ZENMUX");
+    expect(warnToken?.detail).not.toContain(unrelatedKey);
+
+    // The status check uses the config file without exposing its token.
+    await mkdir(join(xdgDir, "oil-slide"), { recursive: true });
+    await writeFile(
+      join(xdgDir, "oil-slide", "config.json"),
+      JSON.stringify({ token: randomUUID() }),
+    );
+    const configStatus = await inspectImageTokenStatus(undefined, {
+      env: { XDG_CONFIG_HOME: xdgDir },
+      platform: "linux",
+      homeDir: fakeHome,
+    });
+    expect(configStatus).toEqual({
+      configured: true,
+      foundKeys: ["oil-slide/config.json"],
+      source: "config-file",
+    });
+
+    // All three sources checked in order: OIL_SLIDE_TOKEN, OIL_TOKEN, oil-slide/config.json
+    const allStatus = await inspectImageTokenStatus(undefined, {
+      env: {
+        OIL_SLIDE_TOKEN: slideToken,
+        OIL_TOKEN: oilToken,
+        XDG_CONFIG_HOME: xdgDir,
+      },
+      platform: "linux",
+      homeDir: fakeHome,
+    });
+    expect(allStatus.configured).toBe(true);
+    expect(allStatus.foundKeys).toEqual([
+      "OIL_SLIDE_TOKEN",
+      "OIL_TOKEN",
+      "oil-slide/config.json",
+    ]);
+
+    const okReport = await runEnvironmentDoctor({
+      assets,
+      env: {
+        OIL_SLIDE_TOKEN: slideToken,
+        XDG_CONFIG_HOME: xdgDir,
+      },
+      platform: "linux",
+      homeDir: fakeHome,
+    });
+    const okToken = okReport.checks.find((c) => c.id === "token");
+    expect(okToken?.label).toBe("Oil Slide 生图登录");
+    expect(okToken?.status).toBe("ok");
+    expect(okToken?.detail).toContain("OIL_SLIDE_TOKEN");
+    expect(okToken?.detail).toContain("oil-slide/config.json");
+    expect(okToken?.detail).not.toContain(slideToken);
+    expect(okToken?.detail).not.toContain("super-secret-config-token");
+  });
+
+  it("runs structured environment doctor checks", async () => {
+    const assets = resolvePluginAssets();
+    const report = await runEnvironmentDoctor({ assets });
+    expect(report.skillDir).toBe(assets.skillDir);
+    expect(report.checks.map((c) => c.id)).toEqual([
+      "scripts",
+      "python",
+      "python-deps",
+      "token",
+    ]);
+    expect(report.checks.find((c) => c.id === "scripts")?.status).toBe("ok");
+    expect(report.checks.find((c) => c.id === "token")?.label).toBe("Oil Slide 生图登录");
+  });
+});

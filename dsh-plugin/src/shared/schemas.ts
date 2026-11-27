@@ -1,0 +1,125 @@
+import { z } from "zod";
+
+export const emptyRequestSchema = z.object({});
+
+export const brandAssetsResultSchema = z.object({
+  markDataUrl: z.string(),
+});
+
+export const deckSlideInfoSchema = z.object({
+  name: z.string(),
+  relPath: z.string(),
+  label: z.string(),
+  slideNumber: z.number().nullable(),
+  kind: z.enum(["slide", "overview", "verify"]),
+  sizeBytes: z.number(),
+  mtimeMs: z.number(),
+});
+
+export const deckSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  relPath: z.string(),
+  absPath: z.string(),
+  slides: z.array(deckSlideInfoSchema),
+  overview: deckSlideInfoSchema.nullable(),
+  verifyImages: z.array(deckSlideInfoSchema),
+  htmlRelPath: z.string().nullable(),
+  pptxRelPath: z.string().nullable(),
+  htmlUpdatedAt: z.string().nullable(),
+  pptxUpdatedAt: z.string().nullable(),
+  pptxStale: z.boolean(),
+  updatedAt: z.string(),
+});
+
+export const scanDecksRequestSchema = z.object({
+  workspaceRoot: z.string().optional(),
+});
+
+export const scanDecksResultSchema = z.object({
+  workspaceRoot: z.string().nullable(),
+  decks: z.array(deckSummarySchema),
+});
+
+export const deckHtmlPreviewRequestSchema = z.object({
+  workspaceRoot: z.string().optional(),
+  deckRelPath: z.string(),
+});
+
+export const deckHtmlPreviewResultSchema = z.object({
+  found: z.boolean(),
+  deckRelPath: z.string(),
+  htmlRelPath: z.string(),
+  slideCount: z.number(),
+  html: z.string(),
+  error: z.string().optional(),
+});
+
+export const workspaceImageRequestSchema = z.object({
+  workspaceRoot: z.string().optional(),
+  relPath: z.string().min(1),
+});
+
+export const workspaceImageResultSchema = z.object({
+  found: z.boolean(),
+  relPath: z.string(),
+  mime: z.string(),
+  dataUrl: z.string(),
+  error: z.string().optional(),
+});
+
+export const compileDeckPptxRequestSchema = z.object({
+  workspaceRoot: z.string().optional(),
+  deckRelPath: z.string(),
+  outRelPath: z.string().optional(),
+});
+
+export const compileDeckPptxResultSchema = z.object({
+  ok: z.boolean(),
+  deckRelPath: z.string(),
+  htmlPath: z.string(),
+  outPath: z.string(),
+  pptxRelPath: z.string(),
+  durationMs: z.number(),
+  stdout: z.string(),
+  stderr: z.string(),
+  error: z.string().optional(),
+});
+
+export const doctorRequestSchema = z.object({
+  workspaceRoot: z.string().optional(),
+});
+
+export const doctorCheckSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  status: z.enum(["ok", "warn", "missing"]),
+  detail: z.string(),
+  fixHint: z.string().optional(),
+});
+
+export const previewSignalSchema = z.object({
+  seq: z.number(),
+  deckRelPath: z.string().nullable(),
+  tab: z.enum(["auto", "canvas", "reference"]),
+  workspaceRoot: z.string().nullable(),
+  emittedAt: z.string(),
+});
+
+export const waitPreviewSignalRequestSchema = z.object({
+  afterSeq: z.number().int().min(-1),
+  timeoutMs: z.number().int().min(100).max(30000).optional(),
+});
+
+export const waitPreviewSignalResultSchema = z.object({
+  changed: z.boolean(),
+  seq: z.number(),
+  signal: previewSignalSchema.nullable(),
+});
+
+export const doctorReportSchema = z.object({
+  ok: z.boolean(),
+  pythonBin: z.string().nullable(),
+  skillDir: z.string(),
+  checks: z.array(doctorCheckSchema),
+});

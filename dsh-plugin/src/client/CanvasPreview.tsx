@@ -1,0 +1,750 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import type { DeckSlideInfo, DeckSummary } from "../shared/types.ts";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  ColumnsIcon,
+  EyeIcon,
+  MinimizeIcon,
+  MoveHorizontalIcon,
+  PencilIcon,
+} from "./icons.tsx";
+import type { OilSlideClientFace } from "./rpc.ts";
+
+const THUMB_W = 88;
+const THUMB_H = 50;
+const THUMB_SCALE = THUMB_W / 1920;
+
+const STAGE_OVERRIDE_CSS = `
+html, body {
+  width: 1920px !important;
+  height: 1080px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+.viewport, .deck-viewport {
+  position: relative !important;
+  inset: 0 !important;
+  width: 1920px !important;
+  height: 1080px !important;
+  overflow: hidden !important;
+  display: block !important;
+}
+.deck-stage, #stage {
+  position: relative !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 1920px !important;
+  height: 1080px !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+.deck-controls, .deck-nav, .slide-nav, .nav-controls, .controls, .nav-pill, .deck-hud, .hud {
+  display: none !important;
+}
+`;
+
+const THUMB_OVERRIDE_CSS = `${STAGE_OVERRIDE_CSS}
+html, body {
+  pointer-events: none !important;
+  user-select: none !important;
+}
+.slide {
+  display: block !important;
+  position: absolute !important;
+  inset: 0 !important;
+  width: 1920px !important;
+  height: 1080px !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  transform: none !important;
+  animation: none !important;
+  transition: none !important;
+}
+`;
+
+function escapeAttr(val: string): string {
+  return val
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function resolveSlideBg(doc: Document, slide: HTMLElement): string {
+  const dataBg = slide.getAttribute("data-bg");
+  if (dataBg !== null && dataBg.startsWith("#")) return dataBg;
+  const computed = doc.defaultView?.getComputedStyle(slide).backgroundColor;
+  if (computed !== undefined && computed !== "" && computed !== "rgba(0, 0, 0, 0)") {
+    return computed;
+  }
+  return "#F7F8FA";
+}
+
+function buildThumbSnapshot(doc: Document): { docs: string[]; bgs: string[] } {
+  const slides = Array.from(doc.querySelectorAll<HTMLElement>(".slide"));
+  if (slides.length === 0) return { docs: [], bgs: [] };
+
+  const headParts: string[] = ['<meta charset="utf-8" />'];
+  for (const node of Array.from(doc.head?.children ?? [])) {
+    const tag = node.tagName.toLowerCase();
+    if (tag === "style" && !node.hasAttribute("data-oil-preview-override")) {
+      headParts.push(`<style>${node.textContent ?? ""}</style>`);
+    }
+  }
+  headParts.push(`<style>${THUMB_OVERRIDE_CSS}</style>`);
+  const headMarkup = headParts.join("\n");
+
+  const stageEl = doc.getElementById("stage") ?? doc.querySelector(".deck-stage");
+  const stageClass = stageEl?.className || "deck-stage";
+  const stageIdAttr = stageEl?.id ? ` id="${escapeAttr(stageEl.id)}"` : "";
+
+  const docs: string[] = [];
+  const bgs: string[] = [];
+
+  for (const slide of slides) {
+    const bg = resolveSlideBg(doc, slide);
+    const clone = slide.cloneNode(true) as HTMLElement;
+    clone.classList.add("is-active");
+    clone.classList.add("active");
+    clone.querySelectorAll("script, iframe, object, embed").forEach((n) => n.remove());
+
+    docs.push(
+      `<!DOCTYPE html><html><head>${headMarkup}</head><body class="capture-mode" style="background:${escapeAttr(bg)}"><div class="viewport"><div${stageIdAttr} class="${escapeAttr(stageClass)}">${clone.outerHTML}</div></div></body></html>`,
+    );
+    bgs.push(bg);
+  }
+
+  return { docs, bgs };
+}
+
+interface CanvasPreviewProps {
+  face: OilSlideClientFace;
+  deck: DeckSummary;
+  workspaceRoot: string | undefined;
+  refreshNonce: number;
+  compareDraft?: boolean;
+  onCompareDraftChange?: (next: boolean) => void;
+  isFullscreen?: boolean;
+  onExitFullscreen?: () => void;
+  onEditSlidePrompt: (slideNum: number) => void;
+}
+
+function matchRefSlideForPage(slides: DeckSlideInfo[], pageNum: number): DeckSlideInfo | null {
+  if (slides.length === 0) return null;
+  const byNum = slides.find((s) => s.slideNumber === pageNum);
+  if (byNum !== undefined) return byNum;
+  const slidePat = new RegExp(`(?:^|[^0-9])(?:s|slide)?0?${pageNum}(?:[^0-9]|$)`, "i");
+  const byName = slides.find((s) => slidePat.test(s.name.replace(/\.[^.]+$/, "")));
+  return byName ?? slides[pageNum - 1] ?? null;
+}
+
+/**
+ * Studio-matched HtmlCanvasEditor stage + SlideThumbStrip + Draft Compare split-curtain + fullscreen presentation portal.
+ */
+export function CanvasPreview({
+  face,
+  deck,
+  workspaceRoot,
+  refreshNonce,
+  compareDraft = false,
+  onCompareDraftChange,
+  isFullscreen = false,
+  onExitFullscreen,
+  onEditSlidePrompt,
+}: CanvasPreviewProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const nativeFsEnteredRef = useRef(false);
+  const stripScrollRef = useRef<HTMLDivElement | null>(null);
+  const thumbBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const fetchedRefKeys = useRef<Set<string>>(new Set());
+
+  const [stageSize, setStageSize] = useState({ width: 640, height: 480 });
+  const [htmlDoc, setHtmlDoc] = useState<string>("");
+  const [loading, setLoading] = useState<boolean>(true);
+  const [iframeReady, setIframeReady] = useState<boolean>(false);
+  const [slideCount, setSlideCount] = useState<number>(0);
+  const [activeIdx, setActiveIdx] = useState<number>(0);
+  const [slideBg, setSlideBg] = useState<string>("#F7F8FA");
+  const [thumbDocs, setThumbDocs] = useState<string[]>([]);
+  const [thumbBgs, setThumbBgs] = useState<string[]>([]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [compareMode, setCompareMode] = useState<"split" | "full">("split");
+  const [splitPct, setSplitPct] = useState<number>(50);
+  const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
+  const [refImageMap, setRefImageMap] = useState<Record<string, string>>({});
+
+  // Measure available stage container for exact 1920x1080 scaling
+  useEffect(() => {
+    const el = stageRef.current;
+    if (el === null) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageSize({ width: rect.width, height: rect.height });
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Reset slide selection & cached reference images only when switching to a different deck/workspace.
+  useEffect(() => {
+    setActiveIdx(0);
+    setRefImageMap({});
+    fetchedRefKeys.current.clear();
+  }, [deck.relPath, workspaceRoot]);
+
+  const matchedRefSlide = useMemo(
+    () => matchRefSlideForPage(deck.slides, activeIdx + 1),
+    [deck.slides, activeIdx],
+  );
+
+  // Lazily load current slide's Stage-1 design draft image when Draft Compare is active
+  useEffect(() => {
+    if (!compareDraft || matchedRefSlide === null) return;
+    const cacheKey = `${workspaceRoot ?? ""}:${matchedRefSlide.relPath}:${matchedRefSlide.mtimeMs}`;
+    if (fetchedRefKeys.current.has(cacheKey)) return;
+    let cancelled = false;
+    void face
+      .getWorkspaceImageDataUrl(matchedRefSlide.relPath, workspaceRoot)
+      .then((res) => {
+        if (!cancelled && res.found && res.dataUrl !== "") {
+          fetchedRefKeys.current.add(cacheKey);
+          setRefImageMap((prev) => ({ ...prev, [matchedRefSlide.relPath]: res.dataUrl }));
+        }
+      })
+      .catch(() => {
+        // Non-fatal: user can retry by toggling or switching slides.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [compareDraft, matchedRefSlide, face, workspaceRoot]);
+
+  // Allow Esc to exit Draft Compare mode cleanly even outside fullscreen
+  useEffect(() => {
+    if (!compareDraft || isFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCompareDraftChange?.(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [compareDraft, isFullscreen, onCompareDraftChange]);
+
+  const updateSplitFromClientX = useCallback((clientX: number) => {
+    const rect = frameRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const pct = ((clientX - rect.left) / rect.width) * 100;
+    setSplitPct(Math.max(0, Math.min(100, Math.round(pct * 10) / 10)));
+  }, []);
+
+  // Load self-contained inlined HTML from Host RPC
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setIframeReady(false);
+    setErrorMsg(null);
+    setThumbDocs([]);
+    setThumbBgs([]);
+
+    async function loadHtml() {
+      try {
+        const res = await face.getDeckHtmlPreview(deck.relPath, workspaceRoot);
+        if (cancelled) return;
+        if (!res.found || res.html === "") {
+          setErrorMsg(res.error ?? "未找到可预览的 HTML 画布");
+          setHtmlDoc("");
+          setSlideCount(0);
+          setActiveIdx(0);
+        } else {
+          setHtmlDoc(res.html);
+          setSlideCount(res.slideCount);
+          setActiveIdx((prev) => Math.min(Math.max(prev, 0), Math.max(0, res.slideCount - 1)));
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : "加载 HTML 画布失败");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    void loadHtml();
+    return () => {
+      cancelled = true;
+    };
+  }, [face, deck.relPath, deck.htmlUpdatedAt, workspaceRoot, refreshNonce]);
+
+  const applyActiveSlideToDoc = useCallback((doc: Document, targetIdx: number) => {
+    const slides = Array.from(doc.querySelectorAll<HTMLElement>(".slide"));
+    if (slides.length === 0) return;
+    const safeIdx = Math.min(Math.max(targetIdx, 0), slides.length - 1);
+    slides.forEach((el, i) => {
+      const isCurrent = i === safeIdx;
+      el.classList.toggle("is-active", isCurrent);
+      el.classList.toggle("active", isCurrent);
+      el.style.display = isCurrent ? "block" : "none";
+    });
+    const activeSlide = slides[safeIdx];
+    if (activeSlide !== undefined) {
+      setSlideBg(resolveSlideBg(doc, activeSlide));
+      const bgMode = activeSlide.getAttribute("data-bg");
+      doc.body.classList.toggle("slide-bg-gradient", bgMode === "gradient");
+    }
+  }, []);
+
+  const handleIframeLoad = () => {
+    const doc = iframeRef.current?.contentDocument;
+    if (doc === null || doc === undefined) return;
+
+    // Hide the deck navigation inside the embedded preview.
+    doc.body.classList.add("capture-mode");
+
+    // Inject preview override CSS so 1920x1080 renders flush with zero deck nav chrome
+    if (doc.querySelector("style[data-oil-preview-override]") === null) {
+      const style = doc.createElement("style");
+      style.setAttribute("data-oil-preview-override", "1");
+      style.textContent = STAGE_OVERRIDE_CSS;
+      doc.head.appendChild(style);
+    }
+
+    const slides = Array.from(doc.querySelectorAll<HTMLElement>(".slide"));
+    setSlideCount(slides.length);
+    applyActiveSlideToDoc(doc, activeIdx);
+
+    const snapshot = buildThumbSnapshot(doc);
+    setThumbDocs(snapshot.docs);
+    setThumbBgs(snapshot.bgs);
+    setIframeReady(true);
+  };
+
+  useEffect(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (doc === null || doc === undefined || !iframeReady) return;
+    applyActiveSlideToDoc(doc, activeIdx);
+  }, [activeIdx, iframeReady, applyActiveSlideToDoc]);
+
+  // Keep active thumbnail centered in horizontal strip
+  useEffect(() => {
+    const btn = thumbBtnRefs.current[activeIdx];
+    if (btn === null || btn === undefined) return;
+    btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+  }, [activeIdx, slideCount]);
+
+  const selectSlide = useCallback(
+    (next: number) => {
+      if (slideCount <= 0) return;
+      setActiveIdx(Math.min(Math.max(next, 0), slideCount - 1));
+    },
+    [slideCount],
+  );
+
+  // Native Fullscreen API sync & keyboard navigation while fullscreen
+  useEffect(() => {
+    if (!isFullscreen) {
+      if (typeof document !== "undefined" && document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+      return;
+    }
+
+    const el = stageRef.current;
+    if (el && typeof el.requestFullscreen === "function" && !document.fullscreenElement) {
+      void el.requestFullscreen().catch(() => {});
+    }
+
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        if (nativeFsEnteredRef.current) {
+          nativeFsEnteredRef.current = false;
+          onExitFullscreen?.();
+        }
+      } else if (document.fullscreenElement === el) {
+        nativeFsEnteredRef.current = true;
+      }
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onExitFullscreen?.();
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        selectSlide(activeIdx - 1);
+      } else if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+        e.preventDefault();
+        selectSlide(activeIdx + 1);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      window.removeEventListener("keydown", onKey);
+      nativeFsEnteredRef.current = false;
+    };
+  }, [isFullscreen, activeIdx, selectSlide, onExitFullscreen]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      selectSlide(activeIdx - 1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      selectSlide(activeIdx + 1);
+    }
+  };
+
+  const handleStripWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = stripScrollRef.current;
+    if (el === null || el.scrollWidth <= el.clientWidth) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      el.scrollLeft += e.deltaY;
+    }
+  };
+
+  // Compute crisp 1920x1080 frame dimensions leaving room for floating SlideThumbStrip (or fullscreen theater bar)
+  const padX = isFullscreen ? 24 : 24;
+  const padTop = isFullscreen ? 20 : 10;
+  const padBottom = isFullscreen ? 72 : slideCount > 0 ? 102 : 24;
+  const availW = Math.max(200, stageSize.width - padX * 2);
+  const availH = Math.max(120, stageSize.height - padTop - padBottom);
+  const scale = Math.min(availW / 1920, availH / 1080);
+  const scaledW = 1920 * scale;
+  const scaledH = 1080 * scale;
+  const iframeLeft = (stageSize.width - scaledW) / 2;
+  const iframeTop = padTop + (availH - scaledH) / 2;
+
+  return (
+    <div
+      ref={stageRef}
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      className={isFullscreen ? "os-canvas-root os-canvas-fullscreen" : "os-canvas-root"}
+      data-testid={isFullscreen ? "oil-slide-fullscreen-overlay" : "oil-slide-canvas-view"}
+    >
+      {errorMsg !== null ? (
+        <div className="os-stage-loading">
+          <span>{errorMsg}</span>
+        </div>
+      ) : (
+        <div
+          ref={frameRef}
+          data-testid="slide-stage-frame"
+          className="os-stage-frame"
+          style={{
+            left: `${iframeLeft}px`,
+            top: `${iframeTop}px`,
+            width: `${scaledW}px`,
+            height: `${scaledH}px`,
+            backgroundColor: slideBg,
+          }}
+        >
+          {(loading || !iframeReady) && (
+            <div className="os-stage-loading">
+              <span className="os-spinner" />
+            </div>
+          )}
+          {htmlDoc !== "" && (
+            <iframe
+              ref={iframeRef}
+              key={`${deck.id}-${deck.htmlUpdatedAt ?? ""}-${refreshNonce}`}
+              sandbox="allow-same-origin"
+              srcDoc={htmlDoc}
+              onLoad={handleIframeLoad}
+              title="Oil Slide HTML 画布预览"
+              className="os-stage-iframe"
+              style={{
+                transform: `translate(-50%, -50%) scale(${scale})`,
+                opacity: iframeReady ? 1 : 0,
+                pointerEvents: compareDraft ? "none" : "auto",
+              }}
+            />
+          )}
+
+          {/* Draft and HTML comparison */}
+          {compareDraft && (() => {
+            const pageNum = activeIdx + 1;
+            const draftSrc = matchedRefSlide !== null ? refImageMap[matchedRefSlide.relPath] : undefined;
+            return (
+              <div className="os-compare-overlay" data-testid="draft-compare-overlay">
+                {matchedRefSlide !== null ? (
+                  draftSrc !== undefined ? (
+                    <>
+                      <img
+                        src={draftSrc}
+                        alt={`第 ${pageNum} 页设计稿`}
+                        draggable={false}
+                        className="os-compare-img"
+                        style={{
+                          clipPath:
+                            compareMode === "full"
+                              ? "inset(0 0 0 0)"
+                              : `inset(0 ${100 - splitPct}% 0 0)`,
+                          transition: isDraggingSplit ? "none" : "clip-path 140ms ease-out",
+                        }}
+                      />
+
+                      {compareMode === "split" && (
+                        <div
+                          data-testid="draft-compare-scrubber"
+                          className="os-compare-scrubber"
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            setIsDraggingSplit(true);
+                            updateSplitFromClientX(e.clientX);
+                          }}
+                          onPointerMove={(e) => {
+                            if (!isDraggingSplit) return;
+                            updateSplitFromClientX(e.clientX);
+                          }}
+                          onPointerUp={(e) => {
+                            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            }
+                            setIsDraggingSplit(false);
+                          }}
+                          onPointerCancel={() => setIsDraggingSplit(false)}
+                        >
+                          <div
+                            className="os-compare-divider"
+                            style={{ left: `${splitPct}%` }}
+                          >
+                            <div className="os-compare-line" />
+                            <div className="os-compare-handle">
+                              <MoveHorizontalIcon size={15} />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {(compareMode === "full" || splitPct > 14) && (
+                        <div className="os-compare-badge os-compare-badge-left">
+                          设计稿 · P{pageNum}
+                        </div>
+                      )}
+                      {compareMode === "split" && splitPct < 86 && (
+                        <div className="os-compare-badge os-compare-badge-right">
+                          HTML 幻灯片 · P{pageNum}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="os-compare-empty">
+                      <span className="os-spinner" />
+                    </div>
+                  )
+                ) : (
+                  <div className="os-compare-empty">本页暂无对应设计稿</div>
+                )}
+
+                <div
+                  data-testid="draft-compare-controls"
+                  className="os-compare-controls"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    data-testid="compare-mode-split"
+                    data-active={compareMode === "split" ? "true" : "false"}
+                    className="os-compare-pill-btn"
+                    onClick={() => setCompareMode("split")}
+                  >
+                    <ColumnsIcon size={12} />
+                    <span>拉帘对比</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="compare-mode-full"
+                    data-active={compareMode === "full" ? "true" : "false"}
+                    className="os-compare-pill-btn"
+                    onClick={() => setCompareMode("full")}
+                  >
+                    <EyeIcon size={12} />
+                    <span>整页设计稿</span>
+                  </button>
+                  {onCompareDraftChange !== undefined && (
+                    <button
+                      type="button"
+                      data-testid="compare-mode-close"
+                      className="os-compare-pill-close"
+                      aria-label="退出对比"
+                      title="退出对比 (Esc)"
+                      onClick={() => onCompareDraftChange(false)}
+                    >
+                      <CloseIcon size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Fullscreen Theater Controls OR Persistent Floating Studio SlideThumbStrip */}
+      {isFullscreen ? (
+        <>
+          <button
+            type="button"
+            className="os-fs-close"
+            aria-label="退出全屏"
+            title="退出全屏 (Esc)"
+            onClick={() => onExitFullscreen?.()}
+          >
+            <CloseIcon size={16} />
+          </button>
+
+          <div className="os-fs-controls" data-testid="oil-slide-fullscreen-controls">
+            <button
+              type="button"
+              className="os-fs-btn"
+              disabled={activeIdx <= 0}
+              aria-label="上一页"
+              onClick={() => selectSlide(activeIdx - 1)}
+            >
+              <ChevronLeftIcon size={15} />
+            </button>
+            <span className="os-fs-counter">
+              {String(activeIdx + 1).padStart(2, "0")} /{" "}
+              {String(Math.max(1, slideCount)).padStart(2, "0")}
+            </span>
+            <button
+              type="button"
+              className="os-fs-btn"
+              disabled={activeIdx >= slideCount - 1}
+              aria-label="下一页"
+              onClick={() => selectSlide(activeIdx + 1)}
+            >
+              <ChevronRightIcon size={15} />
+            </button>
+            {deck.slides.length > 0 && onCompareDraftChange !== undefined && (
+              <>
+                <span className="os-fs-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="os-fs-exit"
+                  data-active={compareDraft ? "true" : "false"}
+                  onClick={() => onCompareDraftChange(!compareDraft)}
+                >
+                  <ColumnsIcon size={13} />
+                  <span>{compareDraft ? "退出对比" : "对比设计稿"}</span>
+                </button>
+              </>
+            )}
+            <span className="os-fs-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className="os-fs-exit"
+              data-testid="oil-slide-exit-fullscreen-btn"
+              onClick={() => onExitFullscreen?.()}
+            >
+              <MinimizeIcon size={13} />
+              <span>退出全屏</span>
+            </button>
+          </div>
+        </>
+      ) : (
+        slideCount > 0 && (
+          <div className="os-thumbstrip-anchor" data-testid="slide-pager-bar">
+            <div className="os-thumbstrip-bar">
+              <button
+                type="button"
+                className="os-strip-nav"
+                disabled={activeIdx <= 0}
+                aria-label="上一页"
+                onClick={() => selectSlide(activeIdx - 1)}
+              >
+                <ChevronLeftIcon size={15} />
+              </button>
+
+              <div
+                ref={stripScrollRef}
+                onWheel={handleStripWheel}
+                className="os-strip-scroll"
+              >
+                {Array.from({ length: slideCount }, (_, i) => {
+                  const isActive = i === activeIdx;
+                  const doc = thumbDocs[i];
+                  const bg = thumbBgs[i] || "#F7F8FA";
+                  return (
+                    <button
+                      key={i}
+                      ref={(el) => {
+                        thumbBtnRefs.current[i] = el;
+                      }}
+                      type="button"
+                      className="os-thumb-btn"
+                      data-active={isActive ? "true" : "false"}
+                      data-testid={`slide-pager-dot-${i}`}
+                      aria-current={isActive ? "page" : undefined}
+                      aria-label={`第 ${i + 1} 页`}
+                      onClick={() => selectSlide(i)}
+                    >
+                      <div
+                        className="os-thumb-viewport"
+                        style={{ backgroundColor: bg }}
+                      >
+                        {doc !== undefined && (
+                          <iframe
+                            sandbox="allow-same-origin"
+                            aria-hidden="true"
+                            tabIndex={-1}
+                            title={`第 ${i + 1} 页缩略图`}
+                            srcDoc={doc}
+                            className="os-thumb-iframe"
+                            style={{ transform: `scale(${THUMB_SCALE})` }}
+                          />
+                        )}
+                        <span className="os-thumb-badge">
+                          {String(i + 1).padStart(2, "0")}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                className="os-strip-nav"
+                disabled={activeIdx >= slideCount - 1}
+                aria-label="下一页"
+                onClick={() => selectSlide(activeIdx + 1)}
+              >
+                <ChevronRightIcon size={15} />
+              </button>
+
+              <span className="os-strip-divider" aria-hidden="true" />
+
+              <button
+                type="button"
+                className="os-strip-action"
+                data-testid="canvas-edit-slide-btn"
+                title="在左侧对话中修改当前页"
+                onClick={() => onEditSlidePrompt(activeIdx + 1)}
+              >
+                <PencilIcon size={12} />
+                <span>修改此页</span>
+              </button>
+            </div>
+          </div>
+        )
+      )}
+    </div>
+  );
+}

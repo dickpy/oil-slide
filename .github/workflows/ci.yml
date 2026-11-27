@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  skill-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Python dependencies
+        run: |
+          pip install pillow python-pptx playwright
+          playwright install chromium
+      - name: Check bundled Node image CLI syntax
+        run: node --check oil-slide/scripts/oiloil-image.mjs
+      - name: Run oil-slide skill tests
+        run: python3 -m unittest discover -s tests -p "test_*.py"
+
+  dsh-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: dsh-plugin/pnpm-lock.yaml
+      - name: Install & verify dsh-oil-slide
+        run: |
+          pnpm --dir dsh-plugin install --frozen-lockfile
+          pnpm --dir dsh-plugin run sync:assets
+          pnpm --dir dsh-plugin run check
