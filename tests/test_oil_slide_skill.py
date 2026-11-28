@@ -1963,5 +1963,74 @@ console.log('SPY_RESULT:' + JSON.stringify({{ codes: [c1, c2, c3, c4], seen }}))
                 self.assertTrue(u.startswith("http://127.0.0.1:45678/"), msg=f"Unexpected URL: {u}")
 
 
+class TestExportImagesScript(unittest.TestCase):
+    def test_export_images_3x4_resizes_to_canvas_and_packs_zip(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            deck_dir = Path(tmp) / "deck-3x4"
+            ref_dir = deck_dir / "assets" / "reference"
+            ref_dir.mkdir(parents=True)
+            (deck_dir / "meta.json").write_text(
+                json.dumps({"aspect_ratio": "3:4"}),
+                encoding="utf-8",
+            )
+            # 1152x1536 is the standard 3:4 generation size; canvas size is 1080x1440
+            for idx in range(1, 4):
+                Image.new("RGB", (1152, 1536), (20 * idx, 100, 180)).save(ref_dir / f"s{idx}.png")
+
+            proc = run_py(SCRIPTS_DIR / "export_images.py", [str(deck_dir), "--json"])
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["ratio"], "3:4")
+            self.assertEqual(payload["canvas"], {"width": 1080, "height": 1440})
+            self.assertEqual(payload["count"], 3)
+            self.assertEqual(payload["warnings"], [])
+
+            for idx in range(1, 4):
+                png_path = deck_dir / "dist" / "images" / f"0{idx}.png"
+                self.assertTrue(png_path.is_file())
+                with Image.open(png_path) as im:
+                    self.assertEqual(im.size, (1080, 1440))
+
+            zip_path = deck_dir / "dist" / "images.zip"
+            self.assertTrue(zip_path.is_file())
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                self.assertEqual(sorted(zf.namelist()), ["01.png", "02.png", "03.png"])
+
+    def test_export_images_warns_and_upscales_when_smaller_than_canvas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            deck_dir = Path(tmp) / "deck-small"
+            ref_dir = deck_dir / "assets" / "reference"
+            ref_dir.mkdir(parents=True)
+            # 540x720 is half of 1080x1440 (exact 3:4 ratio, below canvas resolution)
+            Image.new("RGB", (540, 720), (240, 230, 210)).save(ref_dir / "s1.png")
+
+            proc = run_py(SCRIPTS_DIR / "export_images.py", ["--deck", str(deck_dir), "--ratio", "3:4", "--json"])
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertTrue(payload["ok"])
+            self.assertEqual(len(payload["warnings"]), 1)
+            self.assertIn("upscaling with Lanczos", payload["warnings"][0])
+            self.assertIn("upscaling with Lanczos", proc.stderr)
+            self.assertTrue(payload["images"][0]["upscaled"])
+            with Image.open(deck_dir / "dist" / "images" / "01.png") as im:
+                self.assertEqual(im.size, (1080, 1440))
+
+    def test_export_images_rejects_aspect_ratio_mismatch_over_one_percent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            deck_dir = Path(tmp) / "deck-mismatch"
+            ref_dir = deck_dir / "assets" / "reference"
+            ref_dir.mkdir(parents=True)
+            Image.new("RGB", (1920, 1080), (10, 20, 30)).save(ref_dir / "s1.png")
+
+            proc = run_py(SCRIPTS_DIR / "export_images.py", ["--deck", str(deck_dir), "--ratio", "3:4", "--json"])
+            self.assertNotEqual(proc.returncode, 0)
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertFalse(payload["ok"])
+            self.assertIn("does not match deck ratio 3:4", payload["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
