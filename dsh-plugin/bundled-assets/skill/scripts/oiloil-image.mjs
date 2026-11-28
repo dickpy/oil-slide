@@ -696,6 +696,8 @@ async function writeUnique(target, bytes, mode = 0o644) {
 }
 
 const validNumber = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+// Server-side supplier accounts may run a negative balance; only the charge itself must be non-negative.
+const validBalance = value => typeof value === 'number' && Number.isFinite(value);
 
 function decodeImage(result) {
   const mime = result?.image?.mime_type, data = result?.image?.data;
@@ -723,7 +725,7 @@ async function saveImage(result, opts, recovery, root) {
     try { actual = await writeUnique(path.join(recovery.dir, `generated${ext}`), bytes); }
     catch { throw new CliError(8, '图片已返回，但输出和备用图片都未能写入。请保留响应、检查磁盘空间和权限；不要重新生图。'); }
   }
-  if (!validNumber(result?.usage?.credits) || !validNumber(result?.usage?.balance)) {
+  if (!validNumber(result?.usage?.credits) || !validBalance(result?.usage?.balance)) {
     throw new CliError(7, `图片已保存到 ${quoted(actual)}，但接口未返回有效的扣除积分或余额。请到 ${creditsUrl(root)} 核对；不要重新生图。`);
   }
   console.log(`图片已保存到 ${quoted(actual)}；本次扣除 ${result.usage.credits} 积分，剩余 ${result.usage.balance} 积分。${fallback ? '原输出位置写入失败，已保存到备用目录。' : ''}`);
@@ -792,7 +794,7 @@ export async function main(argv = process.argv.slice(2)) {
         throw new CliError(7, '原请求已完成，但原图已过期或该请求早于结果恢复功能，无法通过 status 取回；请先核对账户记录，不要直接重新生图。');
       }
       if (recoverable && !opts.out) {
-        if (!validNumber(result.usage?.credits) || !validNumber(result.usage?.balance)) throw new CliError(7, 'Oil Slide 未返回有效的原请求积分，请稍后重试或到账户页面核对。');
+        if (!validNumber(result.usage?.credits) || !validBalance(result.usage?.balance)) throw new CliError(7, 'Oil Slide 未返回有效的原请求积分，请稍后重试或到账户页面核对。');
         decodeImage(result);
       }
       const note = result.state === 'running' ? '请求仍在处理，请勿重新生成。'
