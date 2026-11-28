@@ -17,15 +17,68 @@ _GRID = {
     5: (3, 2, "1536x1024"),
     6: (3, 2, "1536x1024"),
 }
+_GRID_BY_RATIO = {
+    "16:9": _GRID,
+    "3:4": {
+        1: (1, 1, "1152x1536"),
+        2: (1, 2, "1152x1536"),
+        3: (1, 3, "1152x1536"),
+        4: (2, 2, "1152x1536"),
+        5: (2, 3, "1152x1536"),
+        6: (2, 3, "1152x1536"),
+    },
+    "9:16": {
+        1: (1, 1, "864x1536"),
+        2: (1, 2, "864x1536"),
+        3: (1, 3, "864x1536"),
+        4: (2, 2, "1152x1536"),
+        5: (2, 3, "1152x1536"),
+        6: (2, 3, "1152x1536"),
+    },
+    "1:1": {
+        1: (1, 1, "1024x1024"),
+        2: (2, 1, "1536x1024"),
+        3: (3, 1, "1536x1024"),
+        4: (2, 2, "1024x1024"),
+        5: (3, 2, "1536x1024"),
+        6: (3, 2, "1536x1024"),
+    },
+}
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _SOLID_RUN = re.compile(rb"\xff+")
 _EDGE_MARGIN = 4
 
 
-def grid_for(n: int) -> tuple[int, int, str]:
-    if n not in _GRID:
+def _normalize_ratio(ratio: str | None) -> str:
+    if not ratio:
+        return "16:9"
+    tok = str(ratio).strip().lower().replace("×", "x").replace("/", ":")
+    aliases = {
+        "1920x1080": "16:9",
+        "1536x864": "16:9",
+        "1536x1024": "16:9",
+        "1080x1440": "3:4",
+        "1152x1536": "3:4",
+        "1080x1920": "9:16",
+        "864x1536": "9:16",
+        "1440x1440": "1:1",
+        "1024x1024": "1:1",
+    }
+    tok = aliases.get(tok, tok)
+    if tok not in _GRID_BY_RATIO:
+        raise ValueError(f"Unsupported ratio: {ratio!r} (expected '16:9', '3:4', '9:16', or '1:1').")
+    return tok
+
+
+def grid_for(n: int, ratio: str | None = None) -> tuple[int, int, str]:
+    table = _GRID_BY_RATIO[_normalize_ratio(ratio)]
+    if n not in table:
         raise ValueError("Expected 1–6 items per asset sheet.")
-    return _GRID[n]
+    return table[n]
+
+
+def _valid_grids_for(n: int) -> set[tuple[int, int]]:
+    return {tbl[n][:2] for tbl in _GRID_BY_RATIO.values() if n in tbl}
 
 
 def _validate_names(names: list[str]) -> None:
@@ -38,7 +91,7 @@ def _validate_names(names: list[str]) -> None:
 def build_prompt(items: list[dict[str, str]], cols: int, rows: int) -> str:
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise ValueError("items must be a list of objects with name and description.")
-    if grid_for(len(items))[:2] != (cols, rows):
+    if (cols, rows) not in _valid_grids_for(len(items)):
         raise ValueError("Grid dimensions do not match the number of items.")
     _validate_names([item.get("name") for item in items])
     lines = [
@@ -50,7 +103,7 @@ def build_prompt(items: list[dict[str, str]], cols: int, rows: int) -> str:
         if not isinstance(description, str) or not description.strip():
             raise ValueError(f"Item {item['name']!r} needs a non-empty description.")
         row, col = divmod(index, cols)
-        lines.append(f"第{'一二'[row]}行第 {col + 1} 格（{item['name']}）：{description.strip()}。")
+        lines.append(f"第{'一二三'[row]}行第 {col + 1} 格（{item['name']}）：{description.strip()}。")
     if len(items) < cols * rows:
         lines.append("未指定物件的格子保持完全透明。")
     lines.extend([
@@ -101,7 +154,7 @@ def _component_runs(mask: Image.Image) -> list[list[tuple[int, int, int]]]:
 
 
 def slice_sheet(sheet_path, names, cols, rows, out_dir, pad=24) -> list[dict]:
-    if grid_for(len(names))[:2] != (cols, rows):
+    if (cols, rows) not in _valid_grids_for(len(names)):
         raise ValueError("Grid dimensions do not match the number of items.")
     _validate_names(names)
     if pad < 0:
@@ -193,16 +246,23 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     prompt = commands.add_parser("prompt")
     prompt.add_argument("--items", required=True, type=Path)
+    prompt.add_argument("--ratio", "--aspect-ratio", dest="ratio", default=None, type=str)
     slicer = commands.add_parser("slice")
     slicer.add_argument("--items", required=True, type=Path)
     slicer.add_argument("--sheet", required=True, type=Path)
     slicer.add_argument("--out-dir", required=True, type=Path)
+    slicer.add_argument("--ratio", "--aspect-ratio", dest="ratio", default=None, type=str)
     args = parser.parse_args()
     try:
         items = json.loads(args.items.read_text(encoding="utf-8"))
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
             raise ValueError("items must be a JSON list of objects.")
-        cols, rows, size = grid_for(len(items))
+        eff_ratio = args.ratio
+        if args.command == "slice" and not eff_ratio and args.sheet.is_file():
+            with Image.open(args.sheet) as im:
+                if im.height > im.width:
+                    eff_ratio = "3:4"
+        cols, rows, size = grid_for(len(items), ratio=eff_ratio)
         if args.command == "prompt":
             result = {"prompt": build_prompt(items, cols, rows), "size": size}
         else:

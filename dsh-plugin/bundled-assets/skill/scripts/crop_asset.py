@@ -31,6 +31,59 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 CANVAS_W = 1920.0
 CANVAS_H = 1080.0
 
+_RATIO_TO_CANVAS: dict[str, tuple[float, float]] = {
+    "16:9": (1920.0, 1080.0),
+    "3:4": (1080.0, 1440.0),
+    "9:16": (1080.0, 1920.0),
+    "1:1": (1440.0, 1440.0),
+    "1920x1080": (1920.0, 1080.0),
+    "1080x1440": (1080.0, 1440.0),
+    "1080x1920": (1080.0, 1920.0),
+    "1440x1440": (1440.0, 1440.0),
+}
+_COORD_SPACE_CHOICES = [
+    "1920x1080",
+    "1080x1440",
+    "1080x1920",
+    "1440x1440",
+    "16:9",
+    "3:4",
+    "9:16",
+    "1:1",
+    "canvas",
+    "stage",
+    "native",
+    "pct",
+]
+
+
+def infer_canvas_for_image(
+    src_w: int,
+    src_h: int,
+    *,
+    ratio: str | None = None,
+) -> tuple[float, float]:
+    """Resolve canvas dimensions (w, h) from an explicit ratio or image aspect ratio."""
+    if ratio:
+        tok = str(ratio).strip().lower().replace("×", "x").replace("/", ":")
+        if tok in _RATIO_TO_CANVAS:
+            return _RATIO_TO_CANVAS[tok]
+        m = re.fullmatch(r"(\d+)\s*x\s*(\d+)", tok)
+        if m and int(m.group(1)) > 0 and int(m.group(2)) > 0:
+            return float(m.group(1)), float(m.group(2))
+        raise ValueError(f"Unsupported ratio: {ratio!r}")
+    if (CANVAS_W, CANVAS_H) != (1920.0, 1080.0):
+        return float(CANVAS_W), float(CANVAS_H)
+    if src_w >= 256 and src_h >= 256:
+        aspect = float(src_w) / float(src_h)
+        if aspect < 0.65:
+            return (1080.0, 1920.0)
+        if aspect < 0.88:
+            return (1080.0, 1440.0)
+        if aspect <= 1.15:
+            return (1440.0, 1440.0)
+    return float(CANVAS_W), float(CANVAS_H)
+
 
 def parse_bbox(raw: str | list[float] | tuple[float, ...]) -> tuple[float, float, float, float]:
     if isinstance(raw, (list, tuple)):
@@ -64,19 +117,13 @@ def _resolve_crop_box(
     src_h: int,
     bbox: tuple[float, float, float, float],
     coord_space: str,
+    *,
+    ratio: str | None = None,
 ) -> tuple[tuple[int, int, int, int], float]:
     """Map bbox from coord_space into clamped native (x0, y0, x1, y1) pixels and return (box, radius_scale)."""
     x, y, w, h = bbox
-    cs = (coord_space or "1920x1080").strip().lower()
-    if cs in ("1920x1080", "canvas", "stage"):
-        sx = src_w / CANVAS_W
-        sy = src_h / CANVAS_H
-        x0 = round(x * sx)
-        y0 = round(y * sy)
-        x1 = round((x + w) * sx)
-        y1 = round((y + h) * sy)
-        r_scale = (sx + sy) * 0.5
-    elif cs == "native":
+    cs = (coord_space or "1920x1080").strip().lower().replace("×", "x").replace("/", ":")
+    if cs == "native":
         x0 = round(x)
         y0 = round(y)
         x1 = round(x + w)
@@ -89,7 +136,29 @@ def _resolve_crop_box(
         y1 = round(((y + h) / 100.0) * src_h)
         r_scale = min(src_w, src_h) / 100.0
     else:
-        raise ValueError(f"Unsupported coord_space: {coord_space!r} (expected '1920x1080', 'native', or 'pct')")
+        if ratio:
+            cw, ch = infer_canvas_for_image(src_w, src_h, ratio=ratio)
+        elif cs in ("canvas", "stage"):
+            cw, ch = infer_canvas_for_image(src_w, src_h)
+        elif cs == "1920x1080" and (CANVAS_W, CANVAS_H) != (1920.0, 1080.0):
+            cw, ch = float(CANVAS_W), float(CANVAS_H)
+        elif cs in _RATIO_TO_CANVAS:
+            cw, ch = _RATIO_TO_CANVAS[cs]
+        else:
+            m = re.fullmatch(r"(\d+)\s*x\s*(\d+)", cs)
+            if m and int(m.group(1)) > 0 and int(m.group(2)) > 0:
+                cw, ch = float(m.group(1)), float(m.group(2))
+            else:
+                raise ValueError(
+                    f"Unsupported coord_space: {coord_space!r} (expected '1920x1080', '1080x1440', '1080x1920', '1440x1440', 'canvas', 'native', or 'pct')"
+                )
+        sx = src_w / cw
+        sy = src_h / ch
+        x0 = round(x * sx)
+        y0 = round(y * sy)
+        x1 = round((x + w) * sx)
+        y1 = round((y + h) * sy)
+        r_scale = (sx + sy) * 0.5
 
     x0 = max(0, min(src_w - 1, x0))
     y0 = max(0, min(src_h - 1, y0))
@@ -701,6 +770,7 @@ def crop_asset(
     out_path: Path | str,
     *,
     coord_space: str = "1920x1080",
+    ratio: str | None = None,
     mask: str = "rect",
     remove_bg: str = "none",
     fade_edge: str | None = None,
@@ -724,7 +794,7 @@ def crop_asset(
     with Image.open(src_abs) as raw:
         src_w, src_h = raw.size
         src_has_alpha = ("A" in raw.getbands()) or ("transparency" in raw.info)
-        crop_px, r_scale = _resolve_crop_box(src_w, src_h, bbox_tuple, coord_space)
+        crop_px, r_scale = _resolve_crop_box(src_w, src_h, bbox_tuple, coord_space, ratio=ratio)
         original_px = crop_px
         if bg_mode == "blend":
             cropped, crop_px = _blend_crop(raw, crop_px)
@@ -772,8 +842,16 @@ def main() -> int:
     parser.add_argument(
         "--coord-space",
         default="1920x1080",
-        choices=["1920x1080", "native", "pct"],
-        help="Coordinate system for --bbox (default: 1920x1080)",
+        choices=_COORD_SPACE_CHOICES,
+        help="Coordinate system for --bbox (default: 1920x1080; also accepts 1080x1440, 1080x1920, 1440x1440, 16:9, 3:4, 9:16, 1:1, canvas, native, pct)",
+    )
+    parser.add_argument(
+        "--ratio",
+        "--aspect-ratio",
+        dest="ratio",
+        default=None,
+        type=str,
+        help="Optional canvas aspect ratio override (16:9, 3:4, 9:16, 1:1)",
     )
     parser.add_argument("--out", required=True, type=Path, help="Output PNG path")
     parser.add_argument(
@@ -803,6 +881,7 @@ def main() -> int:
             bbox=args.bbox,
             out_path=args.out,
             coord_space=args.coord_space,
+            ratio=args.ratio,
             mask=args.mask,
             remove_bg=args.remove_bg,
             fade_edge=args.fade_edge,

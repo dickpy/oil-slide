@@ -1443,6 +1443,172 @@ th{font-size:20px;color:#E09B3E;border-bottom:2px solid #E09B3E;}
             self.assertIn("touchstart", html_text)
             self.assertIn("touchend", html_text)
 
+    def test_multi_aspect_ratios_3x4_9x16_and_1x1_pipeline(self) -> None:
+        from pptx.util import Pt
+
+        ratio_cases = [
+            ("3:4", (270, 360), (1080, 1440), (7.5, 10.0), (680, 900)),
+            ("9:16", (270, 480), (1080, 1920), (7.5, 13.3333), (680, 900)),
+            ("1:1", (360, 360), (1440, 1440), (10.0, 10.0), (820, 680)),
+        ]
+        for ratio, ref_sz, (cw, ch), (in_w, in_h), (vp_w, vp_h) in ratio_cases:
+            with self.subTest(ratio=ratio), tempfile.TemporaryDirectory() as tmp:
+                tmp_dir = Path(tmp)
+                ref_dir = tmp_dir / "assets" / "reference"
+                crops_dir = tmp_dir / "assets" / "crops"
+                plates_dir = tmp_dir / "assets" / "plates"
+                web_dir = tmp_dir / "web"
+                verify_dir = tmp_dir / "verify"
+                dist_dir = tmp_dir / "dist"
+                for d in (ref_dir, crops_dir, plates_dir, web_dir, verify_dir, dist_dir):
+                    d.mkdir(parents=True, exist_ok=True)
+
+                # 1) Create synthetic reference draft at ref_sz (1:4 of canvas)
+                ref_img = Image.new("RGB", ref_sz, (216, 238, 247))  # #D8EEF7
+                draw = ImageDraw.Draw(ref_img)
+                draw.rectangle([20, 12, 72, 20], fill=(20, 20, 20))
+                draw.rectangle([ref_sz[0] - 48, 12, ref_sz[0] - 20, 20], fill=(20, 20, 20))
+                draw.rectangle([20, 42, ref_sz[0] - 32, 66], fill=(20, 20, 20))  # 96px headline @ canvas
+                draw.rectangle([20, ref_sz[1] // 2, ref_sz[0] - 20, ref_sz[1] - 20], fill=(58, 131, 239))
+                s1_path = ref_dir / "s1.png"
+                ref_img.save(s1_path)
+
+                # 2) Measure layout skeleton (auto-detects ratio from image aspect)
+                skel_path = verify_dir / "layout-skeleton.json"
+                p_msl = run_py(
+                    SCRIPTS_DIR / "measure_slide_layout.py",
+                    ["--ref-dir", str(ref_dir), "--out", str(skel_path), "--json"],
+                )
+                self.assertEqual(p_msl.returncode, 0, msg=p_msl.stderr + p_msl.stdout)
+                msl_rep = json.loads(p_msl.stdout)
+                self.assertTrue(msl_rep["ok"])
+                self.assertEqual(msl_rep["canvas"]["width"], cw)
+                self.assertEqual(msl_rep["canvas"]["height"], ch)
+                self.assertEqual(msl_rep["canvas"]["ratio"], ratio)
+                self.assertEqual(msl_rep["deck_summary"]["dominant_bg_hex"], "#D8EEF7")
+
+                # 3) Crop asset using canvas coordinate space and render gradient at ratio
+                crop_out = crops_dir / "hero.png"
+                p_crop = run_py(
+                    SCRIPTS_DIR / "crop_asset.py",
+                    [
+                        "--src",
+                        str(s1_path),
+                        "--bbox",
+                        f"80,{ch // 2},{cw - 160},{ch // 2 - 80}",
+                        "--coord-space",
+                        f"{cw}x{ch}",
+                        "--out",
+                        str(crop_out),
+                        "--json",
+                    ],
+                )
+                self.assertEqual(p_crop.returncode, 0, msg=p_crop.stderr + p_crop.stdout)
+                crop_rep = json.loads(p_crop.stdout)
+                self.assertTrue(crop_rep["ok"])
+                self.assertEqual(crop_rep["size"], [ref_sz[0] - 40, ref_sz[1] // 2 - 20])
+
+                grad_out = plates_dir / "grad.png"
+                p_grad = run_py(
+                    SCRIPTS_DIR / "render_gradient.py",
+                    ["--base", "#D8EEF7", "--glow", "#EAF6FC", "--ratio", ratio, "--out", str(grad_out), "--json"],
+                )
+                self.assertEqual(p_grad.returncode, 0, msg=p_grad.stderr + p_grad.stdout)
+                with Image.open(grad_out) as gim:
+                    self.assertEqual(gim.size, (cw, ch))
+
+                # 4) Assemble HTML via deck_shell.py with --ratio
+                frag_path = tmp_dir / "fragments.json"
+                frag_path.write_text(
+                    json.dumps(
+                        {
+                            "title": f"Ratio {ratio} Test",
+                            "ratio": ratio,
+                            "theme": {"font_style": "sans", "polarity": "light", "bg": "#D8EEF7", "ink": "#141414"},
+                            "slides": [
+                                {
+                                    "slide_number": 1,
+                                    "bg": "#D8EEF7",
+                                    "css": (
+                                        f".s1-kicker {{ position:absolute; left:48px; top:48px; font-size:28px; font-weight:700; color:#141414; }}"
+                                        f".s1-title {{ position:absolute; left:48px; top:168px; font-size:96px; font-weight:900; color:#141414; margin:0; }}"
+                                        f".s1-hero {{ position:absolute; left:80px; top:{ch // 2}px; width:{cw - 160}px; height:{ch // 2 - 80}px; }}"
+                                    ),
+                                    "html": (
+                                        '<div class="s1-kicker">01 / 01</div>'
+                                        '<h1 class="s1-title">画幅测试标题</h1>'
+                                        '<img class="s1-hero" src="../assets/crops/hero.png" alt="">'
+                                    ),
+                                }
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                html_out = web_dir / "index.html"
+                p_shell = run_py(
+                    SCRIPTS_DIR / "deck_shell.py",
+                    ["--input", str(frag_path), "--out", str(html_out), "--json"],
+                )
+                self.assertEqual(p_shell.returncode, 0, msg=p_shell.stderr + p_shell.stdout)
+                shell_rep = json.loads(p_shell.stdout)
+                self.assertEqual(shell_rep["canvas"], {"width": cw, "height": ch, "ratio": ratio})
+                html_txt = html_out.read_text(encoding="utf-8")
+                self.assertIn(f"size: {cw}px {ch}px;", html_txt)
+                self.assertIn(f'data-canvas="{cw}x{ch}"', html_txt)
+
+                # 5) Compile HTML -> PPTX via html_to_pptx.py (auto-detects canvas size from HTML, keeps PT_PER_PX = 0.5)
+                pptx_out = dist_dir / "deck.pptx"
+                p_pptx = run_py(
+                    SCRIPTS_DIR / "html_to_pptx.py",
+                    ["--html", str(html_out), "--out", str(pptx_out), "--audit", "--json"],
+                )
+                self.assertEqual(p_pptx.returncode, 0, msg=p_pptx.stderr + p_pptx.stdout)
+                pptx_rep = json.loads(p_pptx.stdout)
+                self.assertTrue(pptx_rep["ok"], msg=pptx_rep)
+                prs = Presentation(str(pptx_out))
+                self.assertAlmostEqual(prs.slide_width.inches, in_w, places=2)
+                self.assertAlmostEqual(prs.slide_height.inches, in_h, places=2)
+                self.assertEqual(prs._element.sldSz.get("type"), "custom")
+                # Check font size uses PT_PER_PX = 0.5 (96px -> 48pt, not scaled by 960/cw)
+                font_pts = [
+                    run.font.size.pt
+                    for sh in prs.slides[0].shapes
+                    if sh.has_text_frame
+                    for para in sh.text_frame.paragraphs
+                    for run in para.runs
+                    if run.font and run.font.size
+                ]
+                self.assertIn(48.0, font_pts)
+
+                # 6) Verify HTML & PPTX via verify_deck.py --no-render
+                p_ver = run_py(
+                    SCRIPTS_DIR / "verify_deck.py",
+                    [
+                        "--html",
+                        str(html_out),
+                        "--pptx",
+                        str(pptx_out),
+                        "--ref-dir",
+                        str(ref_dir),
+                        "--out-dir",
+                        str(verify_dir),
+                        "--no-render",
+                        "--json",
+                    ],
+                )
+                self.assertEqual(p_ver.returncode, 0, msg=p_ver.stderr + p_ver.stdout)
+                vrep = json.loads(p_ver.stdout)
+                self.assertTrue(vrep["ok"], msg=vrep)
+                self.assertTrue(vrep["verification_ok"], msg=vrep)
+                self.assertEqual(vrep["canvas"], {"width": cw, "height": ch})
+                vp_chk = vrep["html"]["interactive_viewport_check"]
+                self.assertEqual(vp_chk["viewport"], {"width": vp_w, "height": vp_h})
+                with Image.open(verify_dir / "compare-ref-vs-html.png") as cmp_im:
+                    expected_cell_h = round(960 * ch / cw)
+                    self.assertGreaterEqual(cmp_im.height, expected_cell_h)
+
 
 class TestOiloilImageCli(unittest.TestCase):
     """Tests for oil-slide/scripts/oiloil-image.mjs device flow, token precedence, logout, and host isolation."""

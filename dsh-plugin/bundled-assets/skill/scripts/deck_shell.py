@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Deterministic 1920x1080 Deck Shell Assembler for oil-slide.
+"""Deterministic Deck Shell Assembler for oil-slide (16:9, 3:4, 9:16, 1:1).
 
 Strips 150+ lines of repetitive HTML/CSS/JS boilerplate (@font-face CJK weight
-binding, seamless no-letterbox .deck-stage 1920x1080 scaling, fitStage(),
+binding, seamless no-letterbox .deck-stage scaling, fitStage(),
 ?slide=1..N capture mode, keyboard/click navigation, subtle controls) into a
 single reusable assembler so agents only emit compact per-slide fragments:
     { "slide_number": 1, "bg": "#F4EFE3", "css": "...", "html": "..." }
@@ -20,6 +20,63 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+
+CANVAS_PRESETS: dict[str, tuple[int, int, str]] = {
+    "16:9": (1920, 1080, "16:9"),
+    "3:4": (1080, 1440, "3:4"),
+    "9:16": (1080, 1920, "9:16"),
+    "1:1": (1440, 1440, "1:1"),
+    "1920x1080": (1920, 1080, "16:9"),
+    "1080x1440": (1080, 1440, "3:4"),
+    "1080x1920": (1080, 1920, "9:16"),
+    "1440x1440": (1440, 1440, "1:1"),
+}
+
+
+def resolve_canvas_dimensions(
+    ratio: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    theme: dict[str, Any] | None = None,
+) -> tuple[int, int, str]:
+    """Resolve (canvas_w, canvas_h, ratio_str) from explicit args or theme config (default 16:9 -> 1920x1080)."""
+    theme_cfg = theme if isinstance(theme, dict) else {}
+    w = width if width is not None else theme_cfg.get("width")
+    h = height if height is not None else theme_cfg.get("height")
+    canvas_obj = theme_cfg.get("canvas")
+    if isinstance(canvas_obj, dict):
+        w = w if w is not None else canvas_obj.get("width")
+        h = h if h is not None else canvas_obj.get("height")
+        if ratio is None and canvas_obj.get("ratio"):
+            ratio = str(canvas_obj["ratio"])
+    if w is not None and h is not None:
+        cw, ch = int(w), int(h)
+        if cw > 0 and ch > 0:
+            preset = CANVAS_PRESETS.get(f"{cw}x{ch}")
+            return (cw, ch, preset[2] if preset else f"{cw}:{ch}")
+
+    raw_ratio = (
+        ratio
+        or theme_cfg.get("ratio")
+        or theme_cfg.get("aspect_ratio")
+        or (canvas_obj if isinstance(canvas_obj, str) else None)
+        or theme_cfg.get("size")
+    )
+    if raw_ratio:
+        token = str(raw_ratio).strip().lower().replace("×", "x").replace("/", ":")
+        if token in CANVAS_PRESETS:
+            return CANVAS_PRESETS[token]
+        m = re.fullmatch(r"(\d+)\s*x\s*(\d+)", token)
+        if m:
+            cw, ch = int(m.group(1)), int(m.group(2))
+            if cw > 0 and ch > 0:
+                preset = CANVAS_PRESETS.get(f"{cw}x{ch}")
+                return (cw, ch, preset[2] if preset else f"{cw}:{ch}")
+        raise ValueError(
+            f"Unsupported canvas ratio/size: {raw_ratio!r} (expected '16:9', '3:4', '9:16', '1:1', or 'WxH')"
+        )
+
+    return (1920, 1080, "16:9")
 
 
 HEX_RE = re.compile(r"#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
@@ -317,8 +374,12 @@ def assemble_deck_html(
     slides: list[dict[str, Any]],
     theme: dict[str, Any] | None = None,
     title: str | None = None,
+    *,
+    ratio: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
 ) -> str:
-    """Assemble a complete self-contained 1920x1080 HTML presentation from per-slide fragments.
+    """Assemble a complete self-contained HTML presentation from per-slide fragments.
 
     Parameters
     ----------
@@ -372,6 +433,9 @@ def assemble_deck_html(
         )
 
     theme_cfg: dict[str, Any] = dict(theme or {})
+    canvas_w, canvas_h, ratio_str = resolve_canvas_dimensions(
+        ratio=ratio, width=width, height=height, theme=theme_cfg
+    )
     deck_title = (title or theme_cfg.get("title") or "Presentation").strip()
     font_style = str(theme_cfg.get("font_style") or "sans").strip().lower()
     motion_preset = str(theme_cfg.get("motion") or "none").strip().lower()
@@ -557,8 +621,8 @@ def assemble_deck_html(
       position: absolute;
       left: 50%;
       top: 50%;
-      width: 1920px;
-      height: 1080px;
+      width: {canvas_w}px;
+      height: {canvas_h}px;
       transform-origin: center center;
       overflow: hidden;
       box-shadow: none;
@@ -567,8 +631,8 @@ def assemble_deck_html(
     .slide {{
       position: absolute;
       inset: 0;
-      width: 1920px;
-      height: 1080px;
+      width: {canvas_w}px;
+      height: {canvas_h}px;
       display: none;
       overflow: hidden;
     }}
@@ -592,8 +656,8 @@ def assemble_deck_html(
     .deck-morph-underlay {{
       position: absolute;
       inset: 0;
-      width: 1920px;
-      height: 1080px;
+      width: {canvas_w}px;
+      height: {canvas_h}px;
       z-index: 0;
       pointer-events: none;
     }}
@@ -776,7 +840,7 @@ def assemble_deck_html(
     }}
 
     @page {{
-      size: 1920px 1080px;
+      size: {canvas_w}px {canvas_h}px;
       margin: 0;
     }}
 
@@ -789,7 +853,7 @@ def assemble_deck_html(
       }}
 
       html, body {{
-        width: 1920px !important;
+        width: {canvas_w}px !important;
         height: auto !important;
         margin: 0 !important;
         padding: 0 !important;
@@ -799,7 +863,7 @@ def assemble_deck_html(
 
       .deck-viewport {{
         position: static !important;
-        width: 1920px !important;
+        width: {canvas_w}px !important;
         height: auto !important;
         overflow: visible !important;
       }}
@@ -808,7 +872,7 @@ def assemble_deck_html(
         position: static !important;
         left: auto !important;
         top: auto !important;
-        width: 1920px !important;
+        width: {canvas_w}px !important;
         height: auto !important;
         transform: none !important;
         overflow: visible !important;
@@ -818,8 +882,8 @@ def assemble_deck_html(
         position: relative !important;
         inset: auto !important;
         display: block !important;
-        width: 1920px !important;
-        height: 1080px !important;
+        width: {canvas_w}px !important;
+        height: {canvas_h}px !important;
         opacity: 1 !important;
         visibility: visible !important;
         pointer-events: auto !important;
@@ -848,7 +912,7 @@ def assemble_deck_html(
     }}
 {global_css_section}{slides_css_section}  </style>
 </head>
-<body data-polarity="{default_polarity}" data-bg="{escaped_bg}" data-motion="{motion_preset}">
+<body data-polarity="{default_polarity}" data-bg="{escaped_bg}" data-motion="{motion_preset}" data-ratio="{ratio_str}" data-canvas="{canvas_w}x{canvas_h}">
   <main class="deck-viewport">
     <div class="deck-stage" id="deck-stage">
 {sections_html}
@@ -940,7 +1004,7 @@ def assemble_deck_html(
       }}
 
       function fitStage() {{
-        const s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+        const s = Math.min(window.innerWidth / {canvas_w}, window.innerHeight / {canvas_h});
         stage.style.transform = `translate(-50%, -50%) scale(${{s}})`;
       }}
 
@@ -953,8 +1017,8 @@ def assemble_deck_html(
       function getStageCoords(el) {{
         const sr = stage.getBoundingClientRect();
         const r = el.getBoundingClientRect();
-        const sx = sr.width > 0 ? 1920 / sr.width : 1;
-        const sy = sr.height > 0 ? 1080 / sr.height : 1;
+        const sx = sr.width > 0 ? {canvas_w} / sr.width : 1;
+        const sy = sr.height > 0 ? {canvas_h} / sr.height : 1;
         const x = (r.left - sr.left) * sx;
         const y = (r.top - sr.top) * sy;
         const w = r.width * sx;
@@ -1596,9 +1660,18 @@ def compose_deck_file(
     out_path: Path,
     theme: dict[str, Any] | None = None,
     title: str | None = None,
+    *,
+    ratio: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
 ) -> dict[str, Any]:
     """Assemble and write web/index.html, returning a structured summary with lint warnings."""
-    html_text = assemble_deck_html(slides=slides, theme=theme, title=title)
+    canvas_w, canvas_h, ratio_str = resolve_canvas_dimensions(
+        ratio=ratio, width=width, height=height, theme=theme
+    )
+    html_text = assemble_deck_html(
+        slides=slides, theme=theme, title=title, ratio=ratio, width=width, height=height
+    )
     out_abs = out_path.resolve()
     out_abs.parent.mkdir(parents=True, exist_ok=True)
     out_abs.write_text(html_text, encoding="utf-8")
@@ -1606,6 +1679,7 @@ def compose_deck_file(
         "ok": True,
         "out": str(out_abs),
         "slide_count": len(slides),
+        "canvas": {"width": canvas_w, "height": canvas_h, "ratio": ratio_str},
         "bytes": out_abs.stat().st_size,
         "lines": len(html_text.splitlines()),
         "warnings": lint_deck_html(html_text),
@@ -1628,12 +1702,15 @@ def _load_slides_from_dir(slides_dir: Path) -> list[dict[str, Any]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Assemble a seamless 1920x1080 HTML presentation from compact per-slide fragments."
+        description="Assemble a seamless HTML presentation (16:9, 3:4, 9:16, 1:1) from compact per-slide fragments."
     )
-    parser.add_argument("--input", type=str, default=None, help="JSON file with {title?, theme?, slides:[...]} (or '-' for stdin)")
+    parser.add_argument("--input", type=str, default=None, help="JSON file with {title?, ratio?, theme?, slides:[...]} (or '-' for stdin)")
     parser.add_argument("--slides-dir", type=Path, default=None, help="Directory of per-slide JSON fragments (s1.json..sN.json)")
     parser.add_argument("--theme", type=Path, default=None, help="Optional theme JSON file when using --slides-dir")
     parser.add_argument("--title", type=str, default=None, help="Optional HTML <title> override")
+    parser.add_argument("--ratio", "--aspect-ratio", dest="ratio", type=str, default=None, help="Canvas aspect ratio: 16:9 (default), 3:4, 9:16, 1:1, or WxH")
+    parser.add_argument("--width", type=int, default=None, help="Explicit canvas width override (px)")
+    parser.add_argument("--height", type=int, default=None, help="Explicit canvas height override (px)")
     parser.add_argument("--out", type=Path, required=True, help="Output HTML path (e.g. web/index.html)")
     parser.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
     args = parser.parse_args()
@@ -1641,6 +1718,9 @@ def main() -> int:
     theme: dict[str, Any] = {}
     slides: list[dict[str, Any]] = []
     title: str | None = args.title
+    payload_ratio: str | None = None
+    payload_w: int | None = None
+    payload_h: int | None = None
 
     if args.input:
         raw_text = sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
@@ -1652,6 +1732,17 @@ def main() -> int:
             theme = dict(payload.get("theme") or {})
             if not title and payload.get("title"):
                 title = str(payload["title"])
+            if payload.get("ratio") or payload.get("aspect_ratio"):
+                payload_ratio = str(payload.get("ratio") or payload.get("aspect_ratio"))
+            canvas_field = payload.get("canvas")
+            if isinstance(canvas_field, dict):
+                if canvas_field.get("width") and canvas_field.get("height"):
+                    payload_w = int(canvas_field["width"])
+                    payload_h = int(canvas_field["height"])
+                if not payload_ratio and canvas_field.get("ratio"):
+                    payload_ratio = str(canvas_field["ratio"])
+            elif isinstance(canvas_field, str) and not payload_ratio:
+                payload_ratio = canvas_field
         else:
             print("Error: --input JSON must be an object or array of slides.", file=sys.stderr)
             return 2
@@ -1670,7 +1761,15 @@ def main() -> int:
         print("Error: no slide fragments found.", file=sys.stderr)
         return 2
 
-    res = compose_deck_file(slides=slides, out_path=args.out, theme=theme, title=title)
+    res = compose_deck_file(
+        slides=slides,
+        out_path=args.out,
+        theme=theme,
+        title=title,
+        ratio=args.ratio or payload_ratio,
+        width=args.width if args.width is not None else payload_w,
+        height=args.height if args.height is not None else payload_h,
+    )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:

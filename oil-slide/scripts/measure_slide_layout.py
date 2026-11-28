@@ -32,10 +32,60 @@ from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 CANVAS_W = 1920
 CANVAS_H = 1080
-# Exact 1:4 working resolution -> every 1px maps cleanly to 4px at 1920x1080
+# Exact 1:4 working resolution -> every 1px maps cleanly to 4px at canvas resolution
 WORK_W = 480
 WORK_H = 270
-SCALE = CANVAS_W // WORK_W  # 4
+SCALE = 4
+
+_CANVAS_BY_RATIO: dict[str, tuple[int, int, str]] = {
+    "16:9": (1920, 1080, "16:9"),
+    "3:4": (1080, 1440, "3:4"),
+    "9:16": (1080, 1920, "9:16"),
+    "1:1": (1440, 1440, "1:1"),
+    "1920x1080": (1920, 1080, "16:9"),
+    "1080x1440": (1080, 1440, "3:4"),
+    "1080x1920": (1080, 1920, "9:16"),
+    "1440x1440": (1440, 1440, "1:1"),
+}
+
+
+def resolve_measure_canvas(
+    src_w: int,
+    src_h: int,
+    *,
+    ratio: str | None = None,
+    canvas_width: int | None = None,
+    canvas_height: int | None = None,
+) -> tuple[int, int, str]:
+    """Resolve target (canvas_w, canvas_h, ratio_str) from explicit args or reference image aspect ratio."""
+    if canvas_width is not None and canvas_height is not None and int(canvas_width) > 0 and int(canvas_height) > 0:
+        cw, ch = int(canvas_width), int(canvas_height)
+        preset = _CANVAS_BY_RATIO.get(f"{cw}x{ch}")
+        return (cw, ch, preset[2] if preset else f"{cw}:{ch}")
+    if ratio:
+        tok = str(ratio).strip().lower().replace("×", "x").replace("/", ":")
+        if tok in _CANVAS_BY_RATIO:
+            return _CANVAS_BY_RATIO[tok]
+        m = re.fullmatch(r"(\d+)\s*x\s*(\d+)", tok)
+        if m and int(m.group(1)) > 0 and int(m.group(2)) > 0:
+            cw, ch = int(m.group(1)), int(m.group(2))
+            preset = _CANVAS_BY_RATIO.get(f"{cw}x{ch}")
+            return (cw, ch, preset[2] if preset else f"{cw}:{ch}")
+        raise ValueError(f"Unsupported ratio: {ratio!r} (expected '16:9', '3:4', '9:16', '1:1', or 'WxH')")
+    if (CANVAS_W, CANVAS_H) != (1920, 1080):
+        cw, ch = int(CANVAS_W), int(CANVAS_H)
+        preset = _CANVAS_BY_RATIO.get(f"{cw}x{ch}")
+        return (cw, ch, preset[2] if preset else f"{cw}:{ch}")
+    if src_w > 0 and src_h > 0:
+        aspect = float(src_w) / float(src_h)
+        if aspect >= 1.18:
+            return (1920, 1080, "16:9")
+        if aspect >= 0.88:
+            return (1440, 1440, "1:1")
+        if aspect >= 0.65:
+            return (1080, 1440, "3:4")
+        return (1080, 1920, "9:16")
+    return (1920, 1080, "16:9")
 
 
 def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
@@ -87,26 +137,35 @@ def _find_ref_images(ref_dir: Path) -> list[Path]:
 
 
 def _sample_patch(im: Image.Image, x0: int, y0: int, w: int, h: int) -> dict[str, Any]:
-    crop = im.crop((x0, y0, min(im.width, x0 + w), min(im.height, y0 + h)))
+    cx0 = max(0, min(im.width - 1, int(x0)))
+    cy0 = max(0, min(im.height - 1, int(y0)))
+    cx1 = max(cx0 + 1, min(im.width, int(x0 + w)))
+    cy1 = max(cy0 + 1, min(im.height, int(y0 + h)))
+    crop = im.crop((cx0, cy0, cx1, cy1))
     stat = ImageStat.Stat(crop)
     med = tuple(int(round(v)) for v in stat.median[:3])
     max_std = float(max(stat.stddev[:3]))
-    cx_pct = round(100.0 * (x0 + w / 2.0) / im.width, 1)
-    cy_pct = round(100.0 * (y0 + h / 2.0) / im.height, 1)
+    cx_pct = round(100.0 * (cx0 + (cx1 - cx0) / 2.0) / im.width, 1)
+    cy_pct = round(100.0 * (cy0 + (cy1 - cy0) / 2.0) / im.height, 1)
     return {
         "rgb": med,
         "std": round(max_std, 2),
         "cx_pct": cx_pct,
         "cy_pct": cy_pct,
-        "rect_work": (x0, y0, min(im.width, x0 + w), min(im.height, y0 + h)),
+        "rect_work": (cx0, cy0, cx1, cy1),
     }
 
 
-def _patch_texture_energy(src_rgb: Image.Image, rect_work: tuple[int, int, int, int]) -> float:
+def _patch_texture_energy(
+    src_rgb: Image.Image,
+    rect_work: tuple[int, int, int, int],
+    work_size: tuple[int, int] | None = None,
+) -> float:
     """High-pass residual std abs(patch - GaussianBlur(r=2)) on native-resolution background patch."""
     x0, y0, x1, y1 = rect_work
-    sx = src_rgb.width / float(WORK_W)
-    sy = src_rgb.height / float(WORK_H)
+    ww, wh = work_size if work_size is not None else (WORK_W, WORK_H)
+    sx = src_rgb.width / float(max(1, ww))
+    sy = src_rgb.height / float(max(1, wh))
     rx0 = max(0, int(round(x0 * sx)))
     ry0 = max(0, int(round(y0 * sy)))
     rx1 = min(src_rgb.width, max(rx0 + 4, int(round(x1 * sx))))
@@ -154,19 +213,35 @@ def _compute_bg_hue_spread(patches: list[dict[str, Any]]) -> float:
 
 def _extract_background_and_gradient(im: Image.Image, raw_rgb: Image.Image | None = None) -> dict[str, Any]:
     """Detect clean canvas background hex, tonal gradient, texture energy, hue spread, and backdrop advice."""
-    # Perimeter patches avoiding logo (top-left inner) and page number (top-right inner)
+    ww, wh = im.width, im.height
+
+    def _wx(v: int) -> int:
+        return round(v * ww / 480)
+
+    def _wy(v: int) -> int:
+        return round(v * wh / 270)
+
+    def _ww(v: int) -> int:
+        return max(4, round(v * ww / 480))
+
+    def _wh(v: int) -> int:
+        return max(4, round(v * wh / 270))
+
+    # Perimeter patches avoiding logo (top-left inner) and page number (top-right inner), proportional to (ww, wh)
+    edge_w = max(4, min(8, _ww(10)))
+    right_x = max(0, ww - edge_w - max(1, _wx(2)))
     margin_specs = [
-        ("left_top", 2, 42, 16, 26),
-        ("left_mid", 2, 122, 16, 26),
-        ("left_bot", 2, 204, 16, 26),
-        ("top_left_corner", 2, 2, 16, 12),
-        ("top_mid", 220, 2, 40, 12),
-        ("bot_left", 24, 254, 36, 14),
-        ("bot_mid", 220, 254, 40, 14),
-        ("bot_right", 420, 254, 36, 14),
-        ("right_top", 462, 42, 16, 26),
-        ("right_mid", 462, 122, 16, 26),
-        ("right_bot", 462, 204, 16, 26),
+        ("left_top", _wx(2), _wy(42), edge_w, _wh(26)),
+        ("left_mid", _wx(2), _wy(122), edge_w, _wh(26)),
+        ("left_bot", _wx(2), _wy(204), edge_w, _wh(26)),
+        ("top_left_corner", _wx(2), _wy(2), _ww(16), _wh(10)),
+        ("top_mid", _wx(220), _wy(2), _ww(40), _wh(10)),
+        ("bot_left", _wx(24), _wy(254), _ww(36), _wh(12)),
+        ("bot_mid", _wx(220), _wy(254), _ww(40), _wh(12)),
+        ("bot_right", _wx(420), _wy(254), _ww(36), _wh(12)),
+        ("right_top", right_x, _wy(42), edge_w, _wh(26)),
+        ("right_mid", right_x, _wy(122), edge_w, _wh(26)),
+        ("right_bot", right_x, _wy(204), edge_w, _wh(26)),
     ]
     edge_patches = []
     for name, x0, y0, w, h in margin_specs:
@@ -213,7 +288,7 @@ def _extract_background_and_gradient(im: Image.Image, raw_rgb: Image.Image | Non
     tex_src = raw_rgb if raw_rgb is not None else im
     tex_patches = best_cluster if best_cluster else smooth_edges
     clean_tex_patches = sorted(tex_patches, key=lambda p: p["std"])[: max(2, (len(tex_patches) + 1) // 2)]
-    tex_energies = [_patch_texture_energy(tex_src, p["rect_work"]) for p in clean_tex_patches]
+    tex_energies = [_patch_texture_energy(tex_src, p["rect_work"], work_size=(ww, wh)) for p in clean_tex_patches]
     bg_texture_energy = round(float(statistics.median(tex_energies)) if tex_energies else 0.0, 2)
 
     # Also sample interior 3x3 smooth patches to detect radial/linear background gradients
@@ -222,9 +297,9 @@ def _extract_background_and_gradient(im: Image.Image, raw_rgb: Image.Image | Non
     interior_patches: list[dict[str, Any]] = []
     skip_light_interior_boxes = polarity == "light" and edge_delta < 10.0 and bg_texture_energy < 1.2
     if not skip_light_interior_boxes:
-        for gy in (48, 128, 208):
-            for gx in (84, 224, 364):
-                p = _sample_patch(im, gx, gy, 28, 22)
+        for gy in (_wy(48), _wy(128), _wy(208)):
+            for gx in (_wx(84), _wx(224), _wx(364)):
+                p = _sample_patch(im, gx, gy, _ww(28), _wh(22))
                 if p["std"] <= max(14.0, bg_std + 6.0) and _rgb_dist(p["rgb"], bg_rgb) <= 58.0:
                     interior_patches.append(p)
 
@@ -278,10 +353,16 @@ def _extract_background_and_gradient(im: Image.Image, raw_rgb: Image.Image | Non
     }
 
 
-def _extract_ink_and_accent(raw_im: Image.Image, bg_rgb: tuple[int, int, int], polarity: str) -> dict[str, Any]:
+def _extract_ink_and_accent(
+    raw_im: Image.Image,
+    bg_rgb: tuple[int, int, int],
+    polarity: str,
+    work_size: tuple[int, int] | None = None,
+) -> dict[str, Any]:
     """Sample native pixels (no bilinear blur) to extract primary ink, accent hex, and top palette."""
+    ww, wh = work_size if work_size is not None else (WORK_W, WORK_H)
     # Subsample with NEAREST so thin dark text strokes & accent bars keep crisp true RGB values
-    small = raw_im.resize((240, 135), Image.Resampling.NEAREST)
+    small = raw_im.resize((max(60, ww // 2), max(60, wh // 2)), Image.Resampling.NEAREST)
     buf = small.tobytes()
     bg_lum = _luminance(bg_rgb)
     bg_h, bg_s, _ = colorsys.rgb_to_hsv(bg_rgb[0] / 255.0, bg_rgb[1] / 255.0, bg_rgb[2] / 255.0)
@@ -448,21 +529,35 @@ def _measure_headline_and_kpi(
     has_two_col_split: bool,
     has_right_bleed: bool,
 ) -> dict[str, Any]:
-    """Measure primary headline line height (px at 1920x1080) and optional hero KPI height."""
-    # Check whether upper zone (y in [140px, 390px]) is split cleanly at split_x_work
-    search_x0 = 16  # 64px
+    """Measure primary headline line height (px at canvas resolution) and optional hero KPI height."""
+    ww, wh = ink_mask.size
+    canvas_w = ww * SCALE
+
+    def _wx(v: int) -> int:
+        return round(v * ww / 480)
+
+    def _wy(v: int) -> int:
+        return round(v * wh / 270)
+
+    # Check whether upper zone is split cleanly at split_x_work
+    search_x0 = _wx(16)
+    pad_r_16 = _wx(16)
+    pad_r_24 = _wx(24)
     if has_right_bleed:
-        search_x1 = min(WORK_W - 16, split_x_work)
+        search_x1 = min(ww - pad_r_16, split_x_work)
     elif has_two_col_split:
         # Check if ink crosses the split gutter in the upper headline band
-        gutter_crop = ink_mask.crop((max(16, split_x_work - 4), 35, min(WORK_W - 16, split_x_work + 4), 105))
+        gutter_crop = ink_mask.crop(
+            (max(search_x0, split_x_work - 4), _wy(35), min(ww - pad_r_16, split_x_work + 4), _wy(105))
+        )
         gutter_ink = ImageStat.Stat(gutter_crop).mean[0] / 255.0
-        search_x1 = (WORK_W - 24) if gutter_ink >= 0.04 else min(WORK_W - 16, split_x_work)
+        search_x1 = (ww - pad_r_24) if gutter_ink >= 0.04 else min(ww - pad_r_16, split_x_work)
     else:
-        search_x1 = WORK_W - 24
+        search_x1 = ww - pad_r_24
 
-    # Upper-to-mid zone for headline: y in [140px, 640px] -> [35, 160]
-    y0, y1 = 35, 160
+    # Upper-to-mid zone for headline: y in [35, 160] (scaled proportionally to wh)
+    y0, y1 = _wy(35), _wy(160)
+    upper_max_px = round(580 * wh / 270)
 
     def _find_headline_in_window(
         wx0: int, wx1: int, win_y0: int = y0, win_y1: int = y1
@@ -475,7 +570,7 @@ def _measure_headline_and_kpi(
         t_lines = [(s, e, (e - s) * SCALE) for s, e in raw_bands if 12 <= (e - s) * SCALE <= 168]
         if not t_lines:
             return [], wx0, wx1, win_y0
-        upper = [ln for ln in t_lines if (win_y0 + ln[0]) * SCALE <= 580] or t_lines
+        upper = [ln for ln in t_lines if (win_y0 + ln[0]) * SCALE <= upper_max_px] or t_lines
         max_h = max(ln[2] for ln in upper)
         tall = [ln for ln in upper if ln[2] >= max(36, int(max_h * 0.72))]
         if not tall:
@@ -489,10 +584,9 @@ def _measure_headline_and_kpi(
                 break
         return cluster, wx0, wx1, win_y0
 
-    # Check top-header left-to-center band (x in [48px, 1440px], y in [24px, 128px]) for consulting/editorial Action Titles.
-    # Checking contiguous horizontal ink span (excluding top-right page counter) avoids confusing "small logo + empty middle + page number" for a title.
-    top_x0_w, top_x1_w = 12, int(WORK_W * 0.76)
-    top_lines, top_x0, top_x1, top_y0 = _find_headline_in_window(top_x0_w, top_x1_w, win_y0=6, win_y1=32)
+    # Check top-header left-to-center band for consulting/editorial Action Titles.
+    top_x0_w, top_x1_w = _wx(12), int(ww * 0.76)
+    top_lines, top_x0, top_x1, top_y0 = _find_headline_in_window(top_x0_w, top_x1_w, win_y0=_wy(6), win_y1=_wy(32))
     top_action_title: tuple[list[tuple[int, int, int]], int, int, int, int] | None = None
     if top_lines:
         tl0 = top_lines[0]
@@ -502,7 +596,7 @@ def _measure_headline_and_kpi(
         horiz_spans = _extract_bands(col_cnts, min_val=1, min_gap=6, min_span=8)
         longest_span_px = max(((e - s) * SCALE for s, e in horiz_spans), default=0)
         # A genuine top Action Title spans >= 32% canvas width contiguously and is 32..84px tall
-        if longest_span_px >= int(CANVAS_W * 0.32) and 32 <= tl_h <= 84:
+        if longest_span_px >= int(canvas_w * 0.32) and 32 <= tl_h <= 84:
             top_action_title = ([tl0], top_x0, top_x1, top_y0, tl_h)
 
     if top_action_title is not None:
@@ -516,9 +610,9 @@ def _measure_headline_and_kpi(
         # Probe sub-windows excluding left/right illustration zones to recover the real display headline.
         if best_line_h < 60:
             sub_windows = [
-                (int(WORK_W * 0.30), WORK_W - 24),
-                (16, int(WORK_W * 0.70)),
-                (int(WORK_W * 0.22), int(WORK_W * 0.84)),
+                (int(ww * 0.30), ww - pad_r_24),
+                (search_x0, int(ww * 0.70)),
+                (int(ww * 0.22), int(ww * 0.84)),
             ]
             for wx0, wx1 in sub_windows:
                 cand_lines, cx0, cx1, cy0 = _find_headline_in_window(wx0, wx1)
@@ -530,7 +624,7 @@ def _measure_headline_and_kpi(
                 c_y1 = cy0 + cand_lines[-1][1]
                 c_bb = ink_mask.crop((cx0, c_y0, cx1, c_y1)).getbbox()
                 c_w_px = ((c_bb[2] - c_bb[0]) * SCALE) if c_bb else 0
-                if cand_h > best_line_h and c_w_px >= int(CANVAS_W * 0.14):
+                if cand_h > best_line_h and c_w_px >= int(canvas_w * 0.14):
                     headline_lines, best_x0, best_x1, best_y0, best_line_h = cand_lines, cx0, cx1, cy0, cand_h
 
     headline_bbox: dict[str, int] | None = None
@@ -546,9 +640,9 @@ def _measure_headline_and_kpi(
         # Ink cap-height to CSS font-size factor (~1.12 for CJK heavy glyphs)
         headline_est_font = int(min(152, max(32, round(headline_line_h * 1.12))))
 
-    # Check mid/lower zone (y in [340px, 920px] -> [85, 230]) for oversized hero KPI numerals
-    kpi_y0, kpi_y1 = 85, 230
-    kpi_rows, _ = _row_and_col_counts(ink_mask, 16, kpi_y0, WORK_W - 16, kpi_y1)
+    # Check mid/lower zone for oversized hero KPI numerals
+    kpi_y0, kpi_y1 = _wy(85), _wy(230)
+    kpi_rows, _ = _row_and_col_counts(ink_mask, search_x0, kpi_y0, ww - search_x0, kpi_y1)
     kpi_bands = _extract_bands(kpi_rows, min_val=6, min_gap=2, min_span=20)  # >= 80px tall single line
     hero_kpi_est_px: int | None = None
     tall_kpis = [(e - s) * SCALE for s, e in kpi_bands if 84 <= (e - s) * SCALE <= 220]
@@ -566,48 +660,68 @@ def _measure_headline_and_kpi(
     }
 
 
-def measure_single_slide(img_path: Path, slide_num: int = 1) -> dict[str, Any]:
-    """Measure palette, polarity, and 1920x1080 bounding boxes for one reference slide image."""
+def measure_single_slide(
+    img_path: Path,
+    slide_num: int = 1,
+    *,
+    ratio: str | None = None,
+    canvas_width: int | None = None,
+    canvas_height: int | None = None,
+) -> dict[str, Any]:
+    """Measure palette, polarity, and canvas-coordinate bounding boxes for one reference slide image."""
     with Image.open(img_path) as raw:
         src_w, src_h = raw.size
         raw_rgb = raw.convert("RGB")
-        im = raw_rgb.resize((WORK_W, WORK_H), Image.Resampling.BILINEAR)
+        canvas_w, canvas_h, ratio_str = resolve_measure_canvas(
+            src_w, src_h, ratio=ratio, canvas_width=canvas_width, canvas_height=canvas_height
+        )
+        ww = max(16, canvas_w // SCALE)
+        wh = max(16, canvas_h // SCALE)
+        im = raw_rgb.resize((ww, wh), Image.Resampling.BILINEAR)
+
+    def _wx(v: int) -> int:
+        return round(v * ww / 480)
+
+    def _wy(v: int) -> int:
+        return round(v * wh / 270)
 
     bg_info = _extract_background_and_gradient(im, raw_rgb=raw_rgb)
     bg_rgb = bg_info["bg_rgb"]
     polarity = bg_info["polarity"]
-    color_info = _extract_ink_and_accent(raw_rgb, bg_rgb, polarity)
+    color_info = _extract_ink_and_accent(raw_rgb, bg_rgb, polarity, work_size=(ww, wh))
     fg_mask, ink_mask = _build_masks(im, bg_rgb, polarity, bg_info["bg_std"], bg_info["gradient_delta"])
 
-    # 1. Header zone (y in [32px, 132px] -> [8, 33]) using high-contrast ink_mask so edge-bleeding photos don't pollute lockup
-    logo_bb = ink_mask.crop((12, 8, 185, 33)).getbbox()
+    # 1. Header zone using high-contrast ink_mask so edge-bleeding photos don't pollute lockup
+    logo_x0, logo_y0, logo_x1, logo_y1 = _wx(12), _wy(8), _wx(185), _wy(33)
+    page_x0, page_y0, page_x1, page_y1 = _wx(415), _wy(10), _wx(472), _wy(32)
+    logo_bb = ink_mask.crop((logo_x0, logo_y0, logo_x1, logo_y1)).getbbox()
     if not logo_bb:
-        logo_bb = fg_mask.crop((12, 8, 185, 33)).getbbox()
-    page_bb = ink_mask.crop((415, 10, 472, 32)).getbbox()
+        logo_bb = fg_mask.crop((logo_x0, logo_y0, logo_x1, logo_y1)).getbbox()
+    page_bb = ink_mask.crop((page_x0, page_y0, page_x1, page_y1)).getbbox()
     if not page_bb:
-        page_bb = fg_mask.crop((415, 10, 472, 32)).getbbox()
-    header_logo_bbox = _bbox_to_dict(logo_bb, ox=12, oy=8)
-    page_num_bbox = _bbox_to_dict(page_bb, ox=415, oy=10)
+        page_bb = fg_mask.crop((page_x0, page_y0, page_x1, page_y1)).getbbox()
+    header_logo_bbox = _bbox_to_dict(logo_bb, ox=logo_x0, oy=logo_y0)
+    page_num_bbox = _bbox_to_dict(page_bb, ox=page_x0, oy=page_y0)
 
-    # 2. Content zone (y in [140px, 1036px] -> [35, 259], x in [10, 470])
-    content_y0, content_y1 = 35, 259
-    content_x0, content_x1 = 10, 470
+    # 2. Content zone
+    content_y0, content_y1 = _wy(35), _wy(259)
+    content_x0, content_x1 = _wx(10), _wx(470)
     content_bb = fg_mask.crop((content_x0, content_y0, content_x1, content_y1)).getbbox()
     content_bbox = _bbox_to_dict(content_bb, ox=content_x0, oy=content_y0)
 
     # Detect right-edge visual bleed (e.g. cover photo or right-bleeding UI)
-    right_strip = fg_mask.crop((460, 20, 478, 250))
+    right_strip = fg_mask.crop((_wx(460), _wy(20), max(_wx(460) + 1, _wx(478)), _wy(250)))
     right_bleed_ratio = ImageStat.Stat(right_strip).mean[0] / 255.0
     has_right_visual_bleed = right_bleed_ratio >= 0.22
 
-    # Find cleanest vertical gutter in central 35%-65% band ([168..312] in work px)
+    # Find cleanest vertical gutter in central 35%-65% band
     row_counts, col_counts = _row_and_col_counts(fg_mask, content_x0, content_y0, content_x1, content_y1)
-    gutter_start = 168 - content_x0
-    gutter_end = 312 - content_x0
-    window = 6  # 24px rolling average
-    best_gx = 240 - content_x0
+    gutter_start = max(0, _wx(168) - content_x0)
+    gutter_end = min(len(col_counts), _wx(312) - content_x0)
+    window = max(2, _wx(6))
+    best_gx = _wx(240) - content_x0
     best_gval = 1e9
-    for gx in range(gutter_start, gutter_end - window):
+    for gx in range(gutter_start, max(gutter_start + 1, gutter_end - window)):
         val = sum(col_counts[gx : gx + window]) / window
         if val < best_gval:
             best_gval = val
@@ -627,7 +741,7 @@ def measure_single_slide(img_path: Path, slide_num: int = 1) -> dict[str, Any]:
     content_cov = round(100.0 * ImageStat.Stat(fg_mask.crop((content_x0, content_y0, content_x1, content_y1))).mean[0] / 255.0, 1)
 
     # Horizontal content bands (separated by >= 20px vertical whitespace)
-    h_bands_raw = _extract_bands(row_counts, min_val=8, min_gap=5, min_span=4)
+    h_bands_raw = _extract_bands(row_counts, min_val=max(4, _wx(8)), min_gap=5, min_span=4)
     horizontal_bands: list[dict[str, int]] = []
     for by0, by1 in h_bands_raw[:6]:
         b_crop = fg_mask.crop((content_x0, content_y0 + by0, content_x1, content_y0 + by1))
@@ -648,7 +762,9 @@ def measure_single_slide(img_path: Path, slide_num: int = 1) -> dict[str, Any]:
         "slide": slide_num,
         "file": img_path.name,
         "source_size": [src_w, src_h],
-        "scale_to_1920": round(CANVAS_W / max(1, src_w), 4),
+        "canvas": {"width": canvas_w, "height": canvas_h, "ratio": ratio_str},
+        "scale_to_canvas": round(canvas_w / max(1, src_w), 4),
+        "scale_to_1920": round(canvas_w / max(1, src_w), 4),
         "polarity": polarity,
         "bg_hex": bg_info["bg_hex"],
         "has_gradient": bg_info["has_gradient"],
@@ -684,6 +800,10 @@ def measure_slides(
     ref_dir: Path | None = None,
     image_paths: list[Path] | None = None,
     out_path: Path | None = None,
+    *,
+    ratio: str | None = None,
+    canvas_width: int | None = None,
+    canvas_height: int | None = None,
 ) -> dict[str, Any]:
     """Measure all reference slides and optionally persist verify/layout-skeleton.json."""
     t0 = time.perf_counter()
@@ -696,7 +816,16 @@ def measure_slides(
     if not paths:
         return {"ok": False, "error": "No reference slide images found to measure."}
 
-    slide_results = [measure_single_slide(p, slide_num=idx) for idx, p in enumerate(paths, start=1)]
+    slide_results = [
+        measure_single_slide(
+            p, slide_num=idx, ratio=ratio, canvas_width=canvas_width, canvas_height=canvas_height
+        )
+        for idx, p in enumerate(paths, start=1)
+    ]
+    first_canvas = slide_results[0].get("canvas") or {"width": CANVAS_W, "height": CANVAS_H, "ratio": "16:9"}
+    rep_canvas_w = int(first_canvas.get("width") or CANVAS_W)
+    rep_canvas_h = int(first_canvas.get("height") or CANVAS_H)
+    rep_ratio = str(first_canvas.get("ratio") or "16:9")
 
     # Deck-level summaries
     pols = Counter(s["polarity"] for s in slide_results)
@@ -727,11 +856,12 @@ def measure_slides(
         if s["header"]["page_num_bbox"]
     ]
     pnum_ys = [s["header"]["page_num_bbox"]["y"] for s in slide_results if s["header"]["page_num_bbox"]]
+    default_side_inset = int(round(112 * rep_canvas_w / 1920))
 
     header_lock = {
         "top_px": int(round(statistics.median(logo_ys))) if logo_ys else 56,
-        "left_px": int(round(statistics.median(logo_xs))) if logo_xs else 112,
-        "right_inset_px": int(round(CANVAS_W - statistics.median(pnum_rs))) if pnum_rs else 112,
+        "left_px": int(round(statistics.median(logo_xs))) if logo_xs else default_side_inset,
+        "right_inset_px": int(round(rep_canvas_w - statistics.median(pnum_rs))) if pnum_rs else default_side_inset,
         "logo_height_px": int(round(statistics.median(logo_hs))) if logo_hs else 28,
         "page_num_y_px": int(round(statistics.median(pnum_ys))) if pnum_ys else 56,
     }
@@ -739,7 +869,7 @@ def measure_slides(
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     report: dict[str, Any] = {
         "ok": True,
-        "canvas": {"width": CANVAS_W, "height": CANVAS_H},
+        "canvas": {"width": rep_canvas_w, "height": rep_canvas_h, "ratio": rep_ratio},
         "slide_count": len(slide_results),
         "elapsed_ms": elapsed_ms,
         "deck_summary": {
@@ -765,10 +895,13 @@ def measure_slides(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Fast local pixel eyedropper & 1920x1080 layout skeleton extractor for reference slides."
+        description="Fast local pixel eyedropper & layout skeleton extractor for reference slides (16:9, 3:4, 9:16, 1:1)."
     )
     parser.add_argument("images", nargs="*", type=Path, help="Optional explicit slide image paths (s1.png s2.png ...)")
     parser.add_argument("--ref-dir", type=Path, default=None, help="Directory of reference slide images (e.g. assets/reference)")
+    parser.add_argument("--ratio", "--aspect-ratio", dest="ratio", type=str, default=None, help="Optional canvas aspect ratio (16:9, 3:4, 9:16, 1:1); auto-detected from images when omitted")
+    parser.add_argument("--width", type=int, default=None, help="Optional canvas width override (px)")
+    parser.add_argument("--height", type=int, default=None, help="Optional canvas height override (px)")
     parser.add_argument("--out", type=Path, default=None, help="Output JSON path (e.g. verify/layout-skeleton.json)")
     parser.add_argument("--json", action="store_true", help="Print JSON report to stdout")
     args = parser.parse_args()
@@ -781,6 +914,9 @@ def main() -> int:
         ref_dir=args.ref_dir,
         image_paths=args.images if args.images else None,
         out_path=args.out,
+        ratio=args.ratio,
+        canvas_width=args.width,
+        canvas_height=args.height,
     )
     if not report.get("ok"):
         print(f"Error: {report.get('error')}", file=sys.stderr)

@@ -47,10 +47,77 @@ from pptx.util import Pt
 
 CANVAS_W_PX = 1920.0
 CANVAS_H_PX = 1080.0
-SLIDE_W_EMU = 12_192_000  # 13.333333 in
-SLIDE_H_EMU = 6_858_000   # 7.5 in
-EMU_PER_PX = SLIDE_W_EMU / CANVAS_W_PX  # 6350.0 exact
-PT_PER_PX = 960.0 / CANVAS_W_PX         # 0.5 exact
+EMU_PER_PX = 6350.0                     # 914_400 EMU/in / 144 px/in
+PT_PER_PX = 0.5                         # 72 pt/in / 144 px/in (constant across all canvas ratios)
+SLIDE_W_EMU = round(CANVAS_W_PX * EMU_PER_PX)  # 12_192_000 (13.333333 in)
+SLIDE_H_EMU = round(CANVAS_H_PX * EMU_PER_PX)  # 6_858_000 (7.5 in)
+
+_RATIO_CANVAS_PX: dict[str, tuple[int, int]] = {
+    "16:9": (1920, 1080),
+    "3:4": (1080, 1440),
+    "9:16": (1080, 1920),
+    "1:1": (1440, 1440),
+    "1920x1080": (1920, 1080),
+    "1080x1440": (1080, 1440),
+    "1080x1920": (1080, 1920),
+    "1440x1440": (1440, 1440),
+}
+
+
+def resolve_canvas_px(
+    ratio: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> tuple[int, int] | None:
+    if width is not None and height is not None and int(width) > 0 and int(height) > 0:
+        return int(width), int(height)
+    if ratio:
+        tok = str(ratio).strip().lower().replace("×", "x").replace("/", ":")
+        if tok in _RATIO_CANVAS_PX:
+            return _RATIO_CANVAS_PX[tok]
+        m = re.fullmatch(r"(\d+)\s*x\s*(\d+)", tok)
+        if m and int(m.group(1)) > 0 and int(m.group(2)) > 0:
+            return int(m.group(1)), int(m.group(2))
+        raise ValueError(f"Unsupported canvas ratio/size: {ratio!r} (expected '16:9', '3:4', '9:16', '1:1', or 'WxH')")
+    return None
+
+
+def _detect_html_canvas_size(
+    html_path: Path,
+    width: int | None = None,
+    height: int | None = None,
+    ratio: str | None = None,
+) -> tuple[int, int]:
+    explicit = resolve_canvas_px(ratio=ratio, width=width, height=height)
+    if explicit is not None:
+        return explicit
+    try:
+        txt = html_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        txt = ""
+    if txt:
+        m_data = re.search(r'\bdata-canvas\s*=\s*["\'](\d+)x(\d+)["\']', txt, re.I)
+        if m_data:
+            return int(m_data.group(1)), int(m_data.group(2))
+        m_ratio = re.search(r'\bdata-ratio\s*=\s*["\']([^"\']+)["\']', txt, re.I)
+        if m_ratio:
+            try:
+                by_ratio = resolve_canvas_px(ratio=m_ratio.group(1))
+                if by_ratio is not None:
+                    return by_ratio
+            except ValueError:
+                pass
+        m_page = re.search(r"@page\s*\{\s*size\s*:\s*(\d+)px\s+(\d+)px", txt, re.I)
+        if m_page:
+            return int(m_page.group(1)), int(m_page.group(2))
+        m_stage = re.search(
+            r"\.(?:deck-stage|slide)\s*\{[^}]*?\bwidth\s*:\s*(\d+)px\s*;[^}]*?\bheight\s*:\s*(\d+)px",
+            txt,
+            re.I | re.S,
+        )
+        if m_stage:
+            return int(m_stage.group(1)), int(m_stage.group(2))
+    return int(round(CANVAS_W_PX)), int(round(CANVAS_H_PX))
 
 
 def px_emu(value: float) -> int:
@@ -206,10 +273,15 @@ def _ensure_pptx_safe_image(path: Path, tmp_dir: Path | None = None) -> Path:
         return safe_png
 
 
-def _prepare_bg_cover_image(img_path: Path, tmp_dir: Path) -> Path:
-    """Ensure slide background image is PPTX-safe and center-cropped to 16:9 if aspect differs > 6%."""
+def _prepare_bg_cover_image(
+    img_path: Path,
+    tmp_dir: Path,
+    canvas_w: float = CANVAS_W_PX,
+    canvas_h: float = CANVAS_H_PX,
+) -> Path:
+    """Ensure slide background image is PPTX-safe and center-cropped to the slide aspect if aspect differs > 6%."""
     safe_path = _ensure_pptx_safe_image(img_path, tmp_dir)
-    target_ratio = CANVAS_W_PX / CANVAS_H_PX
+    target_ratio = float(canvas_w) / float(canvas_h)
     with Image.open(safe_path) as im:
         w, h = im.size
         if w <= 0 or h <= 0:
@@ -226,8 +298,8 @@ def _prepare_bg_cover_image(img_path: Path, tmp_dir: Path) -> Path:
             y0 = (h - new_h) // 2
             cropped = im.crop((0, y0, w, y0 + new_h))
         has_alpha = "A" in cropped.getbands() or "transparency" in cropped.info
-        key = hashlib.sha1(f"cover16x9:{safe_path}:{w}x{h}".encode("utf-8")).hexdigest()[:16]
-        out_png = tmp_dir / f"bg16x9-{key}.png"
+        key = hashlib.sha1(f"cover:{int(canvas_w)}x{int(canvas_h)}:{safe_path}:{w}x{h}".encode("utf-8")).hexdigest()[:16]
+        out_png = tmp_dir / f"bg-{int(canvas_w)}x{int(canvas_h)}-{key}.png"
         if not out_png.is_file():
             cropped.convert("RGBA" if has_alpha else "RGB").save(out_png, format="PNG", optimize=True)
         return out_png
@@ -521,7 +593,8 @@ def add_native_textbox(slide: Any, tb: dict[str, Any]) -> Any:
 # Browser DOM Extraction Script
 # ---------------------------------------------------------------------------
 
-EXTRACT_SLIDE_DOM_JS = r"""(slideIdx) => {
+EXTRACT_SLIDE_DOM_JS = r"""(arg) => {
+  const slideIdx = Array.isArray(arg) ? arg[0] : arg;
   const stage =
     document.querySelector('.deck-stage') ||
     document.querySelector('[data-stage]') ||
@@ -536,8 +609,10 @@ EXTRACT_SLIDE_DOM_JS = r"""(slideIdx) => {
     stage;
 
   const stageRect = slide.getBoundingClientRect();
-  const scaleX = stageRect.width > 0 ? (1920.0 / stageRect.width) : 1.0;
-  const scaleY = stageRect.height > 0 ? (1080.0 / stageRect.height) : 1.0;
+  const canvasW = (Array.isArray(arg) && arg[1] > 0) ? Number(arg[1]) : (slide.offsetWidth || stage.offsetWidth || 1920.0);
+  const canvasH = (Array.isArray(arg) && arg[2] > 0) ? Number(arg[2]) : (slide.offsetHeight || stage.offsetHeight || 1080.0);
+  const scaleX = stageRect.width > 0 ? (canvasW / stageRect.width) : 1.0;
+  const scaleY = stageRect.height > 0 ? (canvasH / stageRect.height) : 1.0;
 
   const toStageRect = (r) => ({
     x: (r.left - stageRect.left) * scaleX,
@@ -548,8 +623,8 @@ EXTRACT_SLIDE_DOM_JS = r"""(slideIdx) => {
 
   const isVisibleRect = (r) => {
     if (r.w <= 0.25 || r.h <= 0.25) return false;
-    // Allow elements bleeding off-edge as long as they intersect [0..1920, 0..1080]
-    if (r.x + r.w <= 0.5 || r.x >= 1919.5 || r.y + r.h <= 0.5 || r.y >= 1079.5) return false;
+    // Allow elements bleeding off-edge as long as they intersect [0..canvasW, 0..canvasH]
+    if (r.x + r.w <= 0.5 || r.x >= canvasW - 0.5 || r.y + r.h <= 0.5 || r.y >= canvasH - 0.5) return false;
     return true;
   };
 
@@ -882,10 +957,10 @@ EXTRACT_SLIDE_DOM_JS = r"""(slideIdx) => {
             hasClip ||
             effOpacity < 0.99 ||
             cs.objectFit === 'cover' && ratioMismatch ||
-            (r.x < -1 || r.y < -1 || r.x + r.w > 1921 || r.y + r.h > 1081)
+            (r.x < -1 || r.y < -1 || r.x + r.w > canvasW + 1 || r.y + r.h > canvasH + 1)
           );
           const isFullBleedImg = (
-            r.x <= 2 && r.y <= 2 && r.w >= 1916 && r.h >= 1076
+            r.x <= 2 && r.y <= 2 && r.w >= canvasW - 4 && r.h >= canvasH - 4
           );
           const cid = (needsCapture || isFullBleedImg) ? tagForCapture(el) : null;
           items.push({
@@ -929,7 +1004,7 @@ EXTRACT_SLIDE_DOM_JS = r"""(slideIdx) => {
 
         // Dense pure-decorative non-text visual clusters (e.g. waveforms, equalizers, dot grids, sparkline strips):
         // collapse >= 6 visual-only leaf children into 1 crisp 2x transparent PNG instead of 40+ tiny shapes/PNGs.
-        if (!hasInnerText && el.children.length >= 6 && r.w < 1600 && r.h < 900 && !el.querySelector('img')) {
+        if (!hasInnerText && el.children.length >= 6 && r.w < canvasW * (1600 / 1920) && r.h < canvasH * (900 / 1080) && !el.querySelector('img')) {
           const leaves = Array.from(el.querySelectorAll('*')).filter((d) => d.children.length === 0);
           let styledLeaves = 0;
           for (const lf of leaves) {
@@ -2116,14 +2191,31 @@ def _add_picture_fit(
     slide.shapes.add_picture(str(safe_path), px_emu(x), px_emu(y), width=max(1, px_emu(w)), height=max(1, px_emu(h)))
 
 
-def audit_compiled_pptx(pptx_path: Path, expected_slides: int | None = None) -> dict[str, Any]:
+def audit_compiled_pptx(
+    pptx_path: Path,
+    expected_slides: int | None = None,
+    expected_w_emu: int | None = None,
+    expected_h_emu: int | None = None,
+) -> dict[str, Any]:
     if not pptx_path.is_file():
         return {"ok": False, "issues": [f"Missing PPTX file: {pptx_path}"]}
     prs = Presentation(str(pptx_path))
     issues: list[str] = []
 
-    if prs.slide_width != SLIDE_W_EMU or prs.slide_height != SLIDE_H_EMU:
-        issues.append(f"Unexpected EMU dimensions: {prs.slide_width}x{prs.slide_height} (expected {SLIDE_W_EMU}x{SLIDE_H_EMU})")
+    if expected_w_emu is not None and expected_h_emu is not None:
+        if prs.slide_width != expected_w_emu or prs.slide_height != expected_h_emu:
+            issues.append(
+                f"Unexpected EMU dimensions: {prs.slide_width}x{prs.slide_height} (expected {expected_w_emu}x{expected_h_emu})"
+            )
+    else:
+        valid_emus = {
+            (round(w * EMU_PER_PX), round(h * EMU_PER_PX))
+            for w, h in ((1920, 1080), (1080, 1440), (1080, 1920), (1440, 1440), (int(CANVAS_W_PX), int(CANVAS_H_PX)))
+        } | {(int(SLIDE_W_EMU), int(SLIDE_H_EMU))}
+        if (int(prs.slide_width), int(prs.slide_height)) not in valid_emus:
+            issues.append(
+                f"Unexpected EMU dimensions: {prs.slide_width}x{prs.slide_height} (expected {SLIDE_W_EMU}x{SLIDE_H_EMU})"
+            )
     if expected_slides is not None and len(prs.slides) != expected_slides:
         issues.append(f"Slide count mismatch: expected {expected_slides}, got {len(prs.slides)}")
     if not prs.slides:
@@ -2229,6 +2321,9 @@ def compile_html_to_pptx(
     do_audit: bool = True,
     allowed_root: Path | None = None,
     block_external_network: bool = False,
+    ratio: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
 ) -> dict[str, Any]:
     from playwright.sync_api import sync_playwright
 
@@ -2247,9 +2342,16 @@ def compile_html_to_pptx(
         rel_url = html_abs.relative_to(serve_root).as_posix()
     chrome_bin = find_chrome_binary()
 
+    canvas_w, canvas_h = _detect_html_canvas_size(html_abs, width=width, height=height, ratio=ratio)
+    slide_w_emu = round(canvas_w * EMU_PER_PX)
+    slide_h_emu = round(canvas_h * EMU_PER_PX)
+
     prs = Presentation()
-    prs.slide_width = SLIDE_W_EMU
-    prs.slide_height = SLIDE_H_EMU
+    prs.slide_width = slide_w_emu
+    prs.slide_height = slide_h_emu
+    sld_sz = getattr(prs._element, "sldSz", None)
+    if sld_sz is not None:
+        sld_sz.set("type", "screen16x9" if (canvas_w == 1920 and canvas_h == 1080) else "custom")
     blank_layout = prs.slide_layouts[6]
 
     server, port = _start_static_server(serve_root)
@@ -2270,7 +2372,7 @@ def compile_html_to_pptx(
                     launch_kwargs["executable_path"] = chrome_bin
                 browser = p.chromium.launch(**launch_kwargs)
                 context_kwargs: dict[str, Any] = {
-                    "viewport": {"width": 1920, "height": 1080},
+                    "viewport": {"width": canvas_w, "height": canvas_h},
                     "device_scale_factor": 2,
                 }
                 if block_external_network:
@@ -2331,7 +2433,7 @@ def compile_html_to_pptx(
                     )
                     page.wait_for_timeout(250)
 
-                    extracted = page.evaluate(EXTRACT_SLIDE_DOM_JS, s_idx)
+                    extracted = page.evaluate(EXTRACT_SLIDE_DOM_JS, [s_idx, canvas_w, canvas_h])
                     slide = prs.slides.add_slide(blank_layout)
 
                     # 1. Slide background (solid fallback or locked native OOXML <p:bg><p:bgPr><a:blipFill>)
@@ -2350,7 +2452,7 @@ def compile_html_to_pptx(
                             else None
                         )
                         if local_bg_p is not None:
-                            set_slide_picture_bg(slide, _prepare_bg_cover_image(local_bg_p, tmp_dir), tmp_dir)
+                            set_slide_picture_bg(slide, _prepare_bg_cover_image(local_bg_p, tmp_dir, canvas_w, canvas_h), tmp_dir)
                             has_picture_bg = True
                         else:
                             # Hide direct children of active slide and capture clean 1920x1080 composite gradient/image bg
@@ -2467,8 +2569,8 @@ def compile_html_to_pptx(
                             if _capture_element_png(page, s_idx, cid, out_png, hide_children=bool(item.get("hideChildren"))):
                                 cx = max(0.0, float(r["x"]))
                                 cy = max(0.0, float(r["y"]))
-                                cw = min(CANVAS_W_PX, float(r["x"]) + float(r["w"])) - cx
-                                ch = min(CANVAS_H_PX, float(r["y"]) + float(r["h"])) - cy
+                                cw = min(float(canvas_w), float(r["x"]) + float(r["w"])) - cx
+                                ch = min(float(canvas_h), float(r["y"]) + float(r["h"])) - cy
                                 if cw > 0.5 and ch > 0.5:
                                     _add_picture_fit(slide, out_png, cx, cy, cw, ch, tmp_dir=tmp_dir)
                                     counts["transformed"] += 1
@@ -2481,8 +2583,8 @@ def compile_html_to_pptx(
                                 # Clamp placement if Playwright clipped to viewport
                                 cx = max(0.0, float(r["x"]))
                                 cy = max(0.0, float(r["y"]))
-                                cw = min(CANVAS_W_PX, float(r["x"]) + float(r["w"])) - cx
-                                ch = min(CANVAS_H_PX, float(r["y"]) + float(r["h"])) - cy
+                                cw = min(float(canvas_w), float(r["x"]) + float(r["w"])) - cx
+                                ch = min(float(canvas_h), float(r["y"]) + float(r["h"])) - cy
                                 _add_picture_fit(slide, out_png, cx, cy, cw, ch, tmp_dir=tmp_dir)
                                 counts["gradient_box"] += 1
                                 fg_emitted += 1
@@ -2501,8 +2603,8 @@ def compile_html_to_pptx(
                                 fg_emitted == 0
                                 and x <= 2.0
                                 and y <= 2.0
-                                and w >= 1916.0
-                                and h >= 1076.0
+                                and w >= canvas_w - 4.0
+                                and h >= canvas_h - 4.0
                             )
                             if is_full_bleed_bottom:
                                 img_opacity = float(item.get("opacity", 1.0))
@@ -2519,7 +2621,7 @@ def compile_html_to_pptx(
                                     and (not has_picture_bg or not _image_has_transparency(local_p))
                                 )
                                 if can_direct_bg and local_p is not None:
-                                    set_slide_picture_bg(slide, _prepare_bg_cover_image(local_p, tmp_dir), tmp_dir)
+                                    set_slide_picture_bg(slide, _prepare_bg_cover_image(local_p, tmp_dir, canvas_w, canvas_h), tmp_dir)
                                     if not has_picture_bg:
                                         counts["picture_bg"] += 1
                                     has_picture_bg = True
@@ -2556,8 +2658,8 @@ def compile_html_to_pptx(
                                 if _capture_element_png(page, s_idx, cid, out_png, hide_children=False):
                                     cx = max(0.0, x)
                                     cy = max(0.0, y)
-                                    cw = min(CANVAS_W_PX, x + w) - cx
-                                    ch = min(CANVAS_H_PX, y + h) - cy
+                                    cw = min(float(canvas_w), x + w) - cx
+                                    ch = min(float(canvas_h), y + h) - cy
                                     if cw > 1 and ch > 1:
                                         _add_picture_fit(slide, out_png, cx, cy, cw, ch, tmp_dir=tmp_dir)
                                         counts["img"] += 1
@@ -2627,25 +2729,41 @@ def compile_html_to_pptx(
         "html": str(html_abs),
         "out": str(out_abs),
         "bytes": out_abs.stat().st_size,
+        "canvas": {"width": canvas_w, "height": canvas_h},
         "slide_count": len(per_slide_stats),
         "compiled_slides": per_slide_stats,
     }
     if do_audit:
-        audit = audit_compiled_pptx(out_abs, expected_slides=len(per_slide_stats))
+        audit = audit_compiled_pptx(
+            out_abs,
+            expected_slides=len(per_slide_stats),
+            expected_w_emu=slide_w_emu,
+            expected_h_emu=slide_h_emu,
+        )
         result["audit"] = audit
         result["ok"] = bool(audit.get("ok"))
     return result
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Compile any 1920x1080 HTML slide deck to natively editable 16:9 PPTX.")
+    parser = argparse.ArgumentParser(description="Compile any HTML slide deck (16:9, 3:4, 9:16, 1:1) to natively editable PPTX.")
     parser.add_argument("--html", type=Path, required=True, help="Path to multi-slide web/index.html")
     parser.add_argument("--out", type=Path, required=True, help="Output .pptx file path")
+    parser.add_argument("--ratio", "--aspect-ratio", dest="ratio", type=str, default=None, help="Optional canvas aspect ratio override (16:9, 3:4, 9:16, 1:1)")
+    parser.add_argument("--width", type=int, default=None, help="Optional canvas width override (px)")
+    parser.add_argument("--height", type=int, default=None, help="Optional canvas height override (px)")
     parser.add_argument("--audit", action="store_true", help="Re-open saved PPTX and audit shapes/text boxes")
     parser.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
     args = parser.parse_args()
 
-    res = compile_html_to_pptx(args.html, args.out, do_audit=args.audit or True)
+    res = compile_html_to_pptx(
+        args.html,
+        args.out,
+        do_audit=args.audit or True,
+        ratio=args.ratio,
+        width=args.width,
+        height=args.height,
+    )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:

@@ -26,6 +26,10 @@ class TestAssetSheet(unittest.TestCase):
         for n, (cols, rows) in enumerate(expected, 1):
             with self.subTest(n=n):
                 self.assertEqual(grid_for(n), (cols, rows, "1024x1024" if n == 1 else "1536x1024"))
+        self.assertEqual(grid_for(1, ratio="3:4"), (1, 1, "1152x1536"))
+        self.assertEqual(grid_for(3, ratio="3:4"), (1, 3, "1152x1536"))
+        self.assertEqual(grid_for(1, ratio="9:16"), (1, 1, "864x1536"))
+        self.assertEqual(grid_for(4, ratio="1:1"), (2, 2, "1024x1024"))
         for n in (0, 7):
             with self.assertRaises(ValueError):
                 grid_for(n)

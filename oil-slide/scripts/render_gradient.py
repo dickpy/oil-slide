@@ -56,8 +56,20 @@ def _linear_to_srgb(x):
     return s * 255.0
 
 
+_RATIO_SIZES: dict[str, tuple[int, int]] = {
+    "16:9": (1920, 1080),
+    "3:4": (1080, 1440),
+    "9:16": (1080, 1920),
+    "1:1": (1440, 1440),
+}
+
+
 def parse_pair(raw: str, label: str) -> tuple[float, float]:
-    parts = [p.strip() for p in raw.replace("x", ",").split(",")]
+    tok = raw.strip().lower().replace("×", "x").replace("/", ":")
+    if label == "size" and tok in _RATIO_SIZES:
+        w, h = _RATIO_SIZES[tok]
+        return float(w), float(h)
+    parts = [p.strip() for p in raw.replace("×", "x").replace("x", ",").split(",")]
     if len(parts) != 2:
         raise ValueError(f"Invalid {label} pair: {raw!r}")
     return float(parts[0]), float(parts[1])
@@ -78,8 +90,10 @@ def _render_radial_gradient_pure_pillow(
     dither: float,
     seed: int,
 ) -> None:
-    """Zero-numpy fallback: compute smooth radial gradient on 480x270 linear grid and upscale cleanly."""
-    sw, sh = min(width, 480), min(height, 270)
+    """Zero-numpy fallback: compute smooth radial gradient on proportional <=480px linear grid and upscale cleanly."""
+    scale_down = min(1.0, 480.0 / max(1, width, height))
+    sw = max(1, int(round(width * scale_down)))
+    sh = max(1, int(round(height * scale_down)))
     c_out = tuple(_srgb_val_to_linear(v) for v in _parse_hex_tuple(base_hex))
     c_in = tuple(_srgb_val_to_linear(v) for v in _parse_hex_tuple(glow_hex))
     c_mid = (
@@ -198,14 +212,15 @@ def main() -> None:
     parser.add_argument("--mid", type=str, default=None, help="Optional midpoint hex color.")
     parser.add_argument("--focus", type=str, default="0.72,0.40", help="Normalized focal center 'cx,cy' (default: 0.72,0.40).")
     parser.add_argument("--radii", type=str, default="0.68,0.72", help="Normalized ellipse radii 'rx,ry' (default: 0.68,0.72).")
-    parser.add_argument("--size", type=str, default="1920x1080", help="Output resolution 'WxH' (default: 1920x1080).")
+    parser.add_argument("--size", type=str, default="1920x1080", help="Output resolution 'WxH' or ratio '16:9'|'3:4'|'9:16'|'1:1' (default: 1920x1080).")
+    parser.add_argument("--ratio", "--aspect-ratio", dest="ratio", type=str, default=None, help="Optional canvas aspect ratio ('16:9', '3:4', '9:16', '1:1').")
     parser.add_argument("--dither", type=float, default=0.85, help="TPDF dither amplitude in LSB (default: 0.85).")
     parser.add_argument("--seed", type=int, default=20261121, help="Deterministic RNG seed for dithering.")
     parser.add_argument("--out", required=True, type=Path, help="Output PNG path.")
     parser.add_argument("--json", action="store_true", help="Emit compact single-line JSON.")
     args = parser.parse_args()
 
-    w, h = parse_pair(args.size, "size")
+    w, h = parse_pair(args.ratio if args.ratio else args.size, "size")
     cx, cy = parse_pair(args.focus, "focus")
     rx, ry = parse_pair(args.radii, "radii")
 

@@ -118,6 +118,77 @@ def _infer_serve_root(html_path: Path, spec_path: Path | None) -> tuple[Path, st
     return root, rel_url
 
 
+def _detect_verify_canvas_size(
+    *,
+    spec_path: Path | None = None,
+    html_path: Path | None = None,
+    ref_paths: list[Path | None] | None = None,
+    pptx_path: Path | None = None,
+    ratio: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> tuple[int, int]:
+    if width is not None and height is not None and int(width) > 0 and int(height) > 0:
+        return int(width), int(height)
+    if ratio:
+        cw, ch, _ = msl.resolve_measure_canvas(1920, 1080, ratio=ratio)
+        return cw, ch
+    if spec_path and spec_path.is_file():
+        try:
+            spec = json.loads(spec_path.read_text(encoding="utf-8"))
+            if isinstance(spec, dict):
+                c = spec.get("canvas")
+                if isinstance(c, dict) and c.get("width") and c.get("height"):
+                    return int(c["width"]), int(c["height"])
+                r_tok = spec.get("ratio") or spec.get("aspect_ratio") or (c.get("ratio") if isinstance(c, dict) else None)
+                if r_tok:
+                    cw, ch, _ = msl.resolve_measure_canvas(1920, 1080, ratio=str(r_tok))
+                    return cw, ch
+        except Exception:
+            pass
+    if html_path and html_path.is_file():
+        try:
+            txt = html_path.read_text(encoding="utf-8", errors="ignore")
+            m_data = re.search(r'\bdata-canvas\s*=\s*["\'](\d+)x(\d+)["\']', txt, re.I)
+            if m_data:
+                return int(m_data.group(1)), int(m_data.group(2))
+            m_ratio = re.search(r'\bdata-ratio\s*=\s*["\']([^"\']+)["\']', txt, re.I)
+            if m_ratio:
+                cw, ch, _ = msl.resolve_measure_canvas(1920, 1080, ratio=m_ratio.group(1))
+                return cw, ch
+            m_page = re.search(r"@page\s*\{\s*size\s*:\s*(\d+)px\s+(\d+)px", txt, re.I)
+            if m_page:
+                return int(m_page.group(1)), int(m_page.group(2))
+            m_stage = re.search(
+                r"\.(?:deck-stage|slide)\s*\{[^}]*?\bwidth\s*:\s*(\d+)px\s*;[^}]*?\bheight\s*:\s*(\d+)px",
+                txt,
+                re.I | re.S,
+            )
+            if m_stage:
+                return int(m_stage.group(1)), int(m_stage.group(2))
+        except Exception:
+            pass
+    if ref_paths:
+        for rp in ref_paths:
+            if rp and rp.is_file():
+                try:
+                    with Image.open(rp) as im:
+                        cw, ch, _ = msl.resolve_measure_canvas(im.width, im.height)
+                        return cw, ch
+                except Exception:
+                    pass
+    if pptx_path and pptx_path.is_file():
+        try:
+            from pptx import Presentation
+
+            prs = Presentation(str(pptx_path))
+            cw, ch, _ = msl.resolve_measure_canvas(int(prs.slide_width), int(prs.slide_height))
+            return cw, ch
+        except Exception:
+            pass
+    return 1920, 1080
+
+
 def capture_html_slides(
     html_path: Path,
     slide_count: int,
@@ -126,6 +197,8 @@ def capture_html_slides(
     height: int = 1080,
     spec_path: Path | None = None,
 ) -> dict[str, Any]:
+    if width == 1920 and height == 1080:
+        width, height = _detect_verify_canvas_size(spec_path=spec_path, html_path=html_path)
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -319,8 +392,13 @@ def capture_html_slides(
                     }
                 )
 
-            # Mandatory non-1920, non-16:9 interactive viewport scaling check (1120x680, without ?slide=N)
-            vp_w, vp_h = 1120, 680
+            # Mandatory non-native interactive viewport scaling check (without ?slide=N)
+            if width > height:
+                vp_w, vp_h = 1120, 680
+            elif width < height:
+                vp_w, vp_h = 680, 900
+            else:
+                vp_w, vp_h = 820, 680
             vp_context = browser.new_context(
                 viewport={"width": vp_w, "height": vp_h},
                 device_scale_factor=1,
@@ -497,7 +575,7 @@ def capture_html_slides(
             if not src_raw or src_raw.startswith(("http://", "https://", "data:")):
                 continue
             ix, iy, iw, ih = int(im_info["x"]), int(im_info["y"]), int(im_info["w"]), int(im_info["h"])
-            if ix <= 4 and iy <= 4 and iw >= 1912 and ih >= 1072:
+            if ix <= 4 and iy <= 4 and iw >= width - 8 and ih >= height - 8:
                 continue
             cand_abs = (html_path.parent / src_raw).resolve()
             if not cand_abs.is_file():
@@ -526,9 +604,9 @@ def capture_html_slides(
 
             for side_name, is_floating in (
                 ("top", iy > 14),
-                ("bottom", iy + ih < 1066),
+                ("bottom", iy + ih < height - 14),
                 ("left", ix > 14),
-                ("right", ix + iw < 1906),
+                ("right", ix + iw < width - 14),
             ):
                 if not is_floating or _abuts_sibling(side_name):
                     continue
@@ -539,7 +617,8 @@ def capture_html_slides(
                         f"{side_name.upper()} edge ({int(round(run_ratio * 100))}% opaque flush) — check visually if subject is clipped."
                     )
 
-    # Evaluate interactive 1120x680 scaling & 16:9 aspect-ratio check
+    # Evaluate interactive viewport scaling & aspect-ratio check
+    expected_aspect = float(width) / float(max(1, height))
     stage_rect = interactive_check.get("stageRect")
     slide_rect = interactive_check.get("slideRect")
     stage_off = interactive_check.get("stageOffset")
@@ -563,18 +642,18 @@ def capture_html_slides(
                     f"({r['width']}x{r['height']})"
                 )
             if r["height"] > 0:
-                ratio_err = abs((r["width"] / r["height"]) - (16.0 / 9.0))
+                ratio_err = abs((r["width"] / r["height"]) - expected_aspect)
                 if ratio_err > 0.03:
                     issues.append(
                         f"stage-overflow: interactive {vp_w}x{vp_h} {label} aspect ratio distorted "
-                        f"({r['width']}x{r['height']}, ratio={r['width'] / r['height']:.3f} != 1.778)"
+                        f"({r['width']}x{r['height']}, ratio={r['width'] / r['height']:.3f} != {expected_aspect:.3f})"
                     )
-            if off and (off["width"] != 1920 or off["height"] != 1080):
-                # Allow outer <main> wrapper when inner slide itself is 1920x1080
-                if not (label == "stage" and interactive_check.get("matchedSelector") == "main" and slide_off == {"width": 1920, "height": 1080}):
+            if off and (off["width"] != width or off["height"] != height):
+                # Allow outer <main> wrapper when inner slide itself is width x height
+                if not (label == "stage" and interactive_check.get("matchedSelector") == "main" and slide_off == {"width": width, "height": height}):
                     issues.append(
                         f"stage-overflow: interactive {vp_w}x{vp_h} {label} logical size shrunk "
-                        f"(offset={off['width']}x{off['height']} != 1920x1080)"
+                        f"(offset={off['width']}x{off['height']} != {width}x{height})"
                     )
     if interactive_check.get("page_errors"):
         issues.append(f"interactive {vp_w}x{vp_h} page errors: {interactive_check['page_errors']}")
@@ -728,7 +807,12 @@ def _rgb_hex(fill: Any) -> str | None:
     return None
 
 
-def audit_pptx(pptx_path: Path, spec_path: Path | None = None) -> dict[str, Any]:
+def audit_pptx(
+    pptx_path: Path,
+    spec_path: Path | None = None,
+    expected_width: int | None = None,
+    expected_height: int | None = None,
+) -> dict[str, Any]:
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE
 
@@ -742,11 +826,26 @@ def audit_pptx(pptx_path: Path, spec_path: Path | None = None) -> dict[str, Any]
     prs = Presentation(str(pptx_path))
     width_in = prs.slide_width.inches
     height_in = prs.slide_height.inches
-    ratio_ok = abs((width_in / height_in) - (16.0 / 9.0)) < 0.02
+    actual_ratio = width_in / max(1e-6, height_in)
+    if expected_width is not None and expected_height is not None and expected_height > 0:
+        target_ratios = [(float(expected_width) / float(expected_height), f"{expected_width}:{expected_height}")]
+    elif isinstance(spec.get("canvas"), dict) and spec["canvas"].get("width") and spec["canvas"].get("height"):
+        cw = float(spec["canvas"]["width"])
+        ch = float(spec["canvas"]["height"])
+        target_ratios = [(cw / ch, f"{int(cw)}:{int(ch)}")]
+    else:
+        target_ratios = [
+            (16.0 / 9.0, "16:9"),
+            (3.0 / 4.0, "3:4"),
+            (9.0 / 16.0, "9:16"),
+            (1.0, "1:1"),
+        ]
+    ratio_ok = any(abs(actual_ratio - tr) < 0.02 for tr, _ in target_ratios)
 
     issues: list[str] = []
     if not ratio_ok:
-        issues.append(f"Slide ratio {width_in:.3f}x{height_in:.3f} in is not 16:9")
+        expected_lbl = target_ratios[0][1] if len(target_ratios) == 1 else "16:9 / 3:4 / 9:16 / 1:1"
+        issues.append(f"Slide ratio {width_in:.3f}x{height_in:.3f} in is not {expected_lbl}")
 
     spec_slides = spec.get("slides", []) if isinstance(spec, dict) else []
     if spec_slides and len(prs.slides) != len(spec_slides):
@@ -813,7 +912,7 @@ def audit_pptx(pptx_path: Path, spec_path: Path | None = None) -> dict[str, Any]
         if tier == "T1" or slide_type == "cover_t1" or (
             isinstance(slide_spec.get("background"), dict) and slide_spec["background"].get("plate")
         ):
-            if not any(p["width_in"] >= 10.0 and p["height_in"] >= 5.5 for p in pictures):
+            if not any(p["width_in"] >= width_in * 0.75 and p["height_in"] >= height_in * 0.73 for p in pictures):
                 issues.append(f"Slide {s_idx} (T1): missing full-bleed background plate image")
 
         # T3 proportion grid check when spec defines a grid
@@ -865,7 +964,7 @@ def audit_pptx(pptx_path: Path, spec_path: Path | None = None) -> dict[str, Any]
             bool(slide_spec.get("gradient")) or bg_spec.get("type") == "monochrome-gradient"
         )
         if tier in ("T3", "T4") and not has_grad_backdrop:
-            if any(p["width_in"] > 10.0 and p["height_in"] > 5.0 for p in pictures):
+            if any(p["width_in"] > width_in * 0.75 and p["height_in"] > height_in * 0.66 for p in pictures):
                 issues.append(f"Slide {s_idx} ({tier}): contains full-slide raster image instead of native shapes")
 
         slides_report.append(
@@ -934,10 +1033,28 @@ def stitch_side_by_side(
     out_path: Path,
     title: str,
     cell_width: int = 960,
+    canvas_width: int | None = None,
+    canvas_height: int | None = None,
 ) -> Path:
     from PIL import Image, ImageDraw
 
-    cell_height = round(cell_width * 9 / 16)
+    cw = int(canvas_width) if canvas_width and canvas_width > 0 else 0
+    ch = int(canvas_height) if canvas_height and canvas_height > 0 else 0
+    if cw <= 0 or ch <= 0:
+        for lp, _, rp, _ in pairs:
+            for cand in (rp, lp):
+                if cand and cand.is_file():
+                    try:
+                        with Image.open(cand) as im:
+                            cw, ch, _ = msl.resolve_measure_canvas(im.width, im.height)
+                            break
+                    except Exception:
+                        pass
+            if cw > 0 and ch > 0:
+                break
+    if cw <= 0 or ch <= 0:
+        cw, ch = 1920, 1080
+    cell_height = round(cell_width * ch / cw)
     pad = 24
     gap = 20
     header_h = 56
@@ -1062,11 +1179,16 @@ def _compare_slide_backgrounds(
     r_bg = msl._extract_background_and_gradient(r_w, raw_rgb=r_rgb)
     h_bg = msl._extract_background_and_gradient(h_w, raw_rgb=h_rgb)
     if r_bg["polarity"] != h_bg["polarity"]:
+        ww, wh = r_w.width, r_w.height
+        pw = max(6, round(20 * ww / 480))
+        ph = max(6, round(14 * wh / 270))
         joint: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        for y in (4, 36, 72, 112, 148):
-            for x in (4, 64, 140, 220, 300, 380, 456):
-                rp = msl._sample_patch(r_w, x, y, 20, 14)
-                hp = msl._sample_patch(h_w, x, y, 20, 14)
+        for y_base in (4, 36, 72, 112, 148):
+            y = round(y_base * wh / 270)
+            for x_base in (4, 64, 140, 220, 300, 380, 456):
+                x = round(x_base * ww / 480)
+                rp = msl._sample_patch(r_w, x, y, pw, ph)
+                hp = msl._sample_patch(h_w, x, y, pw, ph)
                 if rp["std"] <= 14.0 and hp["std"] <= 14.0:
                     joint.append((rp, hp))
         if len(joint) >= 3:
@@ -1082,11 +1204,19 @@ def _compare_slide_backgrounds(
             )
             if (msl._luminance(r_med) >= 0.5) == (msl._luminance(h_med) >= 0.5):
                 r_tex = round(
-                    float(statistics.median(msl._patch_texture_energy(r_rgb, p[0]["rect_work"]) for p in joint)),
+                    float(
+                        statistics.median(
+                            msl._patch_texture_energy(r_rgb, p[0]["rect_work"], work_size=(ww, wh)) for p in joint
+                        )
+                    ),
                     2,
                 )
                 h_tex = round(
-                    float(statistics.median(msl._patch_texture_energy(h_rgb, p[1]["rect_work"]) for p in joint)),
+                    float(
+                        statistics.median(
+                            msl._patch_texture_energy(h_rgb, p[1]["rect_work"], work_size=(ww, wh)) for p in joint
+                        )
+                    ),
                     2,
                 )
                 return {
@@ -1119,7 +1249,7 @@ def _get_zone_bg_and_masks(
     patches = []
     step_x = max(8, (wx1 - wx0) // 6)
     step_y = max(8, (wy1 - wy0) // 5)
-    for y in range(max(2, wy0 - 10), min(msl.WORK_H - 14, wy1 + 4), step_y):
+    for y in range(max(2, wy0 - 10), min(im.height - 14, wy1 + 4), step_y):
         for x in range(wx0, max(wx0 + 1, wx1 - 16), step_x):
             patches.append(msl._sample_patch(im, x, y, 16, 12))
     smooth = [p for p in patches if p["std"] <= 16.0] or sorted(patches, key=lambda p: p["std"])[:5]
@@ -1264,16 +1394,25 @@ def _pick_best_headline_pair(
     r_w: Image.Image,
     h_w: Image.Image,
 ) -> tuple[float, str, dict[str, Any], dict[str, Any]] | None:
+    ww, wh = r_w.width, r_w.height
+    sx = ww / 480.0
+    sy = wh / 270.0
     best: tuple[float, str, dict[str, Any], dict[str, Any]] | None = None
     for wname, x0, x1, y0, y1, w_prio, max_sx, min_sx in _HEADLINE_WINDOWS:
-        rh = _measure_window_headline(r_w, x0, x1, y0, y1, max_sx, min_sx)
-        hh = _measure_window_headline(h_w, x0, x1, y0, y1, max_sx, min_sx)
+        wx0 = max(2, round(x0 * sx))
+        wx1 = min(ww - 2, max(wx0 + 8, round(x1 * sx)))
+        wy0 = max(4, round(y0 * sy))
+        wy1 = min(wh - 4, max(wy0 + 8, round(y1 * sy)))
+        scaled_max_sx = round(max_sx * sx) if max_sx is not None else None
+        scaled_min_sx = round(min_sx * sx) if min_sx is not None else None
+        rh = _measure_window_headline(r_w, wx0, wx1, wy0, wy1, scaled_max_sx, scaled_min_sx)
+        hh = _measure_window_headline(h_w, wx0, wx1, wy0, wy1, scaled_max_sx, scaled_min_sx)
         if not rh or not hh:
             continue
         if abs(rh["y0"] - hh["y0"]) > 170 or abs(rh["x0"] - hh["x0"]) > 140:
             continue
         illus_pen = 0.65 if (hh["has_big_illus"] or rh["has_big_illus"]) else 1.0
-        width_factor = 1.0 if min(rh["max_bw"], hh["max_bw"]) >= 200 else 0.72
+        width_factor = 1.0 if min(rh["max_bw"], hh["max_bw"]) >= round(200 * sx) else 0.72
         min_lden = min(rh["line_den"], hh["line_den"])
         den_factor = (min_lden ** 0.65) * (0.68 if min_lden < 0.23 else 1.0)
         pos_prox = 1.0 - (abs(rh["y0"] - hh["y0"]) / 600.0)
@@ -1297,10 +1436,12 @@ def _native_headline_ink_density(
     bg_rgb: tuple[int, int, int],
     pol: str,
     bbox_1920: tuple[int, int, int, int],
+    canvas_w: float = 1920.0,
+    canvas_h: float = 1080.0,
 ) -> float:
     x0, y0, x1, y1 = bbox_1920
-    sx = raw_rgb.width / 1920.0
-    sy = raw_rgb.height / 1080.0
+    sx = raw_rgb.width / float(canvas_w)
+    sy = raw_rgb.height / float(canvas_h)
     crop = raw_rgb.crop(
         (
             max(0, int(x0 * sx)),
@@ -1414,8 +1555,11 @@ def evaluate_slide_fidelity(
         with Image.open(ref_path) as r_raw, Image.open(html_shot_path) as h_raw:
             r_rgb = r_raw.convert("RGB")
             h_rgb = h_raw.convert("RGB")
-            r_w = r_rgb.resize((msl.WORK_W, msl.WORK_H), Image.Resampling.BILINEAR)
-            h_w = h_rgb.resize((msl.WORK_W, msl.WORK_H), Image.Resampling.BILINEAR)
+            canvas_w, canvas_h, _ = msl.resolve_measure_canvas(h_rgb.width, h_rgb.height)
+            ww = max(16, canvas_w // msl.SCALE)
+            wh = max(16, canvas_h // msl.SCALE)
+            r_w = r_rgb.resize((ww, wh), Image.Resampling.BILINEAR)
+            h_w = h_rgb.resize((ww, wh), Image.Resampling.BILINEAR)
 
         # 1. Background mismatch check
         bg_cmp = _compare_slide_backgrounds(r_w, r_rgb, h_w, h_rgb)
@@ -1453,8 +1597,8 @@ def evaluate_slide_fidelity(
             mhr = hh["max_h"] / max(1, rh["max_h"])
             h_ratio = round(min(hr, mhr), 3)
             r_box = (rh["x0"], rh["y0"], rh["x1"], rh["y1"])
-            r_nd = _native_headline_ink_density(r_rgb, rh["bg_rgb"], rh["pol"], r_box)
-            h_nd = _native_headline_ink_density(h_rgb, hh["bg_rgb"], hh["pol"], r_box)
+            r_nd = _native_headline_ink_density(r_rgb, rh["bg_rgb"], rh["pol"], r_box, canvas_w=canvas_w, canvas_h=canvas_h)
+            h_nd = _native_headline_ink_density(h_rgb, hh["bg_rgb"], hh["pol"], r_box, canvas_w=canvas_w, canvas_h=canvas_h)
             den_ratio = round(h_nd / max(1e-6, r_nd), 3) if r_nd > 0 else 1.0
             est_px = int(min(180, max(32, round(rh["max_h"] * 1.12))))
             metrics["headline"] = {
@@ -1590,8 +1734,9 @@ def main() -> int:
     parser.add_argument("--pptx", type=Path, default=None, help="Path to generated .pptx file")
     parser.add_argument("--ref-dir", type=Path, default=None, help="Optional reference images directory")
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for shots & reports")
-    parser.add_argument("--width", type=int, default=1920, help="HTML capture width (default: 1920)")
-    parser.add_argument("--height", type=int, default=1080, help="HTML capture height (default: 1080)")
+    parser.add_argument("--ratio", "--aspect-ratio", dest="ratio", type=str, default=None, help="Optional canvas aspect ratio (16:9, 3:4, 9:16, 1:1); auto-detected when omitted")
+    parser.add_argument("--width", type=int, default=None, help="HTML capture width (default: auto-detected or 1920)")
+    parser.add_argument("--height", type=int, default=None, help="HTML capture height (default: auto-detected or 1080)")
     parser.add_argument("--skip-pptx", action="store_true", help="Skip PPTX audit & LibreOffice/Keynote rendering for fast HTML verification (~3s)")
     parser.add_argument("--no-render", action="store_true", help="Skip PPTX-to-PNG visual rendering (audit only)")
     parser.add_argument("--json", action="store_true", help="Print full JSON report to stdout")
@@ -1609,16 +1754,6 @@ def main() -> int:
     shots_dir = out_dir / "shots"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    report: dict[str, Any] = {
-        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "spec": str(args.spec) if args.spec else None,
-        "slide_count": slide_count,
-        "skip_pptx": bool(args.skip_pptx),
-    }
-    all_ok = True
-    html_paths: list[Path] = []
-    pptx_paths: list[Path] = []
-
     ref_dir = args.ref_dir
     if ref_dir is None and args.html is not None:
         inferred_root, _ = _infer_serve_root(args.html, args.spec)
@@ -1626,6 +1761,26 @@ def main() -> int:
         if cand_ref_dir.is_dir():
             ref_dir = cand_ref_dir
     ref_paths = find_reference_images(ref_dir, slide_count) if ref_dir else []
+    cap_w, cap_h = _detect_verify_canvas_size(
+        spec_path=args.spec,
+        html_path=args.html,
+        ref_paths=ref_paths,
+        pptx_path=args.pptx if not args.skip_pptx else None,
+        ratio=args.ratio,
+        width=args.width,
+        height=args.height,
+    )
+
+    report: dict[str, Any] = {
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "spec": str(args.spec) if args.spec else None,
+        "canvas": {"width": cap_w, "height": cap_h},
+        "slide_count": slide_count,
+        "skip_pptx": bool(args.skip_pptx),
+    }
+    all_ok = True
+    html_paths: list[Path] = []
+    pptx_paths: list[Path] = []
     fidelity_issues: list[str] = []
 
     if args.html:
@@ -1633,8 +1788,8 @@ def main() -> int:
             args.html,
             slide_count=slide_count,
             out_dir=shots_dir,
-            width=args.width,
-            height=args.height,
+            width=cap_w,
+            height=cap_h,
             spec_path=args.spec,
         )
         html_paths = [Path(s["screenshot"]) for s in html_rep["slides"]]
@@ -1671,19 +1826,21 @@ def main() -> int:
                     ref_paths[i],
                     f"S{i + 1} · Reference ({ref_paths[i].name if ref_paths[i] else 'missing'})",
                     html_paths[i],
-                    f"S{i + 1} · Restored HTML ({args.width}x{args.height})",
+                    f"S{i + 1} · Restored HTML ({cap_w}x{cap_h})",
                 )
                 for i in range(slide_count)
             ]
             sheet_ref_html = stitch_side_by_side(
                 pairs_ref_html,
                 out_dir / "compare-ref-vs-html.png",
-                f"Visual Parity: Reference vs Restored HTML ({args.width}x{args.height})",
+                f"Visual Parity: Reference vs Restored HTML ({cap_w}x{cap_h})",
+                canvas_width=cap_w,
+                canvas_height=cap_h,
             )
             report["compare_ref_vs_html"] = str(sheet_ref_html)
 
     if args.pptx and not args.skip_pptx:
-        audit = audit_pptx(args.pptx, args.spec)
+        audit = audit_pptx(args.pptx, args.spec, expected_width=cap_w, expected_height=cap_h)
         report["pptx_audit"] = audit
         if not audit.get("ok"):
             all_ok = False
@@ -1706,6 +1863,8 @@ def main() -> int:
                         pairs_html_pptx,
                         out_dir / "compare-html-vs-pptx.png",
                         "Visual Parity: Restored HTML vs Rendered PPTX",
+                        canvas_width=cap_w,
+                        canvas_height=cap_h,
                     )
                     report["compare_html_vs_pptx"] = str(sheet_html_pptx)
                 elif ref_paths:
@@ -1722,6 +1881,8 @@ def main() -> int:
                         pairs_ref_pptx,
                         out_dir / "compare-ref-vs-pptx.png",
                         "Visual Parity: Reference vs Rendered PPTX",
+                        canvas_width=cap_w,
+                        canvas_height=cap_h,
                     )
                     report["compare_ref_vs_pptx"] = str(sheet_ref_pptx)
 

@@ -1,6 +1,6 @@
 ---
 name: oil-slide
-description: 创建有设计感的 16:9 演示文稿，涵盖品牌调研、视觉定调生图、可编辑 HTML 核验与按需原生 PowerPoint（.pptx）交付；也支持把已有 `.pptx` 拆解文字、嵌入图与演讲备注后重新设计。用户要求制作课堂汇报与答辩、教学课件、口播视频配套幻灯片、发布会演示文稿、技术分享或工作汇报 PPT，翻新旧 PPT，或把 16:9 视觉稿还原为网页和原生 PPTX 时使用。不用于纵向滚动官网、普通文档撰写，或就地修补原版复杂 PPTX 母版。
+description: 创建有设计感的演示文稿与图文卡片（支持 16:9 默认横屏、3:4 小红书/手机图文、9:16 竖屏与 1:1 方形画幅），涵盖品牌调研、视觉定调生图、可编辑 HTML 核验与按需原生 PowerPoint（.pptx）交付；也支持把已有 `.pptx` 拆解文字、嵌入图与演讲备注后重新设计。用户要求制作课堂汇报与答辩、教学课件、口播视频配套幻灯片、发布会演示文稿、技术分享、工作汇报 PPT、小红书 3:4 社交图文卡片，翻新旧 PPT，或把视觉稿还原为网页和原生 PPTX 时使用。不用于纵向滚动官网、普通文档撰写，或就地修补原版复杂 PPTX 母版。
 license: MIT
 compatibility: 主流程与提示词编译可在任意宿主运行；参考图预处理、坐标量测、壳组装与原生 PPTX 构建需 Python 3.10+（Pillow、python-pptx，HTML→PPTX 与渲染核验需 Playwright/Chromium）；生图优先使用宿主生图工具或随附脚本 scripts/oiloil-image.mjs（需 Node.js 22+）；PPTX 视觉核验优先 LibreOffice（soffice），macOS 可回退 Keynote + pdftoppm。
 metadata:
@@ -9,7 +9,18 @@ metadata:
 
 # Oil Slide (`oil-slide`)
 
-先调研真实品牌与事实，再按默认两段式节奏先出「风格统一、版式各异」的 16:9 视觉设计稿获确认，随后经「像素骨架量测 → 壳组装 HTML 核验 → 按需原生 `.pptx` 编译」完成交付。
+先调研真实品牌与事实，再按默认两段式节奏先出「风格统一、版式各异」的视觉设计稿（支持 `16:9` 默认横屏、`3:4`、`9:16`、`1:1`）获确认，随后经「像素骨架量测 → 壳组装 HTML 核验 → 按需原生 `.pptx` 编译」完成交付。
+
+## 画幅比例与尺寸速查
+
+社交图文帖子、手机阅读与小红书图文选 `3:4`；常规演示与投影默认 `16:9`。
+
+| Ratio | Canvas px | Image size | PPTX inches |
+| --- | --- | --- | --- |
+| 16:9 | 1920×1080 | 1536x864 or 1536x1024 | 13.33×7.5 in |
+| 3:4 | 1080×1440 | 1152x1536 (returns true 3:4) | 7.5×10 in |
+| 9:16 | 1080×1920 | 864x1536 | 7.5×13.33 in |
+| 1:1 | 1440×1440 | 1024x1024 | 10×10 in |
 
 ## 模式与开始前门禁
 
@@ -42,12 +53,12 @@ metadata:
 ```
 
 ### 2–3. 定调 `style_dna`、无构图色卡与 1K 并行出图
-按 [提示词编译与生图纪律](references/prompt-compiler.md) 编写高信噪比 6 段提示词，默认 1K（`1536×864`）出图（宿主生图工具或 `node scripts/oiloil-image.mjs image ...`）：
+按 [提示词编译与生图纪律](references/prompt-compiler.md) 编写高信噪比 6 段提示词，按所选画幅表中的 Image size（`16:9` 用 `1536×864` 或 `1536×1024`，`3:4` 用 `1152×1536`，`9:16` 用 `864×1536`，`1:1` 用 `1024×1024`）出图（宿主生图工具或 `node scripts/oiloil-image.mjs image ...`）：
 - **无风格参考时先做单页多方向探索（推荐）**：若用户未提供风格参考图且重视审美方向，先只针对封面 `s1` 生成 2–3 个截然不同的视觉方向单页并排对比（方向之间要在**图像媒介和气质**上真正不同，而不是同一张图换三个强调色），选中后再锁定 `style_dna` 展开整套。候选从 [画风方向](references/art-directions.md) 按场景挑：选气质不同的当代方向（负空间插画、概念色块静物、双色调网点摄影、细线插画、工业爆炸图、原创日系角色等），不用怀旧做旧的手工，只有手里有真实照片或产品时才把真实摄影列为候选；那里也写了 `style_dna` 要写清的五件事、容易显土的方向、每页换镜头和数据页怎样留住画风。
 - 定稿 `s1.png` 经看图确认后，按上文原则 1 准备后续页的参考：`s1.png` 作图 1 母图（写明角色和本页镜头），背景有结构时再加图生图提取的 `bg-plate.png` 作图 2（与 `s1.png` 并排核对，多出或缺失元素就重出）；再将**完全一致的 `style_dna` 段落** + 母图（+ 底图、本页实图）并行生成 `s2..sN.png`（每批 ≤4 路）；用 `prepare_plate.py stitch` 拼 2×2 总览，核查「整套风格统一性」「跨页版式多样性」，并逐页做**代码测试**（HTML 五分钟能排出来的页先重画），两段式在此停下确认。
 
 ### 4. 逐页看清原图、像素量测与四路素材路由
-阶段二写 HTML 前**必须先逐张分批看清 `s1..sN.png` 原图**（严禁只凭 `deck-2x2.png` 缩略图盲写），再运行 `measure_slide_layout.py`（`<0.5s`）量出底色与 `1920×1080` 坐标，画出来的物件（插画、角色、图标、立体物件、微缩界面）一律用图生图重画成透明素材，照片和截图才裁图，**不要用粗糙 CSS/SVG 硬搓**（详见 [HTML 还原与原生 PPTX 交付](references/restore-and-pptx.md)）：
+阶段二写 HTML 前**必须先逐张分批看清 `s1..sN.png` 原图**（严禁只凭 `deck-2x2.png` 缩略图盲写），再运行 `measure_slide_layout.py`（`<0.5s`）量出底色与当前画幅像素坐标（`16:9` `1920×1080`、`3:4` `1080×1440`、`9:16` `1080×1920`、`1:1` `1440×1440`），画出来的物件（插画、角色、图标、立体物件、微缩界面）一律用图生图重画成透明素材，照片和截图才裁图，**不要用粗糙 CSS/SVG 硬搓**（详见 [HTML 还原与原生 PPTX 交付](references/restore-and-pptx.md)）：
 
 | 路径 | 视觉元素 | 标准做法 |
 | --- | --- | --- |
@@ -57,9 +68,9 @@ metadata:
 | 路径 4 | 可编辑文字、表格与清晰几何图表/流程框 | 原生 HTML / CSS / SVG（不整页截图） |
 
 ### 5–6. 壳组装 HTML 核验与按需原生 `.pptx`
-输出紧凑单页片段 `{slide_number, bg, bg_image?, transition?, transition_dur?, css, html}`，由 `deck_shell.py` 注入 5 档免费商用中英字阶（`sans`/`tech`/`serif`/`editorial`/`poster`，400–900 全字重，跨平台自动回退）、无黑边 `1920×1080` 舞台与动效引擎（默认 `theme.motion: "none"` 静态；用户要动画时才设 `"refined"|"cinematic"`，支持 `data-morph-id` 一镜到底与 `data-anim` 2–3 层错峰入场，并同步编译为原生 PPTX `<p:transition>` / `<p159:morph>` / `<p:timing>`）。用 `--skip-pptx` 快速核验 `verify/compare-ref-vs-html.png`；仅在需要 `.pptx` 时编译并做单次双端核验：
+输出紧凑单页片段 `{slide_number, bg, bg_image?, transition?, transition_dur?, css, html}`，由 `deck_shell.py`（支持 `--ratio 16:9|3:4|9:16|1:1` 或 `theme.ratio`）注入 5 档免费商用中英字阶（`sans`/`tech`/`serif`/`editorial`/`poster`，400–900 全字重，跨平台自动回退）、无黑边画布舞台与动效引擎（默认 `theme.motion: "none"` 静态；用户要动画时才设 `"refined"|"cinematic"`，支持 `data-morph-id` 一镜到底与 `data-anim` 2–3 层错峰入场，并同步编译为原生 PPTX `<p:transition>` / `<p159:morph>` / `<p:timing>`）。用 `--skip-pptx` 快速核验 `verify/compare-ref-vs-html.png`；仅在需要 `.pptx` 时编译并做单次双端核验：
 ```text
-<python> scripts/deck_shell.py --input fragments.json --out web/index.html --json
+<python> scripts/deck_shell.py --input fragments.json --ratio 16:9 --out web/index.html --json
 <python> scripts/verify_deck.py --html web/index.html --ref-dir assets/reference --out-dir verify --skip-pptx --json
 <python> scripts/html_to_pptx.py --html web/index.html --out dist/deck.pptx --audit
 <python> scripts/verify_deck.py --html web/index.html --pptx dist/deck.pptx --ref-dir assets/reference --out-dir verify --json
@@ -79,8 +90,8 @@ metadata:
 | [asset_sheet.py](scripts/asset_sheet.py) | 图生图素材：生成一页物件的网格提示词（`prompt`），并把透明网格图切成单个素材（`slice`） |
 | [crop_asset.py](scripts/crop_asset.py) | 本地坐标裁切，支持遮罩、去底与边缘渐隐 |
 | [prepare_plate.py](scripts/prepare_plate.py) | 压缩 >2 MiB 参考图（`prepare-ref`）、提取无构图色卡（`style-swatch`）与拼总览图（`stitch`） |
-| [measure_slide_layout.py](scripts/measure_slide_layout.py) | 吸色、底图纹理判定与 `1920×1080` 坐标骨架量测 |
-| [deck_shell.py](scripts/deck_shell.py) | 确定性组装无缝 `1920×1080` HTML 舞台 |
-| [html_to_pptx.py](scripts/html_to_pptx.py) | 通用 HTML→原生 `.pptx` 编译器（锁定 `<p:bg>`、原生表格/虚线、自动转码 WEBP） |
+| [measure_slide_layout.py](scripts/measure_slide_layout.py) | 吸色、底图纹理判定与画布像素坐标骨架量测（支持 16:9 / 3:4 / 9:16 / 1:1） |
+| [deck_shell.py](scripts/deck_shell.py) | 确定性组装无缝 HTML 舞台（支持 16:9 / 3:4 / 9:16 / 1:1） |
+| [html_to_pptx.py](scripts/html_to_pptx.py) | 通用 HTML→原生 `.pptx` 编译器（保持 0.5 pt/px，自动按画幅设 PPTX 尺寸与锁定 `<p:bg>`） |
 | [render_gradient.py](scripts/render_gradient.py) | 无色带平滑渐变底图生成（可选） |
 | [verify_deck.py](scripts/verify_deck.py) | `--skip-pptx` 快速 HTML 核验与 HTML/PPTX 双端并排对比 |
