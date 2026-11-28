@@ -91,11 +91,15 @@ dsh plugin --profile web add "github:oil-oil/oil-slide#path:/dsh-plugin"
 
 ## 生图与积分
 
-Agent 自带生图工具时直接用它，不需要登录。没有的话，用随附的生图工具（需要 Node.js 22+），登录 Oil Slide 账号：
+用哪个生图工具由你决定。Agent 自带生图工具时，第一次出图前它会问你一次：用自带工具（不花 Oil Slide 积分），还是用 Oil Slide 生图（每张 4 积分，参考图和画面更稳定）。选过就记住，随时可以改。
+
+用 Oil Slide 生图需要 Node.js 22+，先登录账号：
 
 ```bash
 node oil-slide/scripts/oiloil-image.mjs login     # 登录
 node oil-slide/scripts/oiloil-image.mjs balance   # 查看余额
+node oil-slide/scripts/oiloil-image.mjs pref set host     # 以后固定用 Agent 自带的生图工具
+node oil-slide/scripts/oiloil-image.mjs pref set oiloil   # 以后固定用 Oil Slide 生图
 ```
 
 生图消耗 Oil Slide 积分（每张图 4 积分），新账号送 100 积分，和网页版共用一个账号。[查看余额或充值](https://slide.oiloil.org/credits?utm_source=github&utm_medium=readme)
