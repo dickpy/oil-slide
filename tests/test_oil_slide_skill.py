@@ -1975,9 +1975,9 @@ class TestExportImagesScript(unittest.TestCase):
                 json.dumps({"aspect_ratio": "3:4"}),
                 encoding="utf-8",
             )
-            # 1152x1536 is the standard 3:4 generation size; canvas size is 1080x1440
+            # 1104x1472 is the standard 3:4 generation size (1K tier); canvas size is 1080x1440
             for idx in range(1, 4):
-                Image.new("RGB", (1152, 1536), (20 * idx, 100, 180)).save(ref_dir / f"s{idx}.png")
+                Image.new("RGB", (1104, 1472), (20 * idx, 100, 180)).save(ref_dir / f"s{idx}.png")
 
             proc = run_py(SCRIPTS_DIR / "export_images.py", [str(deck_dir), "--json"])
             self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
