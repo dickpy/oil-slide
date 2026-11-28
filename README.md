@@ -1,6 +1,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-60675f?style=flat-square)](LICENSE) ![Version](https://img.shields.io/badge/version-0.10.0-3A83EF?style=flat-square) [![Oil Slide](https://img.shields.io/badge/Oil%20Slide-slide.oiloil.org-292e2b?style=flat-square)](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)
 
-**Oil Slide** 是给 AI Agent 用的演示文稿 Skill。它先像设计师一样画出整套 16:9 设计稿，你确认方向后，再把每一页还原成能直接改字的网页幻灯片，需要时导出原生 `.pptx`。
+**Oil Slide** 是给 AI Agent 用的演示文稿 Skill。它先像设计师一样画出整套设计稿（16:9 演示文稿，或 3:4 小红书图文），你确认方向后，再把每一页还原成能直接改字的网页幻灯片，需要时导出原生 `.pptx`。
+
+> **不想装任何东西？** 打开 **[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)**，在浏览器里说一句话就能做：先挑画风，再下载 PPTX 或整套图片。新账号送 100 积分。
 
 ```bash
 npx skills add oil-oil/oil-slide
@@ -24,6 +26,12 @@ npx skills add oil-oil/oil-slide
 
 DeepSeek 开源推理模型解读（8 页）：原创日系赛璐璐角色配清爽浅色信息版，品牌蓝作唯一强调色，角色在每页换不同动作与大小。
 
+<p align="center">
+  <img src="./docs/assets/showcase-xhs-3x4.webp" width="100%" alt="三套 3:4 竖版小红书图文：双色孔版网点漫画、满版钴蓝丝网版画、暗调哑光手办加爆炸图，主角都是 Oil Slide 吉祥物">
+</p>
+
+同一个主题的三套 3:4 竖版小红书图文，每套 5 页，确认设计稿后直接下载图片就能发。想试试？[在网页版里做一套](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)。
+
 ## 安装
 
 在终端运行：
@@ -46,7 +54,14 @@ npx skills add oil-oil/oil-slide
 dsh plugin --profile web add "github:oil-oil/oil-slide#path:/dsh-plugin"
 ```
 
-Oil Slide 网页工作台将在后续上线。
+## 网页版
+
+同一个 Agent 也做成了网页工作台：**[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)**。不用装 Skill、不用配 Python，登录就能用：
+
+- 说清主题和场合，它会先问两三个问题、给出大纲和三个截然不同的画风方向，选一个再出整套。
+- 画幅可选横版 16:9、竖版 3:4（小红书图文）、竖屏 9:16 和方形 1:1。
+- 只想发图文就直接下载整套图片；要改字就还原成可编辑幻灯片，再导出 PPTX 或网页。
+- 积分和 Skill、dsh 插件共用一个账号，支持支付宝、微信和银行卡充值。
 
 ## 怎么用
 
@@ -56,6 +71,7 @@ Oil Slide 网页工作台将在后续上线。
 - 「帮我做一份《人类简史》读书分享，午休讲 20 分钟，8 页。」
 - 「初二物理《浮力》课件，10 页，要有实验示意，学生看得懂就行。」
 - 「这是我们的 logo 和官网截图，帮我做新品发布会 PPT，风格要贴着品牌。」
+- 「做一组 3:4 竖版小红书图文，5 页，讲周末在家做早午餐，只要图片。」
 
 有品牌资料、真实照片或旧 PPT，直接一起发过去。默认做成静态幻灯片；想要转场和入场动画时直接说。
 
@@ -82,7 +98,7 @@ node oil-slide/scripts/oiloil-image.mjs login     # 登录
 node oil-slide/scripts/oiloil-image.mjs balance   # 查看余额
 ```
 
-生图消耗 Oil Slide 积分，新账号送 100 积分。[查看余额或充值](https://slide.oiloil.org/credits?utm_source=github&utm_medium=readme)
+生图消耗 Oil Slide 积分（每张图 4 积分），新账号送 100 积分，和网页版共用一个账号。[查看余额或充值](https://slide.oiloil.org/credits?utm_source=github&utm_medium=readme)
 
 ## 需要什么环境
 
