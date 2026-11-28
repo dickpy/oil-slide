@@ -18,6 +18,12 @@ npx skills add oil-oil/oil-slide
 
 上面每一页都是还原后的网页幻灯片截图，文字都能直接改。
 
+<p align="center">
+  <img src="./docs/assets/showcase-deepseek-anime.webp" width="100%" alt="DeepSeek 开源推理模型解读（8 页全套）：原创日系赛璐璐吉祥物角色 + 清爽冷白信息版面，品牌蓝作为唯一强调色，每页角色换不同动作与体量">
+</p>
+
+DeepSeek 开源推理模型解读（8 页）：原创日系赛璐璐角色配清爽浅色信息版，品牌蓝作唯一强调色，角色在每页换不同动作与大小。
+
 ## 安装
 
 在终端运行：
