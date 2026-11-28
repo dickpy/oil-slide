@@ -122,9 +122,10 @@ def _find_ref_images(ref_dir: Path) -> list[Path]:
         if p.is_file()
         and p.suffix.lower() in exts
         and not p.stem.lower().endswith("-ref")
+        and not p.name.lower().endswith(".preview.webp")
         and not any(
             skip in p.stem.lower()
-            for skip in ("overview", "2x2", "grid", "sheet", "compare", "brand", "swatch")
+            for skip in ("overview", "2x2", "grid", "sheet", "compare", "brand", "swatch", "preview")
         )
     ]
 
