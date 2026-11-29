@@ -919,6 +919,7 @@ def assemble_deck_html(
       top: 50%;
       width: {canvas_w}px;
       height: {canvas_h}px;
+      transform: translate(-50%, -50%);
       transform-origin: center center;
       overflow: hidden;
       box-shadow: none;
