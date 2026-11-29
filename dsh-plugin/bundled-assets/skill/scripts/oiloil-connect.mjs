@@ -299,7 +299,11 @@ export class LocalSandbox {
     try {
       stat = await fs.stat(folderPath);
     } catch {
-      throw new ConnectorError('invalid_root', `本地文件夹不存在或无法访问：${folderPath}`, 1);
+      throw new ConnectorError(
+        'invalid_root',
+        `找不到这个文件夹：${folderPath}。把命令里的路径换成你自己的文件夹，或者先 cd 进去再运行 connect .`,
+        1,
+      );
     }
     if (!stat.isDirectory()) {
       throw new ConnectorError('invalid_root', `指定路径不是文件夹：${folderPath}`, 1);

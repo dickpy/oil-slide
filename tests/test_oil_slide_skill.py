@@ -2067,6 +2067,11 @@ import assert from 'node:assert/strict';
 import {{ LocalSandbox }} from {json.dumps(script_url)};
 
 const rootDir = {json.dumps(str(root))};
+const missingDir = {json.dumps(str(base / "does-not-exist"))};
+await assert.rejects(
+  () => LocalSandbox.create(missingDir),
+  err => err.code === 'invalid_root' && err.message === `找不到这个文件夹：${{missingDir}}。把命令里的路径换成你自己的文件夹，或者先 cd 进去再运行 connect .`
+);
 const ro = await LocalSandbox.create(rootDir, {{ writable: false, maxReadBytes: 1024 }});
 
 // 1. Listing skips hidden, system, secret files, and external symlinks
