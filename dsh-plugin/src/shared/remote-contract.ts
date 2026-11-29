@@ -60,6 +60,7 @@ export const OIL_SLIDE_INVOCATIONS: readonly InvocationDescriptor[] = [
   invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema),
   invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema),
   invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),
+  invocation("getStandaloneDeckHtml", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),
   invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema),
   invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema),
   invocation("runDoctor", doctorRequestSchema, doctorReportSchema),

@@ -1,7 +1,12 @@
 {
   "name": "dsh-oil-slide",
   "version": "0.2.0",
-  "description": "Oil Slide plugin for DeepSeek Harness with a slide design gallery, HTML preview, and editable PPTX export",
+  "description": "Oil Slide plugin for DeepSeek Harness with a Studio-aligned design draft gallery, live HTML slide canvas, offline HTML export, and editable native PPTX export",
+  "author": "Oil Oil",
+  "homepage": "https://slide.oiloil.org",
+  "bugs": {
+    "url": "https://github.com/oil-oil/oil-slide/issues"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -19,6 +24,8 @@
     "cordis",
     "oil-slide",
     "pptx",
+    "slides",
+    "html-slides",
     "presentation"
   ],
   "engines": {
@@ -126,7 +133,9 @@
     "@deepseek-ai/dsh-working-directory": "0.2.1-rc.3",
     "@types/node": "^22.20.1",
     "@types/react": "^18.3.27",
+    "jsdom": "^31.0.1",
     "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "tsdown": "^0.22.14",
     "typescript": "^5.9.3",
     "vitest": "^4.1.10"

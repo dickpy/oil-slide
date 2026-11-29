@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { DeckSlideInfo, DeckSummary } from "../shared/types.ts";
+import { tUi, type UiLocale } from "./i18n.ts";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -13,14 +14,16 @@ import {
 } from "./icons.tsx";
 import type { OilSlideClientFace } from "./rpc.ts";
 
-const THUMB_W = 88;
-const THUMB_H = 50;
-const THUMB_SCALE = THUMB_W / 1920;
+const DEFAULT_CANVAS_W = 1920;
+const DEFAULT_CANVAS_H = 1080;
+const STUDIO_THUMB_H = 58;
+const STUDIO_THUMB_W = 104;
 
-const STAGE_OVERRIDE_CSS = `
+function buildStageOverrideCss(canvasW: number, canvasH: number): string {
+  return `
 html, body {
-  width: 1920px !important;
-  height: 1080px !important;
+  width: ${canvasW}px !important;
+  height: ${canvasH}px !important;
   margin: 0 !important;
   padding: 0 !important;
   overflow: hidden !important;
@@ -28,8 +31,8 @@ html, body {
 .viewport, .deck-viewport {
   position: relative !important;
   inset: 0 !important;
-  width: 1920px !important;
-  height: 1080px !important;
+  width: ${canvasW}px !important;
+  height: ${canvasH}px !important;
   overflow: hidden !important;
   display: block !important;
 }
@@ -37,8 +40,8 @@ html, body {
   position: relative !important;
   left: 0 !important;
   top: 0 !important;
-  width: 1920px !important;
-  height: 1080px !important;
+  width: ${canvasW}px !important;
+  height: ${canvasH}px !important;
   transform: none !important;
   box-shadow: none !important;
 }
@@ -46,8 +49,10 @@ html, body {
   display: none !important;
 }
 `;
+}
 
-const THUMB_OVERRIDE_CSS = `${STAGE_OVERRIDE_CSS}
+function buildThumbOverrideCss(canvasW: number, canvasH: number): string {
+  return `${buildStageOverrideCss(canvasW, canvasH)}
 html, body {
   pointer-events: none !important;
   user-select: none !important;
@@ -56,8 +61,8 @@ html, body {
   display: block !important;
   position: absolute !important;
   inset: 0 !important;
-  width: 1920px !important;
-  height: 1080px !important;
+  width: ${canvasW}px !important;
+  height: ${canvasH}px !important;
   opacity: 1 !important;
   visibility: visible !important;
   transform: none !important;
@@ -65,6 +70,20 @@ html, body {
   transition: none !important;
 }
 `;
+}
+
+function parseCanvasSize(doc: Document): { width: number; height: number } {
+  const attr = doc.body?.getAttribute("data-canvas") ?? "";
+  const match = attr.match(/^(\d{3,4})x(\d{3,4})$/i);
+  if (match !== null) {
+    const w = Number.parseInt(match[1] ?? "", 10);
+    const h = Number.parseInt(match[2] ?? "", 10);
+    if (w >= 400 && w <= 4096 && h >= 400 && h <= 4096) {
+      return { width: w, height: h };
+    }
+  }
+  return { width: DEFAULT_CANVAS_W, height: DEFAULT_CANVAS_H };
+}
 
 function escapeAttr(val: string): string {
   return val
@@ -84,7 +103,11 @@ function resolveSlideBg(doc: Document, slide: HTMLElement): string {
   return "#F7F8FA";
 }
 
-function buildThumbSnapshot(doc: Document): { docs: string[]; bgs: string[] } {
+function buildThumbSnapshot(
+  doc: Document,
+  canvasW: number,
+  canvasH: number,
+): { docs: string[]; bgs: string[] } {
   const slides = Array.from(doc.querySelectorAll<HTMLElement>(".slide"));
   if (slides.length === 0) return { docs: [], bgs: [] };
 
@@ -95,7 +118,7 @@ function buildThumbSnapshot(doc: Document): { docs: string[]; bgs: string[] } {
       headParts.push(`<style>${node.textContent ?? ""}</style>`);
     }
   }
-  headParts.push(`<style>${THUMB_OVERRIDE_CSS}</style>`);
+  headParts.push(`<style>${buildThumbOverrideCss(canvasW, canvasH)}</style>`);
   const headMarkup = headParts.join("\n");
 
   const stageEl = doc.getElementById("stage") ?? doc.querySelector(".deck-stage");
@@ -121,18 +144,6 @@ function buildThumbSnapshot(doc: Document): { docs: string[]; bgs: string[] } {
   return { docs, bgs };
 }
 
-interface CanvasPreviewProps {
-  face: OilSlideClientFace;
-  deck: DeckSummary;
-  workspaceRoot: string | undefined;
-  refreshNonce: number;
-  compareDraft?: boolean;
-  onCompareDraftChange?: (next: boolean) => void;
-  isFullscreen?: boolean;
-  onExitFullscreen?: () => void;
-  onEditSlidePrompt: (slideNum: number) => void;
-}
-
 function matchRefSlideForPage(slides: DeckSlideInfo[], pageNum: number): DeckSlideInfo | null {
   if (slides.length === 0) return null;
   const byNum = slides.find((s) => s.slideNumber === pageNum);
@@ -142,11 +153,135 @@ function matchRefSlideForPage(slides: DeckSlideInfo[], pageNum: number): DeckSli
   return byName ?? slides[pageNum - 1] ?? null;
 }
 
+interface ThumbTileProps {
+  index: number;
+  locale: UiLocale;
+  isActive: boolean;
+  thumbDoc: string | undefined;
+  bg: string;
+  canvasW: number;
+  canvasH: number;
+  thumbW: number;
+  thumbH: number;
+  shouldEagerMount: boolean;
+  scrollRootRef: React.RefObject<HTMLDivElement | null>;
+  onSelect: () => void;
+  buttonRef: (el: HTMLButtonElement | null) => void;
+}
+
+function ThumbTile({
+  index,
+  locale,
+  isActive,
+  thumbDoc,
+  bg,
+  canvasW,
+  canvasH,
+  thumbW,
+  thumbH,
+  shouldEagerMount,
+  scrollRootRef,
+  onSelect,
+  buttonRef,
+}: ThumbTileProps) {
+  const localRef = useRef<HTMLButtonElement | null>(null);
+  const [visible, setVisible] = useState(shouldEagerMount);
+
+  useEffect(() => {
+    if (shouldEagerMount) {
+      setVisible(true);
+      return;
+    }
+    if (visible) return;
+    const el = localRef.current;
+    if (el === null || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      {
+        root: scrollRootRef.current,
+        rootMargin: "220px",
+      },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shouldEagerMount, visible, scrollRootRef]);
+
+  const thumbScale = thumbW / canvasW;
+
+  return (
+    <button
+      ref={(el) => {
+        localRef.current = el;
+        buttonRef(el);
+      }}
+      type="button"
+      className="os-thumb-btn"
+      data-active={isActive ? "true" : "false"}
+      data-testid={`slide-pager-dot-${index}`}
+      aria-current={isActive ? "page" : undefined}
+      aria-label={tUi(locale, "slideLabel", { page: index + 1 })}
+      onClick={onSelect}
+    >
+      <div
+        className="os-thumb-viewport"
+        style={{
+          width: `${thumbW}px`,
+          height: `${thumbH}px`,
+          backgroundColor: bg,
+        }}
+      >
+        {visible && thumbDoc !== undefined ? (
+          <iframe
+            sandbox="allow-same-origin"
+            aria-hidden="true"
+            tabIndex={-1}
+            title={tUi(locale, "slideThumbAlt", { page: index + 1 })}
+            srcDoc={thumbDoc}
+            className="os-thumb-iframe"
+            style={{
+              width: `${canvasW}px`,
+              height: `${canvasH}px`,
+              transform: `scale(${thumbScale})`,
+            }}
+          />
+        ) : (
+          <div className="os-thumb-placeholder">
+            {String(index + 1).padStart(2, "0")}
+          </div>
+        )}
+      </div>
+    </button>
+  );
+}
+
+interface CanvasPreviewProps {
+  face: OilSlideClientFace;
+  locale: UiLocale;
+  deck: DeckSummary;
+  workspaceRoot: string | undefined;
+  refreshNonce: number;
+  compareDraft?: boolean;
+  onCompareDraftChange?: (next: boolean) => void;
+  isFullscreen?: boolean;
+  onExitFullscreen?: () => void;
+  onSlideCountChange?: (count: number) => void;
+  onEditSlidePrompt: (slideNum: number) => void;
+}
+
 /**
- * Studio-matched HtmlCanvasEditor stage + SlideThumbStrip + Draft Compare split-curtain + fullscreen presentation portal.
+ * Studio-matched HtmlCanvasEditor stage + SlideThumbStrip + light Draft Compare + fullscreen theater.
  */
 export function CanvasPreview({
   face,
+  locale,
   deck,
   workspaceRoot,
   refreshNonce,
@@ -154,6 +289,7 @@ export function CanvasPreview({
   onCompareDraftChange,
   isFullscreen = false,
   onExitFullscreen,
+  onSlideCountChange,
   onEditSlidePrompt,
 }: CanvasPreviewProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -165,6 +301,10 @@ export function CanvasPreview({
   const fetchedRefKeys = useRef<Set<string>>(new Set());
 
   const [stageSize, setStageSize] = useState({ width: 640, height: 480 });
+  const [canvasDim, setCanvasDim] = useState({
+    width: DEFAULT_CANVAS_W,
+    height: DEFAULT_CANVAS_H,
+  });
   const [htmlDoc, setHtmlDoc] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
   const [iframeReady, setIframeReady] = useState<boolean>(false);
@@ -179,7 +319,11 @@ export function CanvasPreview({
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
   const [refImageMap, setRefImageMap] = useState<Record<string, string>>({});
 
-  // Measure available stage container for exact 1920x1080 scaling
+  useEffect(() => {
+    onSlideCountChange?.(slideCount);
+  }, [slideCount, onSlideCountChange]);
+
+  // Measure available stage container for exact canvas scaling
   useEffect(() => {
     const el = stageRef.current;
     if (el === null) return;
@@ -196,9 +340,10 @@ export function CanvasPreview({
     return () => ro.disconnect();
   }, []);
 
-  // Reset slide selection & cached reference images only when switching to a different deck/workspace.
+  // Reset slide selection & cached reference images only when switching to a different deck/workspace
   useEffect(() => {
     setActiveIdx(0);
+    setCanvasDim({ width: DEFAULT_CANVAS_W, height: DEFAULT_CANVAS_H });
     setRefImageMap({});
     fetchedRefKeys.current.clear();
   }, [deck.relPath, workspaceRoot]);
@@ -230,7 +375,7 @@ export function CanvasPreview({
     };
   }, [compareDraft, matchedRefSlide, face, workspaceRoot]);
 
-  // Allow Esc to exit Draft Compare mode cleanly even outside fullscreen
+  // Allow Esc to exit Draft Compare mode cleanly outside fullscreen
   useEffect(() => {
     if (!compareDraft || isFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -264,7 +409,7 @@ export function CanvasPreview({
         const res = await face.getDeckHtmlPreview(deck.relPath, workspaceRoot);
         if (cancelled) return;
         if (!res.found || res.html === "") {
-          setErrorMsg(res.error ?? "未找到可预览的 HTML 画布");
+          setErrorMsg(res.error ?? tUi(locale, "htmlMissing"));
           setHtmlDoc("");
           setSlideCount(0);
           setActiveIdx(0);
@@ -275,7 +420,7 @@ export function CanvasPreview({
         }
       } catch (err) {
         if (!cancelled) {
-          setErrorMsg(err instanceof Error ? err.message : "加载 HTML 画布失败");
+          setErrorMsg(err instanceof Error ? err.message : tUi(locale, "htmlLoadFailed"));
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -286,7 +431,7 @@ export function CanvasPreview({
     return () => {
       cancelled = true;
     };
-  }, [face, deck.relPath, deck.htmlUpdatedAt, workspaceRoot, refreshNonce]);
+  }, [face, deck.relPath, deck.htmlUpdatedAt, workspaceRoot, refreshNonce, locale]);
 
   const applyActiveSlideToDoc = useCallback((doc: Document, targetIdx: number) => {
     const slides = Array.from(doc.querySelectorAll<HTMLElement>(".slide"));
@@ -310,14 +455,16 @@ export function CanvasPreview({
     const doc = iframeRef.current?.contentDocument;
     if (doc === null || doc === undefined) return;
 
-    // Hide the deck navigation inside the embedded preview.
+    const dims = parseCanvasSize(doc);
+    setCanvasDim(dims);
+
+    // Hide the standalone deck navigation inside the embedded preview.
     doc.body.classList.add("capture-mode");
 
-    // Inject preview override CSS so 1920x1080 renders flush with zero deck nav chrome
     if (doc.querySelector("style[data-oil-preview-override]") === null) {
       const style = doc.createElement("style");
       style.setAttribute("data-oil-preview-override", "1");
-      style.textContent = STAGE_OVERRIDE_CSS;
+      style.textContent = buildStageOverrideCss(dims.width, dims.height);
       doc.head.appendChild(style);
     }
 
@@ -325,7 +472,7 @@ export function CanvasPreview({
     setSlideCount(slides.length);
     applyActiveSlideToDoc(doc, activeIdx);
 
-    const snapshot = buildThumbSnapshot(doc);
+    const snapshot = buildThumbSnapshot(doc, dims.width, dims.height);
     setThumbDocs(snapshot.docs);
     setThumbBgs(snapshot.bgs);
     setIframeReady(true);
@@ -341,7 +488,14 @@ export function CanvasPreview({
   useEffect(() => {
     const btn = thumbBtnRefs.current[activeIdx];
     if (btn === null || btn === undefined) return;
-    btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    btn.scrollIntoView({
+      behavior: reduced ? "auto" : "smooth",
+      block: "nearest",
+      inline: "center",
+    });
   }, [activeIdx, slideCount]);
 
   const selectSlide = useCallback(
@@ -416,17 +570,24 @@ export function CanvasPreview({
     }
   };
 
-  // Compute crisp 1920x1080 frame dimensions leaving room for floating SlideThumbStrip (or fullscreen theater bar)
-  const padX = isFullscreen ? 24 : 24;
-  const padTop = isFullscreen ? 20 : 10;
-  const padBottom = isFullscreen ? 72 : slideCount > 0 ? 102 : 24;
+  // Compute crisp frame dimensions matching Studio spacing
+  const padX = isFullscreen ? 32 : 24;
+  const padTop = isFullscreen ? 20 : 12;
+  const padBottom = isFullscreen ? 72 : slideCount > 0 ? 104 : 24;
   const availW = Math.max(200, stageSize.width - padX * 2);
   const availH = Math.max(120, stageSize.height - padTop - padBottom);
-  const scale = Math.min(availW / 1920, availH / 1080);
-  const scaledW = 1920 * scale;
-  const scaledH = 1080 * scale;
+  const scale = Math.min(availW / canvasDim.width, availH / canvasDim.height);
+  const scaledW = canvasDim.width * scale;
+  const scaledH = canvasDim.height * scale;
   const iframeLeft = (stageSize.width - scaledW) / 2;
   const iframeTop = padTop + (availH - scaledH) / 2;
+
+  const isStandard16x9 =
+    canvasDim.width === DEFAULT_CANVAS_W && canvasDim.height === DEFAULT_CANVAS_H;
+  const thumbH = STUDIO_THUMB_H;
+  const thumbW = isStandard16x9
+    ? STUDIO_THUMB_W
+    : Math.max(40, Math.round((canvasDim.width / canvasDim.height) * thumbH));
 
   return (
     <div
@@ -465,9 +626,11 @@ export function CanvasPreview({
               sandbox="allow-same-origin"
               srcDoc={htmlDoc}
               onLoad={handleIframeLoad}
-              title="Oil Slide HTML 画布预览"
+              title={tUi(locale, "canvasIframeTitle")}
               className="os-stage-iframe"
               style={{
+                width: `${canvasDim.width}px`,
+                height: `${canvasDim.height}px`,
                 transform: `translate(-50%, -50%) scale(${scale})`,
                 opacity: iframeReady ? 1 : 0,
                 pointerEvents: compareDraft ? "none" : "auto",
@@ -475,10 +638,11 @@ export function CanvasPreview({
             />
           )}
 
-          {/* Draft and HTML comparison */}
+          {/* Interactive Draft vs HTML Slide Comparison — matched 1:1 with Studio light UI */}
           {compareDraft && (() => {
             const pageNum = activeIdx + 1;
-            const draftSrc = matchedRefSlide !== null ? refImageMap[matchedRefSlide.relPath] : undefined;
+            const draftSrc =
+              matchedRefSlide !== null ? refImageMap[matchedRefSlide.relPath] : undefined;
             return (
               <div className="os-compare-overlay" data-testid="draft-compare-overlay">
                 {matchedRefSlide !== null ? (
@@ -486,7 +650,7 @@ export function CanvasPreview({
                     <>
                       <img
                         src={draftSrc}
-                        alt={`第 ${pageNum} 页设计稿`}
+                        alt={tUi(locale, "slideAlt", { page: pageNum })}
                         draggable={false}
                         className="os-compare-img"
                         style={{
@@ -534,12 +698,12 @@ export function CanvasPreview({
 
                       {(compareMode === "full" || splitPct > 14) && (
                         <div className="os-compare-badge os-compare-badge-left">
-                          设计稿 · P{pageNum}
+                          {tUi(locale, "draftBadge", { page: pageNum })}
                         </div>
                       )}
                       {compareMode === "split" && splitPct < 86 && (
                         <div className="os-compare-badge os-compare-badge-right">
-                          HTML 幻灯片 · P{pageNum}
+                          {tUi(locale, "htmlBadge", { page: pageNum })}
                         </div>
                       )}
                     </>
@@ -549,7 +713,7 @@ export function CanvasPreview({
                     </div>
                   )
                 ) : (
-                  <div className="os-compare-empty">本页暂无对应设计稿</div>
+                  <div className="os-compare-empty">{tUi(locale, "compareEmpty")}</div>
                 )}
 
                 <div
@@ -557,36 +721,44 @@ export function CanvasPreview({
                   className="os-compare-controls"
                   onPointerDown={(e) => e.stopPropagation()}
                 >
-                  <button
-                    type="button"
-                    data-testid="compare-mode-split"
-                    data-active={compareMode === "split" ? "true" : "false"}
-                    className="os-compare-pill-btn"
-                    onClick={() => setCompareMode("split")}
+                  <div
+                    className="os-segmented os-compare-segmented"
+                    role="group"
+                    aria-label={tUi(locale, "compareModeAria")}
                   >
-                    <ColumnsIcon size={12} />
-                    <span>拉帘对比</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="compare-mode-full"
-                    data-active={compareMode === "full" ? "true" : "false"}
-                    className="os-compare-pill-btn"
-                    onClick={() => setCompareMode("full")}
-                  >
-                    <EyeIcon size={12} />
-                    <span>整页设计稿</span>
-                  </button>
+                    <button
+                      type="button"
+                      data-testid="compare-mode-split"
+                      aria-pressed={compareMode === "split"}
+                      data-active={compareMode === "split" ? "true" : "false"}
+                      className="os-seg-btn"
+                      onClick={() => setCompareMode("split")}
+                    >
+                      <ColumnsIcon size={13} />
+                      <span>{tUi(locale, "compareSplit")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="compare-mode-full"
+                      aria-pressed={compareMode === "full"}
+                      data-active={compareMode === "full" ? "true" : "false"}
+                      className="os-seg-btn"
+                      onClick={() => setCompareMode("full")}
+                    >
+                      <EyeIcon size={13} />
+                      <span>{tUi(locale, "compareFull")}</span>
+                    </button>
+                  </div>
                   {onCompareDraftChange !== undefined && (
                     <button
                       type="button"
                       data-testid="compare-mode-close"
-                      className="os-compare-pill-close"
-                      aria-label="退出对比"
-                      title="退出对比 (Esc)"
+                      className="os-btn-surface os-compare-close"
+                      aria-label={tUi(locale, "exitCompare")}
+                      title={`${tUi(locale, "exitCompare")} (Esc)`}
                       onClick={() => onCompareDraftChange(false)}
                     >
-                      <CloseIcon size={13} />
+                      <CloseIcon size={14} />
                     </button>
                   )}
                 </div>
@@ -596,14 +768,14 @@ export function CanvasPreview({
         </div>
       )}
 
-      {/* Fullscreen Theater Controls OR Persistent Floating Studio SlideThumbStrip */}
+      {/* Fullscreen Theater Controls OR Studio-matched Bottom Horizontal SlideThumbStrip */}
       {isFullscreen ? (
         <>
           <button
             type="button"
             className="os-fs-close"
-            aria-label="退出全屏"
-            title="退出全屏 (Esc)"
+            aria-label={tUi(locale, "exitFullscreen")}
+            title={`${tUi(locale, "exitFullscreen")} (Esc)`}
             onClick={() => onExitFullscreen?.()}
           >
             <CloseIcon size={16} />
@@ -614,7 +786,7 @@ export function CanvasPreview({
               type="button"
               className="os-fs-btn"
               disabled={activeIdx <= 0}
-              aria-label="上一页"
+              aria-label={tUi(locale, "prevSlide")}
               onClick={() => selectSlide(activeIdx - 1)}
             >
               <ChevronLeftIcon size={15} />
@@ -627,7 +799,7 @@ export function CanvasPreview({
               type="button"
               className="os-fs-btn"
               disabled={activeIdx >= slideCount - 1}
-              aria-label="下一页"
+              aria-label={tUi(locale, "nextSlide")}
               onClick={() => selectSlide(activeIdx + 1)}
             >
               <ChevronRightIcon size={15} />
@@ -642,7 +814,11 @@ export function CanvasPreview({
                   onClick={() => onCompareDraftChange(!compareDraft)}
                 >
                   <ColumnsIcon size={13} />
-                  <span>{compareDraft ? "退出对比" : "对比设计稿"}</span>
+                  <span>
+                    {compareDraft
+                      ? tUi(locale, "exitCompare")
+                      : tUi(locale, "compareDraft")}
+                  </span>
                 </button>
               </>
             )}
@@ -654,7 +830,7 @@ export function CanvasPreview({
               onClick={() => onExitFullscreen?.()}
             >
               <MinimizeIcon size={13} />
-              <span>退出全屏</span>
+              <span>{tUi(locale, "exitFullscreen")}</span>
             </button>
           </div>
         </>
@@ -664,9 +840,9 @@ export function CanvasPreview({
             <div className="os-thumbstrip-bar">
               <button
                 type="button"
-                className="os-strip-nav"
+                className="os-icon-btn os-btn-ghost"
                 disabled={activeIdx <= 0}
-                aria-label="上一页"
+                aria-label={tUi(locale, "prevSlide")}
                 onClick={() => selectSlide(activeIdx - 1)}
               >
                 <ChevronLeftIcon size={15} />
@@ -677,53 +853,33 @@ export function CanvasPreview({
                 onWheel={handleStripWheel}
                 className="os-strip-scroll"
               >
-                {Array.from({ length: slideCount }, (_, i) => {
-                  const isActive = i === activeIdx;
-                  const doc = thumbDocs[i];
-                  const bg = thumbBgs[i] || "#F7F8FA";
-                  return (
-                    <button
-                      key={i}
-                      ref={(el) => {
-                        thumbBtnRefs.current[i] = el;
-                      }}
-                      type="button"
-                      className="os-thumb-btn"
-                      data-active={isActive ? "true" : "false"}
-                      data-testid={`slide-pager-dot-${i}`}
-                      aria-current={isActive ? "page" : undefined}
-                      aria-label={`第 ${i + 1} 页`}
-                      onClick={() => selectSlide(i)}
-                    >
-                      <div
-                        className="os-thumb-viewport"
-                        style={{ backgroundColor: bg }}
-                      >
-                        {doc !== undefined && (
-                          <iframe
-                            sandbox="allow-same-origin"
-                            aria-hidden="true"
-                            tabIndex={-1}
-                            title={`第 ${i + 1} 页缩略图`}
-                            srcDoc={doc}
-                            className="os-thumb-iframe"
-                            style={{ transform: `scale(${THUMB_SCALE})` }}
-                          />
-                        )}
-                        <span className="os-thumb-badge">
-                          {String(i + 1).padStart(2, "0")}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+                {Array.from({ length: slideCount }, (_, i) => (
+                  <ThumbTile
+                    key={i}
+                    index={i}
+                    locale={locale}
+                    isActive={i === activeIdx}
+                    thumbDoc={thumbDocs[i]}
+                    bg={thumbBgs[i] || "#F7F8FA"}
+                    canvasW={canvasDim.width}
+                    canvasH={canvasDim.height}
+                    thumbW={thumbW}
+                    thumbH={thumbH}
+                    shouldEagerMount={i < 10 || Math.abs(i - activeIdx) <= 3}
+                    scrollRootRef={stripScrollRef}
+                    onSelect={() => selectSlide(i)}
+                    buttonRef={(el) => {
+                      thumbBtnRefs.current[i] = el;
+                    }}
+                  />
+                ))}
               </div>
 
               <button
                 type="button"
-                className="os-strip-nav"
+                className="os-icon-btn os-btn-ghost"
                 disabled={activeIdx >= slideCount - 1}
-                aria-label="下一页"
+                aria-label={tUi(locale, "nextSlide")}
                 onClick={() => selectSlide(activeIdx + 1)}
               >
                 <ChevronRightIcon size={15} />
@@ -733,13 +889,13 @@ export function CanvasPreview({
 
               <button
                 type="button"
-                className="os-strip-action"
+                className="os-btn-ghost os-btn-sm os-strip-action"
                 data-testid="canvas-edit-slide-btn"
-                title="在左侧对话中修改当前页"
+                title={tUi(locale, "editSlideTooltip")}
                 onClick={() => onEditSlidePrompt(activeIdx + 1)}
               >
                 <PencilIcon size={12} />
-                <span>修改此页</span>
+                <span>{tUi(locale, "editSlide")}</span>
               </button>
             </div>
           </div>

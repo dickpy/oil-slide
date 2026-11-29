@@ -9,14 +9,51 @@ import type {} from "@deepseek-ai/dsh-client-ui-slots";
 import { PACKAGE_NAME } from "../shared/remote-contract.ts";
 import { TYPERT_REMOTE } from "../shared/remote.ts";
 import type { PreviewSignal } from "../shared/types.ts";
+import { resolveUiLocale, tUi, type UiLocale } from "./i18n.ts";
 import { OilSlideIcon } from "./icons.tsx";
 import { OilSlideTab } from "./OilSlideTab.tsx";
 import { releasePluginCss, remountPluginCss } from "./pluginCss.ts";
-import { createOilSlideClientFace, type OilSlideClientFace } from "./rpc.ts";
+import { createOilSlideClientFace, readCtxService, type OilSlideClientFace } from "./rpc.ts";
 import "./styles.css";
 
 const TAB_ID = PACKAGE_NAME;
 const TAB_KIND = "oil-slide";
+
+interface LocaleStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => UiLocale;
+}
+
+function createLocaleStore(ctx: ClientContext): LocaleStore {
+  const readLocale = (): UiLocale => {
+    try {
+      const runtime = readCtxService(ctx, "locale") as
+        | { getSnapshot?: () => { active?: string }; getLocale?: () => { active?: string } }
+        | undefined;
+      const active = runtime?.getSnapshot?.()?.active ?? runtime?.getLocale?.()?.active;
+      return resolveUiLocale(active);
+    } catch {
+      return resolveUiLocale();
+    }
+  };
+
+  return {
+    subscribe: (listener) => {
+      try {
+        const runtime = readCtxService(ctx, "locale") as
+          | { subscribe?: (fn: () => void) => () => void }
+          | undefined;
+        if (typeof runtime?.subscribe === "function") {
+          return runtime.subscribe(listener);
+        }
+      } catch {
+        // Fallback when locale runtime is unavailable.
+      }
+      return () => {};
+    },
+    getSnapshot: readLocale,
+  };
+}
 
 interface RemoteReadyStore {
   subscribe: (listener: () => void) => () => void;
@@ -78,6 +115,7 @@ interface SidebarTabBodyProps {
     };
   };
   face: OilSlideClientFace;
+  localeStore: LocaleStore;
   remoteReadyStore: RemoteReadyStore;
   previewSignalStore: PreviewSignalStore;
 }
@@ -100,9 +138,14 @@ function OilSlideTabBody({
   useSessions,
   useTabInfo,
   face,
+  localeStore,
   remoteReadyStore,
   previewSignalStore,
 }: SidebarTabBodyProps) {
+  const locale = useSyncExternalStore(
+    localeStore.subscribe,
+    localeStore.getSnapshot,
+  );
   const remoteReadyTick = useSyncExternalStore(
     remoteReadyStore.subscribe,
     remoteReadyStore.getSnapshot,
@@ -121,6 +164,7 @@ function OilSlideTabBody({
   return (
     <OilSlideTab
       face={face}
+      locale={locale}
       remoteReadyTick={remoteReadyTick}
       previewSignal={previewSignal}
       sessionId={sessionId}
@@ -145,6 +189,7 @@ export const inject = [
 ];
 
 export function apply(ctx: ClientContext): void {
+  const localeStore = createLocaleStore(ctx);
   const remoteReadyStore = createRemoteReadyStore();
   const previewSignalStore = createPreviewSignalStore();
   const face = createOilSlideClientFace(ctx);
@@ -156,64 +201,87 @@ export function apply(ctx: ClientContext): void {
     };
   }, `${PACKAGE_NAME}: css`);
 
-  ctx.effect(
-    () =>
-      ctx.sidebarRightTabs.register({
-        id: TAB_ID,
-        kind: TAB_KIND,
-        priority: "extension",
-        keepMounted: true,
-        title: () => "Oil Slide",
-        guide: [
-          {
-            id: "oil-slide",
-            order: 25,
-            title: () => "Oil Slide",
-            description: () => "16:9 演示文稿画布预览、设计稿画廊与原生 PPTX 导出",
-            icon: OilSlideGuideIcon,
-          },
-        ],
-      }),
-    `${PACKAGE_NAME}: tab-type`,
-  );
+  if (typeof ctx.sidebarRightTabs?.register === "function") {
+    ctx.effect(
+      () =>
+        ctx.sidebarRightTabs.register({
+          id: TAB_ID,
+          kind: TAB_KIND,
+          priority: "extension",
+          keepMounted: true,
+          title: () => "Oil Slide",
+          guide: [
+            {
+              id: "oil-slide",
+              order: 25,
+              title: () => "Oil Slide",
+              description: () => tUi(localeStore.getSnapshot(), "guideDesc"),
+              icon: OilSlideGuideIcon,
+            },
+          ],
+        }),
+      `${PACKAGE_NAME}: tab-type`,
+    );
+  }
 
-  const slots = ctx.get("slots") as {
-    inject: (slotName: string, setup: () => () => void) => () => void;
-    register: (spec: Record<string, unknown>, component: unknown) => () => void;
-  };
+  const slots = readCtxService(ctx, "slots") as
+    | {
+        inject?: (slotName: string, setup: () => () => void) => () => void;
+        register?: (spec: Record<string, unknown>, component: unknown) => () => void;
+      }
+    | undefined;
 
-  ctx.effect(
-    () =>
-      slots.inject("sidebar.right.pane.tab", () =>
-        slots.register(
-          {
-            name: "sidebar.right.pane.tab",
-            key: TAB_ID,
-            inject: () => ({ face, remoteReadyStore, previewSignalStore }),
-          },
-          OilSlideTabBody,
+  if (typeof slots?.inject === "function" && typeof slots?.register === "function") {
+    const injectSlot = slots.inject.bind(slots);
+    const registerSlot = slots.register.bind(slots);
+    const BoundOilSlideTabBody = (props: Partial<SidebarTabBodyProps>) => (
+      <OilSlideTabBody
+        {...props}
+        face={props.face ?? face}
+        localeStore={props.localeStore ?? localeStore}
+        remoteReadyStore={props.remoteReadyStore ?? remoteReadyStore}
+        previewSignalStore={props.previewSignalStore ?? previewSignalStore}
+      />
+    );
+    ctx.effect(
+      () =>
+        injectSlot("sidebar.right.pane.tab", () =>
+          registerSlot(
+            {
+              name: "sidebar.right.pane.tab",
+              key: TAB_ID,
+              inject: () => ({ face, localeStore, remoteReadyStore, previewSignalStore }),
+            },
+            BoundOilSlideTabBody,
+          ),
         ),
-      ),
-    `${PACKAGE_NAME}: tab-body`,
-  );
+      `${PACKAGE_NAME}: tab-body`,
+    );
 
-  ctx.effect(
-    () =>
-      slots.inject("sidebar.right.pane.tab.title", () =>
-        slots.register(
-          {
-            name: "sidebar.right.pane.tab.title",
-            key: TAB_ID,
-          },
-          OilSlideTabTitle,
+    ctx.effect(
+      () =>
+        injectSlot("sidebar.right.pane.tab.title", () =>
+          registerSlot(
+            {
+              name: "sidebar.right.pane.tab.title",
+              key: TAB_ID,
+            },
+            OilSlideTabTitle,
+          ),
         ),
-      ),
-    `${PACKAGE_NAME}: tab-title`,
-  );
+      `${PACKAGE_NAME}: tab-title`,
+    );
+  }
 
   ctx.effect(async () => {
-    const disposeRemote = await ctx.remote.$mount(TYPERT_REMOTE);
-    if (ctx.fiber.state >= 5) {
+    const remote = readCtxService(ctx, "remote") as
+      | { $mount?: (contribution: unknown) => Promise<() => Promise<void> | void> }
+      | undefined;
+    if (typeof remote?.$mount !== "function") {
+      return () => {};
+    }
+    const disposeRemote = await remote.$mount(TYPERT_REMOTE);
+    if ((ctx.fiber?.state ?? 0) >= 5) {
       await disposeRemote();
       return () => {};
     }
@@ -228,7 +296,7 @@ export function apply(ctx: ClientContext): void {
     let lastSeq = -1;
 
     const runPreviewWatcher = async () => {
-      while (!stopped && ctx.fiber.state < 5) {
+      while (!stopped && (ctx.fiber?.state ?? 0) < 5) {
         pollController = new AbortController();
         try {
           const res = await face.waitForPreviewSignal(lastSeq, {
@@ -242,7 +310,7 @@ export function apply(ctx: ClientContext): void {
           if (res.changed && res.signal !== null) {
             previewSignalStore.publish(res.signal);
             try {
-              ctx.sidebarRight.openTab(TAB_KIND);
+              ctx.sidebarRight?.openTab(TAB_KIND);
             } catch {
               // Ignore when no session is mounted on screen yet.
             }

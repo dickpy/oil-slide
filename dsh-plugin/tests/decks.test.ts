@@ -13,6 +13,7 @@ import {
 } from "../src/host/credentials.ts";
 import {
   readDeckHtmlPreview,
+  readStandaloneDeckHtml,
   readWorkspaceImageDataUrl,
   resolveConfinedWorkspacePath,
   scanWorkspaceDecks,
@@ -43,6 +44,7 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
 
     const deckDir = join(ws, "decks", "q4-launch");
     await mkdir(join(deckDir, "assets", "reference"), { recursive: true });
+    await mkdir(join(deckDir, "assets", "explore"), { recursive: true });
     await mkdir(join(deckDir, "assets", "plates"), { recursive: true });
     await mkdir(join(deckDir, "web"), { recursive: true });
     await mkdir(join(deckDir, "dist"), { recursive: true });
@@ -55,6 +57,8 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
     await writeFile(join(deckDir, "assets", "reference", "style-swatch.png"), TINY_PNG);
     await writeFile(join(deckDir, "assets", "reference", "bg-plate.png"), TINY_PNG);
     await writeFile(join(deckDir, "assets", "reference", "bg-plate.json"), '{"source":"s1"}');
+    await writeFile(join(deckDir, "assets", "explore", "opt-a.png"), TINY_PNG);
+    await writeFile(join(deckDir, "assets", "explore", "bg-plate.png"), TINY_PNG);
     await writeFile(join(deckDir, "assets", "plates", "s1-clean.png"), TINY_PNG);
     await writeFile(join(deckDir, "verify", "compare-ref-vs-html.png"), TINY_PNG);
 
@@ -82,6 +86,8 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
     expect(deck.relPath).toBe("decks/q4-launch");
     expect(deck.slides.map((s) => s.slideNumber)).toEqual([1, 2, 10]);
     expect(deck.slides.some((s) => s.name.includes("bg-plate"))).toBe(false);
+    expect(deck.exploreSlides.map((s) => s.name)).toEqual(["opt-a.png"]);
+    expect(deck.exploreSlides[0]?.kind).toBe("explore");
     expect(deck.overview?.name).toBe("deck-2x2-overview.png");
     expect(deck.verifyImages).toHaveLength(1);
     expect(deck.htmlRelPath).toBe("decks/q4-launch/web/index.html");
@@ -99,6 +105,14 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
     expect(preview.html).toContain("data:image/png;base64,");
     expect(preview.html).toContain('data-inlined-href="./styles.css"');
     expect(preview.html).not.toContain("__hack");
+
+    // Standalone HTML export should inline CSS/images while preserving interactive <script> blocks
+    const standalone = await readStandaloneDeckHtml(ws, deck.relPath);
+    expect(standalone.found).toBe(true);
+    expect(standalone.slideCount).toBe(2);
+    expect(standalone.html).toContain("data:image/png;base64,");
+    expect(standalone.html).toContain('data-inlined-href="./styles.css"');
+    expect(standalone.html).toContain("window.__hack = 1;");
   });
 
   it("blocks path traversal and symlink escapes outside workspace", async () => {

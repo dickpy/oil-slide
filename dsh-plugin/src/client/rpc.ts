@@ -22,6 +22,7 @@ export interface OilSlideRemoteWire {
   getBrandAssets: (req: Record<string, never>) => Promise<RemoteAnswer<BrandAssetsResult>>;
   scanDecks: (req: ScanDecksRequest) => Promise<RemoteAnswer<ScanDecksResult>>;
   getDeckHtmlPreview: (req: DeckHtmlPreviewRequest) => Promise<RemoteAnswer<DeckHtmlPreviewResult>>;
+  getStandaloneDeckHtml: (req: DeckHtmlPreviewRequest) => Promise<RemoteAnswer<DeckHtmlPreviewResult>>;
   getWorkspaceImageDataUrl: (req: WorkspaceImageRequest) => Promise<RemoteAnswer<WorkspaceImageResult>>;
   compileDeckPptx: (req: CompileDeckPptxRequest) => Promise<RemoteAnswer<CompileDeckPptxResult>>;
   waitForPreviewSignal: (
@@ -35,6 +36,10 @@ export interface OilSlideClientFace {
   getBrandAssets: () => Promise<BrandAssetsResult>;
   scanDecks: (workspaceRoot?: string) => Promise<ScanDecksResult>;
   getDeckHtmlPreview: (
+    deckRelPath: string,
+    workspaceRoot?: string,
+  ) => Promise<DeckHtmlPreviewResult>;
+  getStandaloneDeckHtml: (
     deckRelPath: string,
     workspaceRoot?: string,
   ) => Promise<DeckHtmlPreviewResult>;
@@ -100,11 +105,31 @@ export function buildSessionFileAddress(sessionId: string, relOrAbsPath: string)
   return `dsh-resource://file/session/${encodedSession}/${encodedPath}`;
 }
 
-export function createOilSlideClientFace(ctx: {
-  get: (name: string) => unknown;
-}): OilSlideClientFace {
+export function readCtxService(ctx: unknown, name: string): unknown {
+  if (ctx === null || ctx === undefined || typeof ctx !== "object") return undefined;
+  const record = ctx as Record<string, unknown>;
+  if (typeof record.get === "function") {
+    try {
+      const val = (record.get as (k: string) => unknown)(name);
+      if (val !== undefined) return val;
+    } catch {
+      // Fall through to property lookup.
+    }
+  }
+  if (name.includes(".")) {
+    let cur: unknown = record;
+    for (const part of name.split(".")) {
+      if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+      cur = (cur as Record<string, unknown>)[part];
+    }
+    return cur;
+  }
+  return record[name];
+}
+
+export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
   const remoteOf = (): OilSlideRemoteWire | undefined =>
-    ctx.get("remote.oilSlide") as OilSlideRemoteWire | undefined;
+    readCtxService(ctx, "remote.oilSlide") as OilSlideRemoteWire | undefined;
 
   const requireRemote = (): OilSlideRemoteWire => {
     const r = remoteOf();
@@ -119,12 +144,12 @@ export function createOilSlideClientFace(ctx: {
     getBrandAssets: async () => {
       const remote = remoteOf();
       if (remote === undefined) {
-        return { markDataUrl: "" };
+        return { markDataUrl: "", emptyDeckCobaltDataUrl: "" };
       }
       const answer = await remote.getBrandAssets({});
       return answer.ok && answer.value !== undefined
         ? answer.value
-        : { markDataUrl: "" };
+        : { markDataUrl: "", emptyDeckCobaltDataUrl: "" };
     },
     scanDecks: async (workspaceRoot) =>
       unwrap(
@@ -140,6 +165,14 @@ export function createOilSlideClientFace(ctx: {
           ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
         }),
         "读取 HTML 幻灯片失败",
+      ),
+    getStandaloneDeckHtml: async (deckRelPath, workspaceRoot) =>
+      unwrap(
+        await requireRemote().getStandaloneDeckHtml({
+          deckRelPath,
+          ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+        }),
+        "导出独立 HTML 失败",
       ),
     getWorkspaceImageDataUrl: async (relPath, workspaceRoot) => {
       const remote = remoteOf();
@@ -185,11 +218,11 @@ export function createOilSlideClientFace(ctx: {
     prefillComposer: async (sessionId, text) => {
       try {
         if (sessionId !== undefined) {
-          const sessions = ctx.get("sessions") as
-            | { scope?: (id: string) => { get?: (name: string) => unknown } | undefined }
+          const sessions = readCtxService(ctx, "sessions") as
+            | { scope?: (id: string) => unknown }
             | undefined;
           const actx = sessions?.scope?.(sessionId);
-          const conversation = actx?.get?.("conversation") as
+          const conversation = readCtxService(actx, "conversation") as
             | {
                 input?: {
                   for?: (scope: unknown) => {

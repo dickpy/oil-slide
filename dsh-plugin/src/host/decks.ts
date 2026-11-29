@@ -128,10 +128,10 @@ function isIgnoredSlideRelPath(relPath: string): boolean {
 function labelForSlide(
   filename: string,
   slideNumber: number | null,
-  kind: "slide" | "overview" | "verify",
+  kind: "slide" | "overview" | "verify" | "explore",
 ): string {
   if (kind === "overview") return "2×2 总览";
-  if (kind === "verify") return filename.replace(/\.[^.]+$/, "");
+  if (kind === "verify" || kind === "explore") return filename.replace(/\.[^.]+$/, "");
   if (slideNumber !== null) {
     return `第 ${slideNumber} 页`;
   }
@@ -141,7 +141,7 @@ function labelForSlide(
 async function listImagesInDir(
   workspaceRoot: string,
   dirPath: string,
-  forceKind?: "verify",
+  forceKind?: "verify" | "explore",
 ): Promise<DeckSlideInfo[]> {
   if (!existsSync(dirPath)) return [];
   const entries = await readdir(dirPath, { withFileTypes: true }).catch(() => []);
@@ -151,7 +151,7 @@ async function listImagesInDir(
     if (!entry.isFile()) continue;
     const ext = extname(entry.name).toLowerCase();
     if (!IMAGE_EXTENSIONS.has(ext) || ext === ".svg") continue;
-    if (forceKind === undefined && isIgnoredAuxImage(entry.name)) continue;
+    if (forceKind !== "verify" && isIgnoredAuxImage(entry.name)) continue;
 
     const abs = join(dirPath, entry.name);
     const relPath = toPosix(relative(workspaceRoot, abs));
@@ -159,12 +159,14 @@ async function listImagesInDir(
     const info = await stat(abs).catch(() => null);
     if (info === null) continue;
 
-    const kind: "slide" | "overview" | "verify" =
+    const kind: "slide" | "overview" | "verify" | "explore" =
       forceKind === "verify"
         ? "verify"
-        : isOverviewFilename(entry.name)
-          ? "overview"
-          : "slide";
+        : forceKind === "explore"
+          ? "explore"
+          : isOverviewFilename(entry.name)
+            ? "overview"
+            : "slide";
     const slideNumber = kind === "slide" ? parseSlideNumber(entry.name) : null;
 
     items.push({
@@ -234,11 +236,22 @@ async function inspectDeckDir(
     }
   }
 
+  const exploreSlides = await listImagesInDir(
+    workspaceRoot,
+    join(deckDir, "assets", "explore"),
+    "explore",
+  );
+
   const htmlAbs = join(deckDir, "web", "index.html");
   const htmlInfo = existsSync(htmlAbs) ? await stat(htmlAbs).catch(() => null) : null;
   const pptx = await findPptxInDist(workspaceRoot, deckDir);
 
-  if (rawRefImages.length === 0 && htmlInfo === null && pptx === null) {
+  if (
+    rawRefImages.length === 0 &&
+    exploreSlides.length === 0 &&
+    htmlInfo === null &&
+    pptx === null
+  ) {
     return null;
   }
 
@@ -252,6 +265,7 @@ async function inspectDeckDir(
 
   const mtimes: number[] = [];
   for (const img of rawRefImages) mtimes.push(img.mtimeMs);
+  for (const img of exploreSlides) mtimes.push(img.mtimeMs);
   for (const img of verifyImages) mtimes.push(img.mtimeMs);
   if (htmlInfo !== null) mtimes.push(htmlInfo.mtimeMs);
   if (pptx !== null) mtimes.push(pptx.mtimeMs);
@@ -268,6 +282,7 @@ async function inspectDeckDir(
     relPath,
     absPath: deckDir,
     slides,
+    exploreSlides,
     overview,
     verifyImages,
     htmlRelPath,
@@ -452,14 +467,10 @@ async function rewriteCssAssetUrls(
   return out;
 }
 
-/**
- * Read a deck's `web/index.html` and inline all local stylesheets and images
- * (confined strictly within the deck directory) into self-contained `data:` URIs
- * so live HTML slides render identically in both `dsh web` and `DSH Desktop`.
- */
-export async function readDeckHtmlPreview(
+async function buildInlinedDeckHtml(
   workspaceRoot: string,
   deckRelPath: string,
+  options: { stripScripts: boolean },
 ): Promise<DeckHtmlPreviewResult> {
   const normalizedDeck = deckRelPath.trim() === "" ? "." : deckRelPath.trim();
   const root = assertAbsoluteWorkspace(workspaceRoot);
@@ -529,8 +540,10 @@ export async function readDeckHtmlPreview(
     html = rebuilt;
   }
 
-  // 4. Strip <script> blocks so preview is pure deterministic DOM controlled by the parent viewer
-  html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+  // 4. Strip <script> blocks only for sandboxed preview; keep interactive deck navigation for standalone HTML export
+  if (options.stripScripts) {
+    html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+  }
 
   // Count `.slide` elements
   const slideMatches = html.match(/class=(["'])[^"']*\bslide\b[^"']*\1/gi);
@@ -543,4 +556,27 @@ export async function readDeckHtmlPreview(
     slideCount,
     html,
   };
+}
+
+/**
+ * Read a deck's `web/index.html` and inline all local stylesheets and images
+ * (confined strictly within the deck directory) into self-contained `data:` URIs
+ * so live HTML slides render identically in both `dsh web` and `DSH Desktop`.
+ */
+export async function readDeckHtmlPreview(
+  workspaceRoot: string,
+  deckRelPath: string,
+): Promise<DeckHtmlPreviewResult> {
+  return buildInlinedDeckHtml(workspaceRoot, deckRelPath, { stripScripts: true });
+}
+
+/**
+ * Build a standalone, offline-ready single-file HTML deck with all local stylesheets
+ * and images inlined as `data:` URIs while preserving interactive keyboard/navigation scripts.
+ */
+export async function readStandaloneDeckHtml(
+  workspaceRoot: string,
+  deckRelPath: string,
+): Promise<DeckHtmlPreviewResult> {
+  return buildInlinedDeckHtml(workspaceRoot, deckRelPath, { stripScripts: false });
 }

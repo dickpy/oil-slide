@@ -1,4 +1,4 @@
-export type DeckImageKind = "slide" | "overview" | "verify";
+export type DeckImageKind = "slide" | "overview" | "verify" | "explore";
 
 export interface DeckSlideInfo {
   name: string;
@@ -16,6 +16,7 @@ export interface DeckSummary {
   relPath: string;
   absPath: string;
   slides: DeckSlideInfo[];
+  exploreSlides: DeckSlideInfo[];
   overview: DeckSlideInfo | null;
   verifyImages: DeckSlideInfo[];
   htmlRelPath: string | null;
@@ -30,6 +31,7 @@ export interface BrandAssetsRequest {}
 
 export interface BrandAssetsResult {
   markDataUrl: string;
+  emptyDeckCobaltDataUrl: string;
 }
 
 export interface ScanDecksRequest {

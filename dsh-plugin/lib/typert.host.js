@@ -1,7 +1,10 @@
 import { z } from "zod";
 // src/shared/schemas.ts
 const emptyRequestSchema = z.object({});
-const brandAssetsResultSchema = z.object({ markDataUrl: z.string() });
+const brandAssetsResultSchema = z.object({
+	markDataUrl: z.string(),
+	emptyDeckCobaltDataUrl: z.string().default("")
+});
 const deckSlideInfoSchema = z.object({
 	name: z.string(),
 	relPath: z.string(),
@@ -10,7 +13,8 @@ const deckSlideInfoSchema = z.object({
 	kind: z.enum([
 		"slide",
 		"overview",
-		"verify"
+		"verify",
+		"explore"
 	]),
 	sizeBytes: z.number(),
 	mtimeMs: z.number()
@@ -21,6 +25,7 @@ const deckSummarySchema = z.object({
 	relPath: z.string(),
 	absPath: z.string(),
 	slides: z.array(deckSlideInfoSchema),
+	exploreSlides: z.array(deckSlideInfoSchema).default([]),
 	overview: deckSlideInfoSchema.nullable(),
 	verifyImages: z.array(deckSlideInfoSchema),
 	htmlRelPath: z.string().nullable(),
@@ -161,6 +166,7 @@ const TYPERT = {
 		invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema),
 		invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema),
 		invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),
+		invocation("getStandaloneDeckHtml", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),
 		invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema),
 		invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema),
 		invocation("runDoctor", doctorRequestSchema, doctorReportSchema),

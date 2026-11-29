@@ -118,9 +118,12 @@ export async function loadBrandAssets(brandDir: string): Promise<BrandAssetsResu
   const cached = brandCache.get(brandDir);
   if (cached !== undefined) return cached;
 
-  const markDataUrl = await readFileAsDataUrl(join(brandDir, "oil-slide-mark-512.png"));
+  const [markDataUrl, emptyDeckCobaltDataUrl] = await Promise.all([
+    readFileAsDataUrl(join(brandDir, "oil-slide-mark-512.png")),
+    readFileAsDataUrl(join(brandDir, "empty-deck-cobalt.webp")),
+  ]);
 
-  const result: BrandAssetsResult = { markDataUrl };
+  const result: BrandAssetsResult = { markDataUrl, emptyDeckCobaltDataUrl };
   brandCache.set(brandDir, result);
   return result;
 }

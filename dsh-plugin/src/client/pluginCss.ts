@@ -14,7 +14,10 @@ function getCssStore(): CssStore {
 function mountSheet(tagId: string, css: string): void {
   if (typeof document === "undefined") return;
   const existing = document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`);
-  const tag = existing instanceof HTMLStyleElement ? existing : document.createElement("style");
+  const tag =
+    existing !== null && existing.tagName.toLowerCase() === "style"
+      ? (existing as HTMLStyleElement)
+      : document.createElement("style");
   tag.dataset.plugin = PLUGIN_ATTR;
   tag.dataset.pluginCss = tagId;
   tag.textContent = css;

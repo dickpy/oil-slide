@@ -80,6 +80,7 @@ describe("Cordis Host plugin registration & runtime wiring", () => {
 
     const brand = await service!.getBrandAssets({});
     expect(brand.markDataUrl.startsWith("data:image/png;base64,")).toBe(true);
+    expect(brand.emptyDeckCobaltDataUrl.startsWith("data:image/webp;base64,")).toBe(true);
 
     // 3b. oil_slide_open_preview wakes a waiting preview signal subscriber immediately
     const waitPromise = service!.waitForPreviewSignal({ afterSeq: 0, timeoutMs: 2000 });

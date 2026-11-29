@@ -86,7 +86,11 @@ async function readFileAsDataUrl(absPath) {
 async function loadBrandAssets(brandDir) {
 	const cached = brandCache.get(brandDir);
 	if (cached !== void 0) return cached;
-	const result = { markDataUrl: await readFileAsDataUrl(join(brandDir, "oil-slide-mark-512.png")) };
+	const [markDataUrl, emptyDeckCobaltDataUrl] = await Promise.all([readFileAsDataUrl(join(brandDir, "oil-slide-mark-512.png")), readFileAsDataUrl(join(brandDir, "empty-deck-cobalt.webp"))]);
+	const result = {
+		markDataUrl,
+		emptyDeckCobaltDataUrl
+	};
 	brandCache.set(brandDir, result);
 	return result;
 }
@@ -181,7 +185,7 @@ function isIgnoredSlideRelPath(relPath) {
 }
 function labelForSlide(filename, slideNumber, kind) {
 	if (kind === "overview") return "2×2 总览";
-	if (kind === "verify") return filename.replace(/\.[^.]+$/, "");
+	if (kind === "verify" || kind === "explore") return filename.replace(/\.[^.]+$/, "");
 	if (slideNumber !== null) return `第 ${slideNumber} 页`;
 	return filename.replace(/\.[^.]+$/, "");
 }
@@ -193,13 +197,13 @@ async function listImagesInDir(workspaceRoot, dirPath, forceKind) {
 		if (!entry.isFile()) continue;
 		const ext = extname(entry.name).toLowerCase();
 		if (!IMAGE_EXTENSIONS.has(ext) || ext === ".svg") continue;
-		if (forceKind === void 0 && isIgnoredAuxImage(entry.name)) continue;
+		if (forceKind !== "verify" && isIgnoredAuxImage(entry.name)) continue;
 		const abs = join(dirPath, entry.name);
 		const relPath = toPosix$1(relative(workspaceRoot, abs));
 		if (isIgnoredSlideRelPath(relPath)) continue;
 		const info = await stat(abs).catch(() => null);
 		if (info === null) continue;
-		const kind = forceKind === "verify" ? "verify" : isOverviewFilename(entry.name) ? "overview" : "slide";
+		const kind = forceKind === "verify" ? "verify" : forceKind === "explore" ? "explore" : isOverviewFilename(entry.name) ? "overview" : "slide";
 		const slideNumber = kind === "slide" ? parseSlideNumber(entry.name) : null;
 		items.push({
 			name: entry.name,
@@ -258,10 +262,11 @@ async function inspectDeckDir(workspaceRoot, deckDir) {
 			break;
 		}
 	}
+	const exploreSlides = await listImagesInDir(workspaceRoot, join(deckDir, "assets", "explore"), "explore");
 	const htmlAbs = join(deckDir, "web", "index.html");
 	const htmlInfo = existsSync(htmlAbs) ? await stat(htmlAbs).catch(() => null) : null;
 	const pptx = await findPptxInDist(workspaceRoot, deckDir);
-	if (rawRefImages.length === 0 && htmlInfo === null && pptx === null) return null;
+	if (rawRefImages.length === 0 && exploreSlides.length === 0 && htmlInfo === null && pptx === null) return null;
 	const overview = rawRefImages.find((img) => img.kind === "overview") ?? null;
 	const slides = rawRefImages.filter((img) => img.kind === "slide");
 	const verifyImages = await listImagesInDir(workspaceRoot, join(deckDir, "verify"), "verify");
@@ -270,6 +275,7 @@ async function inspectDeckDir(workspaceRoot, deckDir) {
 	const name = relPath === "." ? basename(workspaceRoot) : basename(deckDir);
 	const mtimes = [];
 	for (const img of rawRefImages) mtimes.push(img.mtimeMs);
+	for (const img of exploreSlides) mtimes.push(img.mtimeMs);
 	for (const img of verifyImages) mtimes.push(img.mtimeMs);
 	if (htmlInfo !== null) mtimes.push(htmlInfo.mtimeMs);
 	if (pptx !== null) mtimes.push(pptx.mtimeMs);
@@ -283,6 +289,7 @@ async function inspectDeckDir(workspaceRoot, deckDir) {
 		relPath,
 		absPath: deckDir,
 		slides,
+		exploreSlides,
 		overview,
 		verifyImages,
 		htmlRelPath,
@@ -416,12 +423,7 @@ async function rewriteCssAssetUrls(cssText, deckRealRoot, cssDir, cache) {
 	out += cssText.slice(cursor);
 	return out;
 }
-/**
-* Read a deck's `web/index.html` and inline all local stylesheets and images
-* (confined strictly within the deck directory) into self-contained `data:` URIs
-* so live HTML slides render identically in both `dsh web` and `DSH Desktop`.
-*/
-async function readDeckHtmlPreview(workspaceRoot, deckRelPath) {
+async function buildInlinedDeckHtml(workspaceRoot, deckRelPath, options) {
 	const normalizedDeck = deckRelPath.trim() === "" ? "." : deckRelPath.trim();
 	const root = assertAbsoluteWorkspace(workspaceRoot);
 	const deckAbs = normalizedDeck === "." ? root : await resolveConfinedWorkspacePath(root, normalizedDeck);
@@ -473,7 +475,7 @@ async function readDeckHtmlPreview(workspaceRoot, deckRelPath) {
 		rebuilt += html.slice(cursor);
 		html = rebuilt;
 	}
-	html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+	if (options.stripScripts) html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
 	return {
 		found: true,
 		deckRelPath: normalizedDeck,
@@ -481,6 +483,21 @@ async function readDeckHtmlPreview(workspaceRoot, deckRelPath) {
 		slideCount: html.match(/class=(["'])[^"']*\bslide\b[^"']*\1/gi)?.length ?? 0,
 		html
 	};
+}
+/**
+* Read a deck's `web/index.html` and inline all local stylesheets and images
+* (confined strictly within the deck directory) into self-contained `data:` URIs
+* so live HTML slides render identically in both `dsh web` and `DSH Desktop`.
+*/
+async function readDeckHtmlPreview(workspaceRoot, deckRelPath) {
+	return buildInlinedDeckHtml(workspaceRoot, deckRelPath, { stripScripts: true });
+}
+/**
+* Build a standalone, offline-ready single-file HTML deck with all local stylesheets
+* and images inlined as `data:` URIs while preserving interactive keyboard/navigation scripts.
+*/
+async function readStandaloneDeckHtml(workspaceRoot, deckRelPath) {
+	return buildInlinedDeckHtml(workspaceRoot, deckRelPath, { stripScripts: false });
 }
 // src/host/credentials.ts
 const IMAGE_TOKEN_REFS = ["OIL_SLIDE_TOKEN", "OIL_TOKEN"];
@@ -811,7 +828,10 @@ async function compileDeckToPptx(options) {
 }
 // src/shared/schemas.ts
 const emptyRequestSchema = z.object({});
-const brandAssetsResultSchema = z.object({ markDataUrl: z.string() });
+const brandAssetsResultSchema = z.object({
+	markDataUrl: z.string(),
+	emptyDeckCobaltDataUrl: z.string().default("")
+});
 const deckSlideInfoSchema = z.object({
 	name: z.string(),
 	relPath: z.string(),
@@ -820,7 +840,8 @@ const deckSlideInfoSchema = z.object({
 	kind: z.enum([
 		"slide",
 		"overview",
-		"verify"
+		"verify",
+		"explore"
 	]),
 	sizeBytes: z.number(),
 	mtimeMs: z.number()
@@ -831,6 +852,7 @@ const deckSummarySchema = z.object({
 	relPath: z.string(),
 	absPath: z.string(),
 	slides: z.array(deckSlideInfoSchema),
+	exploreSlides: z.array(deckSlideInfoSchema).default([]),
 	overview: deckSlideInfoSchema.nullable(),
 	verifyImages: z.array(deckSlideInfoSchema),
 	htmlRelPath: z.string().nullable(),
@@ -957,7 +979,7 @@ function invocation(method, request, result) {
 		}
 	};
 }
-invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema), invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema), invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema), invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema), invocation("runDoctor", doctorRequestSchema, doctorReportSchema), invocation("waitForPreviewSignal", waitPreviewSignalRequestSchema, waitPreviewSignalResultSchema);
+invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema), invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema), invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getStandaloneDeckHtml", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema), invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema), invocation("runDoctor", doctorRequestSchema, doctorReportSchema), invocation("waitForPreviewSignal", waitPreviewSignalRequestSchema, waitPreviewSignalResultSchema);
 // src/host/service.ts
 var OilSlideService = class extends TypertRemoteService {
 	hostCtx;
@@ -1055,6 +1077,18 @@ var OilSlideService = class extends TypertRemoteService {
 			error: "No workspaceRoot available"
 		};
 		return readDeckHtmlPreview(workspaceRoot, request.deckRelPath);
+	}
+	async getStandaloneDeckHtml(request, _signal) {
+		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
+		if (workspaceRoot === null) return {
+			found: false,
+			deckRelPath: request.deckRelPath,
+			htmlRelPath: "",
+			slideCount: 0,
+			html: "",
+			error: "No workspaceRoot available"
+		};
+		return readStandaloneDeckHtml(workspaceRoot, request.deckRelPath);
 	}
 	async getWorkspaceImageDataUrl(request, _signal) {
 		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);

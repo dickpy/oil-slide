@@ -4,6 +4,7 @@ export const emptyRequestSchema = z.object({});
 
 export const brandAssetsResultSchema = z.object({
   markDataUrl: z.string(),
+  emptyDeckCobaltDataUrl: z.string().default(""),
 });
 
 export const deckSlideInfoSchema = z.object({
@@ -11,7 +12,7 @@ export const deckSlideInfoSchema = z.object({
   relPath: z.string(),
   label: z.string(),
   slideNumber: z.number().nullable(),
-  kind: z.enum(["slide", "overview", "verify"]),
+  kind: z.enum(["slide", "overview", "verify", "explore"]),
   sizeBytes: z.number(),
   mtimeMs: z.number(),
 });
@@ -22,6 +23,7 @@ export const deckSummarySchema = z.object({
   relPath: z.string(),
   absPath: z.string(),
   slides: z.array(deckSlideInfoSchema),
+  exploreSlides: z.array(deckSlideInfoSchema).default([]),
   overview: deckSlideInfoSchema.nullable(),
   verifyImages: z.array(deckSlideInfoSchema),
   htmlRelPath: z.string().nullable(),

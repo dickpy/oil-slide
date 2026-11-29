@@ -8,7 +8,17 @@ import type {
 } from "../shared/types.ts";
 import { CanvasPreview } from "./CanvasPreview.tsx";
 import { EmptyEasel } from "./EmptyEasel.tsx";
-import { ChevronDownIcon, ColumnsIcon, DownloadIcon, MaximizeIcon, RefreshIcon } from "./icons.tsx";
+import { tUi, type UiLocale } from "./i18n.ts";
+import {
+  ChevronDownIcon,
+  CodeIcon,
+  ColumnsIcon,
+  DownloadIcon,
+  FileOutputIcon,
+  ImageIcon,
+  MaximizeIcon,
+  RefreshIcon,
+} from "./icons.tsx";
 import { ReferenceGallery } from "./ReferenceGallery.tsx";
 import { buildSessionFileAddress, type OilSlideClientFace } from "./rpc.ts";
 
@@ -16,6 +26,7 @@ type PreviewTab = "canvas" | "reference";
 
 export interface OilSlideTabProps {
   face: OilSlideClientFace;
+  locale: UiLocale;
   remoteReadyTick: number;
   previewSignal?: PreviewSignal | null;
   sessionId?: string;
@@ -24,12 +35,34 @@ export interface OilSlideTabProps {
   onOpenResource?: (address: string) => void;
 }
 
+function sanitizeFilenameBase(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned !== "" ? cleaned : "oil-slide-deck";
+}
+
+function triggerHtmlDownload(filename: string, html: string): void {
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /**
- * Oil Slide workspace in the Harness sidebar.
- * No redundant top title bar, no yellow doctor banner, no style picker clutter.
+ * Oil Slide workspace in the Harness sidebar — aligned with Studio WorkspaceView.
  */
 export function OilSlideTab({
   face,
+  locale,
   remoteReadyTick,
   previewSignal,
   sessionId,
@@ -40,12 +73,15 @@ export function OilSlideTab({
   const [resolvedWorkspace, setResolvedWorkspace] = useState<string | null>(null);
   const [brand, setBrand] = useState<BrandAssetsResult>({
     markDataUrl: "",
+    emptyDeckCobaltDataUrl: "",
   });
   const [decks, setDecks] = useState<DeckSummary[]>([]);
   const [selectedDeckId, setSelectedDeckId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<PreviewTab>("canvas");
+  const [canvasSlideCount, setCanvasSlideCount] = useState<number>(0);
   const [deckMenuOpen, setDeckMenuOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [exportingHtml, setExportingHtml] = useState(false);
   const [compiling, setCompiling] = useState(false);
   const [compareDraft, setCompareDraft] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -63,7 +99,7 @@ export function OilSlideTab({
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 2800);
+    }, 3000);
   }, []);
 
   useEffect(() => {
@@ -74,7 +110,7 @@ export function OilSlideTab({
     };
   }, []);
 
-  // Close custom deck popover on outside click
+  // Close deck popover on outside click or Escape
   useEffect(() => {
     if (!deckMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -82,11 +118,18 @@ export function OilSlideTab({
         setDeckMenuOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDeckMenuOpen(false);
+    };
     window.addEventListener("mousedown", onPointerDown);
-    return () => window.removeEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [deckMenuOpen]);
 
-  // Load brand mark once when RPC becomes ready (decoupled from deck scanning to prevent re-fetch loops).
+  // Load brand assets once when RPC becomes ready
   const brandLoadedRef = useRef(false);
   useEffect(() => {
     if (!face.isReady() || brandLoadedRef.current) return;
@@ -94,13 +137,13 @@ export function OilSlideTab({
     void face
       .getBrandAssets()
       .then((res) => {
-        if (!cancelled && res.markDataUrl !== "") {
+        if (!cancelled && (res.markDataUrl !== "" || res.emptyDeckCobaltDataUrl !== "")) {
           brandLoadedRef.current = true;
           setBrand(res);
         }
       })
       .catch(() => {
-        // Non-fatal: fallback SVG mark renders cleanly.
+        // Non-fatal: SVG mark and CSS backdrop fall back cleanly.
       });
     return () => {
       cancelled = true;
@@ -120,20 +163,20 @@ export function OilSlideTab({
         }
         return scanned.decks;
       } catch (error) {
-        showToast(error instanceof Error ? error.message : "刷新画稿失败");
+        showToast(error instanceof Error ? error.message : tUi(locale, "toastRefreshFail"));
         return null;
       } finally {
         setLoading(false);
       }
     },
-    [face, workspaceRoot, showToast],
+    [face, workspaceRoot, showToast, locale],
   );
 
   useEffect(() => {
     void refreshDecks(false);
   }, [refreshDecks, remoteReadyTick]);
 
-  // React to Host oil_slide_open_preview / compile_pptx notifications: refresh decks, select deck & switch tab
+  // React to Host oil_slide_open_preview / compile_pptx notifications
   const lastHandledSignalSeqRef = useRef<number>(0);
   useEffect(() => {
     if (!previewSignal || previewSignal.seq <= lastHandledSignalSeqRef.current) return;
@@ -178,6 +221,11 @@ export function OilSlideTab({
     return decks.find((d) => d.id === selectedDeckId) ?? decks[0] ?? null;
   }, [decks, selectedDeckId]);
 
+  // Reset cached slide count when deck changes
+  useEffect(() => {
+    setCanvasSlideCount(0);
+  }, [activeDeck?.id]);
+
   // Auto-select Canvas when HTML exists, else Reference Gallery
   useEffect(() => {
     if (activeDeck === null) return;
@@ -185,7 +233,10 @@ export function OilSlideTab({
       setSelectedDeckId(activeDeck.id);
     }
     const hasHtml = activeDeck.htmlRelPath !== null;
-    const hasRef = activeDeck.slides.length > 0 || activeDeck.overview !== null;
+    const hasRef =
+      activeDeck.slides.length > 0 ||
+      activeDeck.exploreSlides.length > 0 ||
+      activeDeck.overview !== null;
     if (activeTab === "canvas" && !hasHtml && hasRef) {
       setActiveTab("reference");
     } else if (activeTab === "reference" && !hasRef && hasHtml) {
@@ -195,7 +246,10 @@ export function OilSlideTab({
 
   const hasHtml = activeDeck?.htmlRelPath !== null && activeDeck?.htmlRelPath !== undefined;
   const hasRef =
-    activeDeck !== null && (activeDeck.slides.length > 0 || activeDeck.overview !== null);
+    activeDeck !== null &&
+    (activeDeck.slides.length > 0 ||
+      activeDeck.exploreSlides.length > 0 ||
+      activeDeck.overview !== null);
   const hasAnyVisual = activeDeck !== null && (hasHtml || hasRef || activeDeck.pptxRelPath !== null);
 
   const openResourceFile = useCallback(
@@ -211,6 +265,25 @@ export function OilSlideTab({
     [onOpenResource, sessionId],
   );
 
+  const handleExportHtml = async () => {
+    if (activeDeck === null || !hasHtml || exportingHtml) return;
+    setExportingHtml(true);
+    try {
+      const res = await face.getStandaloneDeckHtml(activeDeck.relPath, workspaceRoot);
+      if (!res.found || res.html === "") {
+        showToast(res.error ?? tUi(locale, "toastExportHtmlFail"));
+        return;
+      }
+      const filename = `${sanitizeFilenameBase(activeDeck.name)}.html`;
+      triggerHtmlDownload(filename, res.html);
+      showToast(tUi(locale, "toastExportHtmlDone"));
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : tUi(locale, "toastExportHtmlFail"));
+    } finally {
+      setExportingHtml(false);
+    }
+  };
+
   const handleExportPptx = async () => {
     if (activeDeck === null || compiling) return;
 
@@ -219,8 +292,8 @@ export function OilSlideTab({
       const opened = openResourceFile(activeDeck.pptxRelPath);
       showToast(
         opened
-          ? `已打开 ${activeDeck.pptxRelPath}`
-          : `PPTX 已就绪：${activeDeck.pptxRelPath}`,
+          ? tUi(locale, "toastOpenedPptx", { path: activeDeck.pptxRelPath })
+          : tUi(locale, "toastReadyPptx", { path: activeDeck.pptxRelPath }),
       );
       return;
     }
@@ -230,14 +303,14 @@ export function OilSlideTab({
     try {
       const res = await face.compileDeckPptx(activeDeck.relPath, { workspaceRoot });
       if (res.ok) {
-        showToast(`已导出 ${res.pptxRelPath}`);
+        showToast(tUi(locale, "toastExportedPptx", { path: res.pptxRelPath }));
         await refreshDecks(false);
         openResourceFile(res.pptxRelPath);
       } else {
-        showToast(res.error ?? "导出 PPTX 失败");
+        showToast(res.error ?? tUi(locale, "toastExportPptxFail"));
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "导出 PPTX 失败");
+      showToast(error instanceof Error ? error.message : tUi(locale, "toastExportPptxFail"));
     } finally {
       setCompiling(false);
     }
@@ -246,21 +319,35 @@ export function OilSlideTab({
   const handleEditSlidePrompt = async (pageNum: number, slide?: DeckSlideInfo) => {
     const prompt =
       slide !== undefined
-        ? `第 ${pageNum} 页（${slide.relPath}）：`
-        : `第 ${pageNum} 页：`;
+        ? tUi(locale, "editPromptWithPath", { page: pageNum, path: slide.relPath })
+        : tUi(locale, "editPromptPlain", { page: pageNum });
     const mode = await face.prefillComposer(sessionId, prompt);
     if (mode === "composer") {
-      showToast(`已定位到第 ${pageNum} 页，可直接输入修改意见`);
+      showToast(tUi(locale, "toastEditPrefilled", { page: pageNum }));
     } else if (mode === "clipboard") {
-      showToast(`已复制「第 ${pageNum} 页」修改前缀`);
+      showToast(tUi(locale, "toastEditCopied", { page: pageNum }));
     }
   };
 
-  const exportLabel = compiling
-    ? "导出中…"
+  const exportPptxLabel = compiling
+    ? tUi(locale, "exportingPptx")
     : activeDeck?.pptxRelPath !== null && !activeDeck?.pptxStale
-      ? "查看 PPTX"
-      : "导出 PPTX";
+      ? tUi(locale, "openPptx")
+      : tUi(locale, "exportPptx");
+
+  const compareLabel = compareDraft
+    ? tUi(locale, "exitCompare")
+    : tUi(locale, "compareDraft");
+
+  const draftCountBadge =
+    activeDeck !== null
+      ? activeDeck.slides.length > 0
+        ? activeDeck.slides.length
+        : activeDeck.exploreSlides.length > 0
+          ? activeDeck.exploreSlides.length
+          : null
+      : null;
+  const slideCountBadge = hasHtml && canvasSlideCount > 0 ? canvasSlideCount : null;
 
   return (
     <div
@@ -271,19 +358,7 @@ export function OilSlideTab({
       {/* Single 48px Studio Internal Toolbar — ONLY shown once deck visuals exist */}
       {hasAnyVisual && activeDeck !== null && (
         <div className="os-toolbar" data-testid="oil-slide-toolbar">
-          <div className="os-segmented" role="tablist" aria-label="视图切换">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "canvas"}
-              disabled={!hasHtml}
-              className="os-seg-btn"
-              data-testid="oil-slide-tab-canvas"
-              data-active={activeTab === "canvas" ? "true" : "false"}
-              onClick={() => setActiveTab("canvas")}
-            >
-              <span>画布</span>
-            </button>
+          <div className="os-segmented" role="tablist" aria-label={tUi(locale, "viewSwitchAria")}>
             <button
               type="button"
               role="tab"
@@ -294,23 +369,41 @@ export function OilSlideTab({
               data-active={activeTab === "reference" ? "true" : "false"}
               onClick={() => {
                 setCompareDraft(false);
+                setIsFullscreen(false);
                 setActiveTab("reference");
               }}
             >
-              <span>参考图</span>
-              {activeDeck.slides.length > 0 && (
-                <span className="os-seg-badge">{activeDeck.slides.length}</span>
+              <ImageIcon size={14} />
+              <span>{tUi(locale, "tabDrafts")}</span>
+              {draftCountBadge !== null && (
+                <span className="os-seg-badge">{draftCountBadge}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "canvas"}
+              disabled={!hasHtml}
+              className="os-seg-btn"
+              data-testid="oil-slide-tab-canvas"
+              data-active={activeTab === "canvas" ? "true" : "false"}
+              onClick={() => setActiveTab("canvas")}
+            >
+              <CodeIcon size={14} />
+              <span>{tUi(locale, "tabSlides")}</span>
+              {slideCountBadge !== null && (
+                <span className="os-seg-badge">{slideCountBadge}</span>
               )}
             </button>
           </div>
 
           <div className="os-toolbar-right">
-            {/* Custom sleek deck switcher (only when >1 decks exist) */}
+            {/* Multi-deck switcher (only when >1 decks exist) */}
             {decks.length > 1 && (
               <div className="os-deck-picker" ref={pickerRef}>
                 <button
                   type="button"
-                  className="os-tool-btn os-tool-btn-max"
+                  className="os-btn-surface os-btn-sm os-tool-btn-max"
                   data-testid="oil-slide-deck-picker"
                   aria-expanded={deckMenuOpen}
                   onClick={() => setDeckMenuOpen((open) => !open)}
@@ -349,23 +442,44 @@ export function OilSlideTab({
               </div>
             )}
 
+            {/* Compare Draft icon button — ghost inactive, obsidian ink active (matches Studio) */}
             {activeTab === "canvas" && hasHtml && activeDeck.slides.length > 0 && (
               <button
                 type="button"
-                className="os-tool-btn"
+                className={compareDraft ? "os-icon-btn os-btn-ink" : "os-icon-btn os-btn-ghost"}
                 data-testid="oil-slide-compare-draft-btn"
                 data-active={compareDraft ? "true" : "false"}
+                aria-label={compareLabel}
+                title={compareLabel}
                 onClick={() => setCompareDraft((prev) => !prev)}
               >
-                <ColumnsIcon size={13} />
-                <span>{compareDraft ? "退出对比" : "对比设计稿"}</span>
+                <ColumnsIcon size={14} />
               </button>
             )}
 
+            {/* Standalone HTML export — Studio secondary surface button */}
+            {hasHtml && (
+              <button
+                type="button"
+                className="os-btn-surface os-btn-sm os-export-html-btn"
+                data-testid="oil-slide-export-html-btn"
+                disabled={exportingHtml}
+                aria-label={tUi(locale, "exportHtml")}
+                title={tUi(locale, "exportHtml")}
+                onClick={() => void handleExportHtml()}
+              >
+                {exportingHtml ? <span className="os-spinner" /> : <DownloadIcon size={13} />}
+                <span className="os-export-html-label">
+                  {exportingHtml ? tUi(locale, "exportingHtml") : tUi(locale, "exportHtml")}
+                </span>
+              </button>
+            )}
+
+            {/* Native PPTX export — sole solid cobalt primary CTA in the viewport */}
             {(hasHtml || activeDeck.pptxRelPath !== null) && (
               <button
                 type="button"
-                className="os-tool-btn"
+                className="os-btn-primary os-btn-sm"
                 data-testid="oil-slide-export-pptx-btn"
                 disabled={compiling}
                 onClick={() => void handleExportPptx()}
@@ -373,18 +487,18 @@ export function OilSlideTab({
                 {compiling ? (
                   <span className="os-spinner" />
                 ) : (
-                  <DownloadIcon size={13} />
+                  <FileOutputIcon size={13} />
                 )}
-                <span>{exportLabel}</span>
+                <span>{exportPptxLabel}</span>
               </button>
             )}
 
             <button
               type="button"
-              className="os-icon-ghost"
+              className="os-icon-btn os-btn-ghost"
               data-testid="oil-slide-fullscreen-btn"
-              aria-label="全屏查看"
-              title="全屏查看"
+              aria-label={tUi(locale, "fullscreen")}
+              title={tUi(locale, "fullscreen")}
               onClick={() => {
                 if (activeTab === "canvas" && hasHtml) {
                   setIsFullscreen(true);
@@ -398,9 +512,9 @@ export function OilSlideTab({
 
             <button
               type="button"
-              className="os-icon-ghost"
-              aria-label="刷新"
-              title="刷新画稿"
+              className="os-icon-btn os-btn-ghost"
+              aria-label={tUi(locale, "refresh")}
+              title={tUi(locale, "refresh")}
               disabled={loading}
               onClick={() => void refreshDecks(true)}
             >
@@ -413,10 +527,11 @@ export function OilSlideTab({
       {/* Main Content Stage */}
       <div className="os-content">
         {!hasAnyVisual || activeDeck === null ? (
-          <EmptyEasel brand={brand} />
+          <EmptyEasel brand={brand} locale={locale} />
         ) : activeTab === "canvas" && hasHtml ? (
           <CanvasPreview
             face={face}
+            locale={locale}
             deck={activeDeck}
             workspaceRoot={workspaceRoot}
             refreshNonce={refreshNonce}
@@ -424,11 +539,13 @@ export function OilSlideTab({
             onCompareDraftChange={setCompareDraft}
             isFullscreen={isFullscreen}
             onExitFullscreen={() => setIsFullscreen(false)}
+            onSlideCountChange={setCanvasSlideCount}
             onEditSlidePrompt={(pageNum) => void handleEditSlidePrompt(pageNum)}
           />
         ) : (
           <ReferenceGallery
             face={face}
+            locale={locale}
             deck={activeDeck}
             workspaceRoot={workspaceRoot}
             fullscreenTrigger={refFullscreenTrigger}

@@ -1,26 +1,41 @@
 import React from "react";
 
 import type { BrandAssetsResult } from "../shared/types.ts";
+import { tUi, type UiLocale } from "./i18n.ts";
 import { OilSlideIcon } from "./icons.tsx";
 
 interface EmptyEaselProps {
   brand: BrandAssetsResult;
+  locale: UiLocale;
 }
 
-const STEPS = [
-  { num: "01", title: "定调封面", desc: "按品牌与主题匹配画风" },
-  { num: "02", title: "整套视觉稿", desc: "每页都能放大或单页重画" },
-  { num: "03", title: "画布预览", desc: "逐页浏览并导出原生 PPTX" },
-] as const;
-
 /**
- * Empty state for the 16:9 canvas.
+ * 16:9 Modern Luminous Cobalt Silk Studio Easel — matched 1:1 with Studio WorkspaceView.
  */
-export function EmptyEasel({ brand }: EmptyEaselProps) {
+export function EmptyEasel({ brand, locale }: EmptyEaselProps) {
+  const steps = [
+    { num: "01", title: tUi(locale, "step1Title"), desc: tUi(locale, "step1Desc") },
+    { num: "02", title: tUi(locale, "step2Title"), desc: tUi(locale, "step2Desc") },
+    { num: "03", title: tUi(locale, "step3Title"), desc: tUi(locale, "step3Desc") },
+  ] as const;
+
+  const hasSilkBg = brand.emptyDeckCobaltDataUrl !== "";
+
   return (
     <div className="os-empty-stage" data-testid="empty-canvas-stage">
       <div className="os-empty-inner">
         <div className="os-easel">
+          {hasSilkBg ? (
+            <img
+              src={brand.emptyDeckCobaltDataUrl}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="os-easel-bg"
+            />
+          ) : (
+            <div className="os-easel-fallback-bg" aria-hidden="true" />
+          )}
           <div className="os-easel-veil" aria-hidden="true" />
 
           <div className="os-easel-chrome">
@@ -29,7 +44,7 @@ export function EmptyEasel({ brand }: EmptyEaselProps) {
                 {brand.markDataUrl !== "" ? (
                   <img src={brand.markDataUrl} alt="Oil Slide" draggable={false} />
                 ) : (
-                  <OilSlideIcon size={20} />
+                  <OilSlideIcon size={22} />
                 )}
                 <span className="os-easel-brand-name">Oil Slide</span>
               </div>
@@ -37,21 +52,19 @@ export function EmptyEasel({ brand }: EmptyEaselProps) {
             </div>
 
             <div className="os-easel-copy">
-              <h2 className="os-easel-heading">第一页，从这里开始</h2>
-              <p className="os-easel-desc">
-                在左侧说说主题或丢份资料，定调封面会先画在这里。
-              </p>
+              <h2 className="os-easel-heading">{tUi(locale, "emptyHeading")}</h2>
+              <p className="os-easel-desc">{tUi(locale, "emptyDesc")}</p>
             </div>
 
             <div className="os-easel-status">
               <span className="os-easel-dot" />
-              <span>等待开始</span>
+              <span>{tUi(locale, "statusIdle")}</span>
             </div>
           </div>
         </div>
 
         <div className="os-empty-steps">
-          {STEPS.map((step) => (
+          {steps.map((step) => (
             <div key={step.num}>
               <div className="os-empty-step-head">
                 <span className="os-empty-step-num">{step.num}</span>

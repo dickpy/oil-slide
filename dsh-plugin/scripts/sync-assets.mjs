@@ -4,8 +4,9 @@
  * `dsh-plugin/bundled-assets/` for `npm pack` / `pnpm pack` publishing.
  *
  * Source of truth (never duplicated in git):
- * - ../oil-slide/                                     -> bundled-assets/skill/
- * - ./assets/oil-slide-mark-512.png     -> bundled-assets/brand/oil-slide-mark-512.png
+ * - ../oil-slide/                        -> bundled-assets/skill/
+ * - ./assets/oil-slide-mark-512.png      -> bundled-assets/brand/oil-slide-mark-512.png
+ * - ./assets/empty-deck-cobalt.webp      -> bundled-assets/brand/empty-deck-cobalt.webp
  */
 import { cp, mkdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -24,6 +25,7 @@ const IGNORED_NAMES = new Set([
 
 const BRAND_FILES = [
   "oil-slide-mark-512.png",
+  "empty-deck-cobalt.webp",
 ];
 
 function shouldCopy(srcPath) {

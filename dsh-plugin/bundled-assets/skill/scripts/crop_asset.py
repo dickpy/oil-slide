@@ -383,8 +383,8 @@ def _color_distance(a: _Color, b: _Color) -> int:
     return max(abs(r - s) for r, s in zip(a, b))
 
 
-def _has_blend_background(rgb: Image.Image, box: _Box, limits: list[int], background: _Background) -> bool:
-    """Look for paper or a smooth falloff into paper at the requested border."""
+def _inspect_blend_background(rgb: Image.Image, box: _Box, limits: list[int], background: _Background) -> tuple[bool, bool]:
+    """Return `(can_blend, is_hard_rect)` for the requested crop border."""
     pixels = rgb.load()
     room = (box[0], box[1], rgb.width - box[2], rgb.height - box[3])
     width, height = box[2] - box[0], box[3] - box[1]
@@ -418,8 +418,15 @@ def _has_blend_background(rgb: Image.Image, box: _Box, limits: list[int], backgr
             hard_sides += 1
     # Straight transitions across several sides indicate a full rectangular image.
     if not count or hard_sides >= 2:
-        return False
-    return matches >= 0.15 * count or matches + falls_off >= 0.5 * count
+        return False, hard_sides >= 2
+    can_blend = matches >= 0.15 * count or matches + falls_off >= 0.5 * count
+    return can_blend, False
+
+
+def _has_blend_background(rgb: Image.Image, box: _Box, limits: list[int], background: _Background) -> bool:
+    """Look for paper or a smooth falloff into paper at the requested border."""
+    can_blend, _ = _inspect_blend_background(rgb, box, limits, background)
+    return can_blend
 
 
 def _blend_exterior(rgb: Image.Image, background: Image.Image) -> tuple[bytearray, bytes]:
@@ -570,21 +577,23 @@ def _blend_margin_fill(rgb: Image.Image, known: Image.Image, x: int, y: int, bac
     return tuple(round(sum(color[i] * weight for color, weight in samples) / total) for i in range(3))
 
 
-def _blend_crop(raw: Image.Image, original: _Box) -> tuple[Image.Image, _Box]:
-    """Crop against the surrounding page and return the crop and final box."""
+def _blend_crop_with_meta(raw: Image.Image, original: _Box) -> tuple[Image.Image, _Box, str | None]:
+    """Crop against the surrounding page and return (image, final_box, skip_reason)."""
     left, top, right, bottom = original
     width, height = right - left, bottom - top
     crop = raw.crop(original)
     if min(width, height) < 4 or crop.convert("RGBA").getchannel("A").getextrema()[0] < 255:
-        return crop, original
+        return crop, original, None
 
     rgb = raw.convert("RGB")
     room = (left, top, rgb.width - right, rgb.height - bottom)
     limits = [min(96, round(span * 0.15), space) for span, space in zip((width, height, width, height), room)]
     background = _blend_background(rgb, original, limits)
-    if not _has_blend_background(rgb, original, limits, background):
-        # A full-rectangle photo or screenshot has no paper reaching its border.
-        return crop, original
+    can_blend, is_hard_rect = _inspect_blend_background(rgb, original, limits, background)
+    if not can_blend:
+        # A full-rectangle photo or screenshot has hard edges on >=2 sides and should keep its box;
+        # a gradient/textured non-hard-rect region can safely fall back to soft edge feathering.
+        return crop, original, ("hard_rect" if is_hard_rect else "non_uniform_bg")
 
     final = _grow_blend_box(rgb, original, limits, background)
     local = rgb.crop(final)
@@ -595,7 +604,7 @@ def _blend_crop(raw: Image.Image, original: _Box) -> tuple[Image.Image, _Box]:
     paper = Image.frombytes("RGB", local.size, bytes(background_bytes))
     exterior, distances = _blend_exterior(local, paper)
     if not any(exterior):
-        return crop, original
+        return crop, original, "non_uniform_bg"
 
     width, height = local.size
     detached = None
@@ -646,6 +655,12 @@ def _blend_crop(raw: Image.Image, original: _Box) -> tuple[Image.Image, _Box]:
                 else:
                     factor = min(1.0, offset / _BLEND_FADE)
                 pixels[x, y] = (r, g, b, round(a * factor))
+    return out, final, None
+
+
+def _blend_crop(raw: Image.Image, original: _Box) -> tuple[Image.Image, _Box]:
+    """Crop against the surrounding page and return the crop and final box."""
+    out, final, _ = _blend_crop_with_meta(raw, original)
     return out, final
 
 
@@ -796,8 +811,9 @@ def crop_asset(
         src_has_alpha = ("A" in raw.getbands()) or ("transparency" in raw.info)
         crop_px, r_scale = _resolve_crop_box(src_w, src_h, bbox_tuple, coord_space, ratio=ratio)
         original_px = crop_px
+        blend_skip_reason: str | None = None
         if bg_mode == "blend":
-            cropped, crop_px = _blend_crop(raw, crop_px)
+            cropped, crop_px, blend_skip_reason = _blend_crop_with_meta(raw, crop_px)
             if src_has_alpha and crop_px != original_px:
                 original_alpha = raw.crop(crop_px).convert("RGBA").getchannel("A")
                 cropped.putalpha(ImageChops.multiply(cropped.getchannel("A"), original_alpha))
@@ -805,6 +821,8 @@ def crop_asset(
             cropped = raw.crop(crop_px)
         work = cropped.convert("RGBA") if (needs_alpha or src_has_alpha or cropped.mode == "RGBA") else cropped.convert("RGB")
 
+    blend_fallback: str | None = None
+    applied_fade_edge: str | None = None
     if work.mode == "RGBA":
         if bg_mode not in ("none", "blend"):
             work = _remove_outer_bg(work, remove_bg)
@@ -812,13 +830,43 @@ def crop_asset(
             work = _apply_shape_mask(work, mask, r_scale)
         if fade_edge and str(fade_edge).strip():
             work = _apply_fade_edges(work, fade_edge)
+            applied_fade_edge = str(fade_edge).strip()
 
     has_alpha = False
     if work.mode == "RGBA":
         min_a, _ = work.getchannel("A").getextrema()
         has_alpha = bool(min_a < 255)
 
-    work.save(out_abs, format="PNG", optimize=True)
+    # Automatic soft fade-edge fallback when blend background removal could not separate a
+    # gradient/textured background (never applied to hard-edged photos/screenshots or when mask/fade_edge was explicit).
+    if (
+        bg_mode == "blend"
+        and not has_alpha
+        and (mask or "rect").strip().lower() == "rect"
+        and not (fade_edge and str(fade_edge).strip())
+    ):
+        if blend_skip_reason == "hard_rect":
+            blend_fallback = "kept_hard_rect"
+        elif blend_skip_reason == "non_uniform_bg":
+            x0, y0, x1, y1 = crop_px
+            auto_sides: list[str] = []
+            if x0 > 4:
+                auto_sides.append("left:10")
+            if y0 > 4:
+                auto_sides.append("top:10")
+            if x1 < src_w - 4:
+                auto_sides.append("right:10")
+            if y1 < src_h - 4:
+                auto_sides.append("bottom:10")
+            if auto_sides:
+                auto_fade = ",".join(auto_sides)
+                work = _apply_fade_edges(work.convert("RGBA"), auto_fade)
+                min_a, _ = work.getchannel("A").getextrema()
+                has_alpha = bool(min_a < 255)
+                blend_fallback = "fade_edge"
+                applied_fade_edge = auto_fade
+
+    work.save(out_abs, format="PNG", compress_level=1)
     result = {
         "ok": True,
         "path": str(out_abs),
@@ -830,6 +878,10 @@ def crop_asset(
     }
     if bg_mode == "blend":
         result["grown_px"] = dict(zip(_SIDES, (abs(a - b) for a, b in zip(crop_px, original_px))))
+        if blend_fallback:
+            result["blend_fallback"] = blend_fallback
+        if applied_fade_edge:
+            result["applied_fade_edge"] = applied_fade_edge
     return result
 
 

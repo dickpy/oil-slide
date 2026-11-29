@@ -28,9 +28,11 @@ describe("single-source asset resolution & sync-assets.mjs", () => {
     expect(existsSync(assets.skillFile)).toBe(true);
     expect(existsSync(join(assets.scriptsDir, "html_to_pptx.py"))).toBe(true);
     expect(existsSync(join(assets.brandDir, "oil-slide-mark-512.png"))).toBe(true);
+    expect(existsSync(join(assets.brandDir, "empty-deck-cobalt.webp"))).toBe(true);
 
     const brand = await loadBrandAssets(assets.brandDir);
     expect(brand.markDataUrl.startsWith("data:image/png;base64,")).toBe(true);
+    expect(brand.emptyDeckCobaltDataUrl.startsWith("data:image/webp;base64,")).toBe(true);
   });
 
   it("packages self-contained bundled-assets in an isolated temp directory", async () => {
@@ -64,6 +66,7 @@ describe("single-source asset resolution & sync-assets.mjs", () => {
     expect(existsSync(join(skillDir, ".env.local"))).toBe(false);
     expect(existsSync(join(skillDir, "scripts", "__pycache__"))).toBe(false);
     expect(existsSync(join(brandDir, "oil-slide-mark-512.png"))).toBe(true);
+    expect(existsSync(join(brandDir, "empty-deck-cobalt.webp"))).toBe(true);
 
     const bundled = resolvePluginAssets({ pluginRoot: tempPluginRoot });
     expect(bundled.mode).toBe("bundled");

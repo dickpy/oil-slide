@@ -12,6 +12,7 @@ import { compileDeckToPptx } from "./compiler.ts";
 import {
   assertAbsoluteWorkspace,
   readDeckHtmlPreview,
+  readStandaloneDeckHtml,
   readWorkspaceImageDataUrl,
   scanWorkspaceDecks,
 } from "./decks.ts";
@@ -181,6 +182,24 @@ export class OilSlideService extends TypertRemoteService {
       };
     }
     return readDeckHtmlPreview(workspaceRoot, request.deckRelPath);
+  }
+
+  async getStandaloneDeckHtml(
+    request: DeckHtmlPreviewRequest,
+    _signal?: AbortSignal,
+  ): Promise<DeckHtmlPreviewResult> {
+    const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
+    if (workspaceRoot === null) {
+      return {
+        found: false,
+        deckRelPath: request.deckRelPath,
+        htmlRelPath: "",
+        slideCount: 0,
+        html: "",
+        error: "No workspaceRoot available",
+      };
+    }
+    return readStandaloneDeckHtml(workspaceRoot, request.deckRelPath);
   }
 
   async getWorkspaceImageDataUrl(
