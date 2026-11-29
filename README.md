@@ -111,19 +111,22 @@ node oil-slide/scripts/oiloil-image.mjs pref set oiloil   # 以后固定用 Oil 
 
 ## 连接本机文件夹（网页版与 MCP）
 
-在网页版 **[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)** 做 PPT 时，在终端运行一条命令，云端 Agent 就能读到这个文件夹里的文档、图片、品牌素材和旧 `.pptx`，也能把导出的文件存回来。不用装 Skill，只要 Node.js 22+；第一次运行会让你在浏览器里确认登录。
+在网页版 **[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)** 做 PPT 时，可以直接在页面上点「连接本机文件夹」选择目录，或在终端运行一条命令连接。云端 Agent 能读取文件夹里的文档、图片、品牌素材和旧 `.pptx`，也能新建、覆盖、移动或删除文件。
+
+- **两种模式**：默认为**「可读写（含覆盖和删除）」**；也可选择**「只读」**（命令行加 `--read-only`）。
+- **`.oil-trash` 可恢复保护**：每次覆盖、移动/重命名或删除文件前，原文件都会自动备份到 `<root>/.oil-trash/<YYYYMMDD-HHMMSS>/<相对路径>`，随时可以找回；启动连接时自动清理超过 7 天的旧备份，且 `.oil-trash` 对 Agent 隐藏、不可被删除。
 
 ```bash
-# 只读连接
-npx -y github:oil-oil/oil-slide connect ./my-materials
+# 默认：可读写（含覆盖和删除，修改前自动备份到 .oil-trash/）
+npx -y github:oil-oil/oil-slide connect .
 
-# 允许把新导出的文件写回这个文件夹（不会覆盖或删除已有文件）
-npx -y github:oil-oil/oil-slide connect ./my-materials --allow-write
+# 只读连接
+npx -y github:oil-oil/oil-slide connect . --read-only
 ```
 
-连接只从你的电脑往外发起，不用开端口；Agent 只能访问你选的这个文件夹，`.git`、`.env*` 和私钥文件会被自动跳过。按 Ctrl-C 随时断开。
+连接只从你的电脑往外发起，不用开端口；Agent 只能访问你选的这个文件夹，`.git`、`.oil-trash`、`.env*` 和私钥文件会被自动跳过。按 Ctrl-C 随时断开。
 
-同一个脚本也支持 `--mcp-stdio` 本地 MCP 模式（提供 `oil_list_files`、`oil_read_file`、`oil_write_file` 三个工具），可在 Claude Code（`.mcp.json`）或 Cursor 中配置：
+同一个脚本也支持 `--mcp-stdio` 本地 MCP 模式（提供 `oil_list_files`、`oil_read_file`、`oil_write_file`、`oil_delete_file`、`oil_move_file` 五个工具），可在 Claude Code（`.mcp.json`）或 Cursor 中配置：
 
 ```json
 {
@@ -135,8 +138,7 @@ npx -y github:oil-oil/oil-slide connect ./my-materials --allow-write
         "github:oil-oil/oil-slide",
         "connect",
         "/path/to/my-materials",
-        "--mcp-stdio",
-        "--allow-write"
+        "--mcp-stdio"
       ]
     }
   }

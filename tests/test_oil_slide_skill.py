@@ -2096,19 +2096,50 @@ for (const secret of ['.env', '.env.local', '.git/config', 'node_modules/pkg.js'
 
 // 5. Read-only refusal
 await assert.rejects(() => ro.write('export.pptx', Buffer.from('pptx')), err => err.code === 'read_only');
+await assert.rejects(() => ro.delete('notes.md'), err => err.code === 'read_only');
+await assert.rejects(() => ro.move('notes.md', 'notes2.md'), err => err.code === 'read_only');
 
-// 6. Size cap enforcement
-const rw = await LocalSandbox.create(rootDir, {{ writable: true, maxReadBytes: 32 }});
-await assert.rejects(() => rw.write('big.bin', Buffer.alloc(64, 1)), err => err.code === 'too_large');
+// 6. Size cap, overwrite with .oil-trash backup, delete, move, pruning, and bulk guard
+const oldTrash = {json.dumps(str(root / ".oil-trash" / "20200101-000000"))};
+const fsMod = await import('node:fs/promises');
+await fsMod.mkdir(oldTrash, {{ recursive: true }});
+await fsMod.writeFile(oldTrash + '/stale.txt', 'old');
+
+const rw = await LocalSandbox.create(rootDir, {{ writable: true, maxReadBytes: 64 }});
+// Old trash entry (>7 days) was pruned when connection started
+await assert.rejects(() => fsMod.stat(oldTrash));
+
+await assert.rejects(() => rw.write('big.bin', Buffer.alloc(128, 1)), err => err.code === 'too_large');
 await rw.write(' exported.txt ', Buffer.from('ok-1'));
 const readBack = await rw.read('exported.txt');
 assert.equal(readBack.bytes.toString('utf8'), 'ok-1');
 
-// Session-written file can be updated in the same session, but pre-existing user file cannot be overwritten
-await rw.write('exported.txt', Buffer.from('ok-2'));
-const readBack2 = await rw.read('exported.txt');
-assert.equal(readBack2.bytes.toString('utf8'), 'ok-2');
-await assert.rejects(() => rw.write('notes.md', Buffer.from('overwrite')), err => err.code === 'read_only');
+// Overwrite backs up previous file to .oil-trash/ and updates file; overwrite:false refuses
+await assert.rejects(() => rw.write('notes.md', Buffer.from('no'), {{ overwrite: false }}), err => err.code === 'read_only');
+const owRes = await rw.write('notes.md', Buffer.from('updated notes'));
+assert.equal(owRes.overwritten, true);
+assert.ok(owRes.trash_path.startsWith('.oil-trash/'));
+assert.equal((await rw.read('notes.md')).bytes.toString('utf8'), 'updated notes');
+
+// .oil-trash is hidden from listings and untouchable by agent tools
+const listedAfterOw = await rw.list('', 2);
+assert.equal(listedAfterOw.entries.some(e => e.path.includes('.oil-trash')), false);
+await assert.rejects(() => rw.read(owRes.trash_path), err => err.code === 'forbidden_path');
+await assert.rejects(() => rw.delete(owRes.trash_path), err => err.code === 'forbidden_path');
+
+// Move / rename backs up to .oil-trash
+const mvRes = await rw.move('exported.txt', 'renamed.txt');
+assert.equal(mvRes.ok, true);
+assert.ok(mvRes.trash_path.startsWith('.oil-trash/'));
+assert.equal((await rw.read('renamed.txt')).bytes.toString('utf8'), 'ok-1');
+
+// Delete moves file to .oil-trash; non-empty dir delete is rejected
+await assert.rejects(() => rw.delete('sub'), err => err.code === 'dir_not_empty');
+const delRes = await rw.delete('renamed.txt');
+assert.equal(delRes.ok, true);
+assert.ok(delRes.trash_path.startsWith('.oil-trash/'));
+await assert.rejects(() => rw.read('renamed.txt'), err => err.code === 'not_found');
+
 await assert.rejects(() => rw.write('escape_dir/pwn.txt', Buffer.from('pwn')), err => err.code === 'outside_root');
 console.log('SANDBOX_OK');
 """
@@ -2132,10 +2163,12 @@ console.log('SANDBOX_OK');
                 json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "oil_list_files", "arguments": {}}}),
                 json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "oil_read_file", "arguments": {"path": "hello.md"}}}),
                 json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "oil_write_file", "arguments": {"path": "out.txt", "content": "Written via MCP"}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "oil_move_file", "arguments": {"from": "out.txt", "to": "moved.txt"}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "oil_delete_file", "arguments": {"path": "moved.txt"}}}),
             ]) + "\n"
 
             proc = subprocess.run(
-                ["node", str(self.SCRIPT), "connect", str(root), "--mcp-stdio", "--allow-write"],
+                ["node", str(self.SCRIPT), "connect", str(root), "--mcp-stdio"],
                 input=requests_lines,
                 capture_output=True,
                 text=True,
@@ -2143,9 +2176,12 @@ console.log('SANDBOX_OK');
             )
             self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
             responses = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
-            self.assertEqual(len(responses), 5)
+            self.assertEqual(len(responses), 7)
             tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
-            self.assertEqual(tool_names, ["oil_list_files", "oil_read_file", "oil_write_file"])
+            self.assertEqual(
+                tool_names,
+                ["oil_list_files", "oil_read_file", "oil_write_file", "oil_delete_file", "oil_move_file"],
+            )
 
             listed = json.loads(responses[2]["result"]["content"][0]["text"])
             self.assertTrue(listed["ok"])
@@ -2157,7 +2193,15 @@ console.log('SANDBOX_OK');
 
             write_res = json.loads(responses[4]["result"]["content"][0]["text"])
             self.assertTrue(write_res["ok"])
-            self.assertEqual((root / "out.txt").read_text(encoding="utf-8"), "Written via MCP")
+
+            move_res = json.loads(responses[5]["result"]["content"][0]["text"])
+            self.assertTrue(move_res["ok"])
+            self.assertEqual(move_res["to"], "moved.txt")
+
+            del_res = json.loads(responses[6]["result"]["content"][0]["text"])
+            self.assertTrue(del_res["ok"])
+            self.assertFalse((root / "moved.txt").exists())
+            self.assertTrue((root / ".oil-trash").is_dir())
 
 
 if __name__ == "__main__":

@@ -12,26 +12,32 @@ const LOGIN_CMD = 'node <skill>/scripts/oiloil-image.mjs login';
 export const MAX_READ_BYTES = 25 * 1024 * 1024; // 25 MB per file
 export const MAX_LIST_ENTRIES = 2000;
 export const MAX_LIST_DEPTH = 2;
+export const BULK_DELETE_LIMIT = 20;
+export const BULK_OVERWRITE_LIMIT = 50;
+export const TRASH_DIR_NAME = '.oil-trash';
+export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const HELP = `用法：
-  node <skill>/scripts/oiloil-connect.mjs connect <folder> [--allow-write]
-  node <skill>/scripts/oiloil-connect.mjs connect [folder] --mcp-stdio [--allow-write]
+  node <skill>/scripts/oiloil-connect.mjs connect <folder> [--read-only]
+  node <skill>/scripts/oiloil-connect.mjs connect [folder] --mcp-stdio [--read-only]
 
 将本机指定文件夹安全连接到 Oil Slide 云端工作台（slide.oiloil.org），或作为本地 MCP stdio 服务运行。
 需要 Node 22+，无第三方依赖；复用 oiloil-image.mjs 的登录凭据。
 
 命令与选项：
-  connect <folder>      连接本机目录（默认只读；仅出站长轮询，不监听任何本地端口）
-  --allow-write         允许写入新文件或更新本次会话由连接器创建的文件（永不覆盖已有用户文件，不支持删除）
-  --mcp-stdio           以本地 MCP stdio 模式暴露 oil_list_files、oil_read_file、oil_write_file 三个工具
+  connect <folder>      连接本机目录（默认可读写，含覆盖和删除；覆盖/移动/删除前自动备份到 .oil-trash/）
+  --read-only           以只读模式连接，拒绝一切写入、移动或删除
+  --allow-write         兼容旧版参数（默认已开启可读写）
+  --mcp-stdio           以本地 MCP stdio 模式暴露 oil_list_files、oil_read_file、oil_write_file、oil_delete_file、oil_move_file 五个工具
   --once                仅执行一轮轮询后退出（供测试使用）
   --help, -h            打印帮助
 
-安全边界：
+安全与可恢复边界：
   - 严格沙箱：解析真实路径（realpath），拒绝任何目录越界或符号链接逃逸
-  - 自动跳过隐藏与系统目录（.git、node_modules、.env*、Keychains 等）及私钥/凭据文件（*.pem、*.key、id_rsa 等）
-  - 单文件读取上限 25 MB，单次目录列举上限 2,000 条
-  - 未加 --allow-write 时拒绝一切写入；开启后仅允许写入新文件或本次会话已写入的文件，v1 不支持删除
+  - 自动跳过隐藏与系统目录（.git、.oil-trash、node_modules、.env*、Keychains 等）及私钥/凭据文件（*.pem、*.key、id_rsa 等）
+  - 单文件读写上限 25 MB，单次目录列举上限 2,000 条
+  - 可恢复保护：每次覆盖、重命名/移动或删除文件前，原文件都会自动保存到 <root>/.oil-trash/<YYYYMMDD-HHMMSS>/<相对路径>（启动连接时自动清理超过 7 天的旧备份）
+  - 批量保护：单轮删除超过 20 个文件或覆盖超过 50 个文件时自动暂停并请求确认
 
 未登录时请先运行：
   ${LOGIN_CMD}`;
@@ -48,6 +54,7 @@ const BLOCKED_DIR_NAMES = new Set([
   '.git',
   '.hg',
   '.svn',
+  '.oil-trash',
   'node_modules',
   '__pycache__',
   '.venv',
@@ -61,6 +68,12 @@ const BLOCKED_DIR_NAMES = new Set([
   '.turbo',
   'keychains',
   'system',
+]);
+
+const SYSTEM_EXACT_NAMES = new Set([
+  '.ds_store',
+  'thumbs.db',
+  'desktop.ini',
 ]);
 
 const SECRET_EXACT_NAMES = new Set([
@@ -145,10 +158,28 @@ export function isBlockedSegment(segment) {
   if (name.startsWith('.')) return true;
   const lower = name.toLowerCase();
   if (BLOCKED_DIR_NAMES.has(lower)) return true;
+  if (SYSTEM_EXACT_NAMES.has(lower)) return true;
   if (SECRET_EXACT_NAMES.has(lower)) return true;
   if (SECRET_EXT_RE.test(lower)) return true;
   if (SECRET_NAME_RE.test(lower)) return true;
   return false;
+}
+
+export function formatTrashTimestamp(date = new Date()) {
+  const pad2 = (n) => String(n).padStart(2, '0');
+  return (
+    `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}` +
+    `-${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`
+  );
+}
+
+export function parseTrashTimestamp(folderName) {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-\d+)?$/.exec(String(folderName || '').trim());
+  if (!m) return null;
+  const [, y, mo, d, h, mi, s] = m;
+  const dt = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
+  const ts = dt.getTime();
+  return Number.isFinite(ts) ? ts : null;
 }
 
 function configRootDir(env = process.env, platform = process.platform, home = os.homedir()) {
@@ -194,7 +225,7 @@ export function parseConnectArgs(argv) {
   }
   let command = null;
   let folder = null;
-  let allowWrite = false;
+  let allowWrite = true; // read-write by default
   let mcpStdio = false;
   let once = false;
   let pollTimeoutSec = 25;
@@ -202,7 +233,9 @@ export function parseConnectArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--allow-write') {
-      allowWrite = true;
+      allowWrite = true; // accepted no-op alias
+    } else if (arg === '--read-only' || arg === '--readonly') {
+      allowWrite = false;
     } else if (arg === '--mcp-stdio') {
       mcpStdio = true;
     } else if (arg === '--once') {
@@ -238,6 +271,7 @@ export function parseConnectArgs(argv) {
     command,
     folder: path.resolve(folder),
     allowWrite,
+    readOnly: !allowWrite,
     mcpStdio,
     once,
     pollTimeoutSec,
@@ -250,7 +284,7 @@ function isInsideRoot(targetReal, rootReal) {
   return targetReal.startsWith(prefix);
 }
 
-function splitAndValidateRelativePath(rawRelPath, { allowEmpty = false } = {}) {
+export function splitAndValidateRelativePath(rawRelPath, { allowEmpty = false } = {}) {
   if (rawRelPath === undefined || rawRelPath === null) {
     if (allowEmpty) return [];
     throw new ConnectorError('invalid_path', 'Path is required', 2);
@@ -285,13 +319,34 @@ function splitAndValidateRelativePath(rawRelPath, { allowEmpty = false } = {}) {
 }
 
 export class LocalSandbox {
-  constructor(rootReal, { writable = false, maxReadBytes = MAX_READ_BYTES, maxListEntries = MAX_LIST_ENTRIES } = {}) {
+  constructor(
+    rootReal,
+    {
+      writable = true,
+      maxReadBytes = MAX_READ_BYTES,
+      maxListEntries = MAX_LIST_ENTRIES,
+      maxDeletesPerTurn = BULK_DELETE_LIMIT,
+      maxOverwritesPerTurn = BULK_OVERWRITE_LIMIT,
+      trashRetentionMs = TRASH_RETENTION_MS,
+    } = {},
+  ) {
     this.rootReal = rootReal;
     this.rootName = path.basename(rootReal) || 'folder';
     this.writable = Boolean(writable);
     this.maxReadBytes = maxReadBytes;
     this.maxListEntries = maxListEntries;
+    this.maxDeletesPerTurn = maxDeletesPerTurn;
+    this.maxOverwritesPerTurn = maxOverwritesPerTurn;
+    this.trashRetentionMs = trashRetentionMs;
     this.sessionWrittenFiles = new Set();
+    this.activities = [];
+    this.turnDeleteCount = 0;
+    this.turnOverwriteCount = 0;
+    this.bulkDeleteApproved = false;
+    this.bulkOverwriteApproved = false;
+    this.bulkDeleteCancelled = false;
+    this.bulkOverwriteCancelled = false;
+    this.pendingConfirmation = null;
   }
 
   static async create(folderPath, options = {}) {
@@ -309,7 +364,172 @@ export class LocalSandbox {
       throw new ConnectorError('invalid_root', `指定路径不是文件夹：${folderPath}`, 1);
     }
     const rootReal = await fs.realpath(folderPath);
-    return new LocalSandbox(rootReal, options);
+    const sandbox = new LocalSandbox(rootReal, options);
+    if (sandbox.writable) {
+      await sandbox.pruneTrash().catch(() => {});
+    }
+    return sandbox;
+  }
+
+  _recordActivity(op, relPath, extra = {}) {
+    const entry = {
+      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      op,
+      path: relPath,
+      ...(extra.toPath ? { to_path: extra.toPath } : {}),
+      ...(extra.trashPath ? { trash_path: extra.trashPath } : {}),
+      timestamp: new Date().toISOString(),
+    };
+    this.activities.unshift(entry);
+    if (this.activities.length > 200) {
+      this.activities.length = 200;
+    }
+    return entry;
+  }
+
+  getActivities() {
+    return [...this.activities];
+  }
+
+  getPendingConfirmation() {
+    if (!this.pendingConfirmation) return null;
+    return {
+      id: this.pendingConfirmation.id,
+      kind: this.pendingConfirmation.kind,
+      count: this.pendingConfirmation.count,
+      paths: [...this.pendingConfirmation.paths],
+      message: this.pendingConfirmation.message,
+    };
+  }
+
+  resetTurnCounters() {
+    this.turnDeleteCount = 0;
+    this.turnOverwriteCount = 0;
+    this.bulkDeleteApproved = false;
+    this.bulkOverwriteApproved = false;
+    this.bulkDeleteCancelled = false;
+    this.bulkOverwriteCancelled = false;
+    this.pendingConfirmation = null;
+  }
+
+  async confirmBulkOperation() {
+    const pending = this.pendingConfirmation;
+    if (!pending) {
+      return { ok: true, executed: 0, results: [] };
+    }
+    this.pendingConfirmation = null;
+    if (pending.kind === 'delete') {
+      this.bulkDeleteApproved = true;
+      this.bulkDeleteCancelled = false;
+    } else {
+      this.bulkOverwriteApproved = true;
+      this.bulkOverwriteCancelled = false;
+    }
+    const results = [];
+    for (const action of pending.actions) {
+      results.push(await action());
+    }
+    return {
+      ok: true,
+      kind: pending.kind,
+      executed: results.length,
+      results,
+    };
+  }
+
+  cancelBulkOperation() {
+    const pending = this.pendingConfirmation;
+    this.pendingConfirmation = null;
+    if (pending?.kind === 'overwrite') {
+      this.bulkOverwriteCancelled = true;
+    } else {
+      this.bulkDeleteCancelled = true;
+    }
+    return {
+      ok: false,
+      cancelled: true,
+      error_code: 'bulk_cancelled',
+      error: pending
+        ? `User cancelled bulk ${pending.kind} of ${pending.count} files`
+        : 'User cancelled bulk operation',
+    };
+  }
+
+  _queuePendingBulk(kind, count, relPath, actionFn) {
+    if (!this.pendingConfirmation || this.pendingConfirmation.kind !== kind) {
+      this.pendingConfirmation = {
+        id: `confirm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        kind,
+        count,
+        paths: [relPath],
+        actions: [actionFn],
+        message:
+          kind === 'delete'
+            ? `Agent 想删除 ${count} 个文件，确认吗？`
+            : `Agent 想覆盖 ${count} 个文件，确认吗？`,
+      };
+    } else {
+      this.pendingConfirmation.count = count;
+      if (!this.pendingConfirmation.paths.includes(relPath)) {
+        this.pendingConfirmation.paths.push(relPath);
+      }
+      this.pendingConfirmation.actions.push(actionFn);
+      this.pendingConfirmation.message =
+        kind === 'delete'
+          ? `Agent 想删除 ${count} 个文件，确认吗？`
+          : `Agent 想覆盖 ${count} 个文件，确认吗？`;
+    }
+    return {
+      ok: false,
+      status: 'pending_confirmation',
+      pending_confirmation: true,
+      error_code: 'pending_confirmation',
+      confirmation_id: this.pendingConfirmation.id,
+      kind,
+      count: this.pendingConfirmation.count,
+      paths: [...this.pendingConfirmation.paths],
+      message: this.pendingConfirmation.message,
+      error: this.pendingConfirmation.message,
+    };
+  }
+
+  async _backupToTrash(sourceRealPath, relPosix, now = new Date()) {
+    const tsFolder = formatTrashTimestamp(now);
+    const relSegments = relPosix.split('/').filter(Boolean);
+    const trashRelPosix = `${TRASH_DIR_NAME}/${tsFolder}/${relSegments.join('/')}`;
+    const trashTargetPath = path.join(this.rootReal, TRASH_DIR_NAME, tsFolder, ...relSegments);
+    await fs.mkdir(path.dirname(trashTargetPath), { recursive: true });
+    await fs.copyFile(sourceRealPath, trashTargetPath);
+    return trashRelPosix;
+  }
+
+  async pruneTrash({ maxAgeMs = this.trashRetentionMs, now = Date.now() } = {}) {
+    const trashRoot = path.join(this.rootReal, TRASH_DIR_NAME);
+    let dirents;
+    try {
+      dirents = await fs.readdir(trashRoot, { withFileTypes: true });
+    } catch {
+      return { ok: true, pruned: 0 };
+    }
+    const cutoff = (typeof now === 'number' ? now : now.getTime()) - maxAgeMs;
+    let pruned = 0;
+    for (const dirent of dirents) {
+      const fullPath = path.join(trashRoot, dirent.name);
+      let entryTs = parseTrashTimestamp(dirent.name);
+      if (entryTs === null) {
+        try {
+          const st = await fs.stat(fullPath);
+          entryTs = st.mtimeMs;
+        } catch {
+          continue;
+        }
+      }
+      if (entryTs < cutoff) {
+        await fs.rm(fullPath, { recursive: true, force: true }).catch(() => {});
+        pruned += 1;
+      }
+    }
+    return { ok: true, pruned };
   }
 
   async _resolveExistingInsideRoot(segments) {
@@ -331,7 +551,6 @@ export class LocalSandbox {
       if (!isInsideRoot(nextReal, this.rootReal)) {
         throw new ConnectorError('outside_root', `Path escapes connected root folder: ${segments.join('/')}`, 1);
       }
-      // Verify the resolved basename is not a secret/hidden file reached via symlink
       const resolvedBase = path.basename(nextReal);
       if (nextReal !== this.rootReal && isBlockedSegment(resolvedBase)) {
         throw new ConnectorError('forbidden_path', `Access to hidden or secret target "${resolvedBase}" is blocked`, 1);
@@ -342,6 +561,34 @@ export class LocalSandbox {
       }
     }
     return current;
+  }
+
+  async _ensureParentDirectoryInsideRoot(parentSegments, fullPathForErr) {
+    let parentReal = this.rootReal;
+    for (const seg of parentSegments) {
+      const nextDir = path.join(parentReal, seg);
+      let lstat = null;
+      try {
+        lstat = await fs.lstat(nextDir);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err;
+      }
+      if (!lstat) {
+        await fs.mkdir(nextDir);
+      }
+      const resolvedNext = await fs.realpath(nextDir).catch(() => {
+        throw new ConnectorError('outside_root', `Invalid directory symlink in path: ${fullPathForErr}`, 1);
+      });
+      if (!isInsideRoot(resolvedNext, this.rootReal)) {
+        throw new ConnectorError('outside_root', `Directory escapes connected root folder: ${fullPathForErr}`, 1);
+      }
+      const nextSt = await fs.stat(resolvedNext);
+      if (!nextSt.isDirectory()) {
+        throw new ConnectorError('not_a_directory', `Parent path segment "${seg}" is not a directory`, 1);
+      }
+      parentReal = resolvedNext;
+    }
+    return parentReal;
   }
 
   async list(relPath = '', depth = 2) {
@@ -450,6 +697,7 @@ export class LocalSandbox {
       );
     }
     const relPosix = segments.join('/');
+    this._recordActivity('read', relPosix);
     return {
       ok: true,
       path: relPosix,
@@ -461,15 +709,16 @@ export class LocalSandbox {
     };
   }
 
-  async write(relPath, inputBytes) {
+  async write(relPath, inputBytes, { overwrite = true, bypassBulkGuard = false } = {}) {
     if (!this.writable) {
       throw new ConnectorError(
         'read_only',
-        'Local folder is connected in read-only mode. Restart oiloil-connect.mjs with --allow-write to allow saving files.',
+        'Local folder is connected in read-only mode.',
         1,
       );
     }
     const segments = splitAndValidateRelativePath(relPath, { allowEmpty: false });
+    const relPosix = segments.join('/');
     const bytes = Buffer.isBuffer(inputBytes)
       ? inputBytes
       : inputBytes instanceof Uint8Array
@@ -484,32 +733,10 @@ export class LocalSandbox {
       );
     }
 
-    // Walk and create parent directories safely inside rootReal
-    let parentReal = this.rootReal;
-    for (let i = 0; i < segments.length - 1; i++) {
-      const seg = segments[i];
-      const nextDir = path.join(parentReal, seg);
-      let lstat = null;
-      try {
-        lstat = await fs.lstat(nextDir);
-      } catch (err) {
-        if (!err || err.code !== 'ENOENT') throw err;
-      }
-      if (!lstat) {
-        await fs.mkdir(nextDir);
-      }
-      const resolvedNext = await fs.realpath(nextDir).catch(() => {
-        throw new ConnectorError('outside_root', `Invalid directory symlink in path: ${segments.join('/')}`, 1);
-      });
-      if (!isInsideRoot(resolvedNext, this.rootReal)) {
-        throw new ConnectorError('outside_root', `Directory escapes connected root folder: ${segments.join('/')}`, 1);
-      }
-      const nextSt = await fs.stat(resolvedNext);
-      if (!nextSt.isDirectory()) {
-        throw new ConnectorError('not_a_directory', `Parent path segment "${seg}" is not a directory`, 1);
-      }
-      parentReal = resolvedNext;
-    }
+    const parentReal = await this._ensureParentDirectoryInsideRoot(
+      segments.slice(0, -1),
+      relPosix,
+    );
 
     const fileName = segments[segments.length - 1];
     const targetPath = path.join(parentReal, fileName);
@@ -522,27 +749,46 @@ export class LocalSandbox {
 
     if (existingLstat) {
       if (existingLstat.isSymbolicLink()) {
-        throw new ConnectorError('outside_root', `Refusing to write through symbolic link: ${segments.join('/')}`, 1);
+        throw new ConnectorError('outside_root', `Refusing to write through symbolic link: ${relPosix}`, 1);
       }
       if (existingLstat.isDirectory()) {
-        throw new ConnectorError('is_directory', `Cannot overwrite directory with file: ${segments.join('/')}`, 1);
+        throw new ConnectorError('is_directory', `Cannot overwrite directory with file: ${relPosix}`, 1);
       }
       const existingReal = await fs.realpath(targetPath);
       if (!isInsideRoot(existingReal, this.rootReal)) {
-        throw new ConnectorError('outside_root', `Target escapes connected root folder: ${segments.join('/')}`, 1);
+        throw new ConnectorError('outside_root', `Target escapes connected root folder: ${relPosix}`, 1);
       }
-      if (!this.sessionWrittenFiles.has(existingReal)) {
+      if (overwrite === false) {
         throw new ConnectorError(
           'read_only',
-          `Refusing to overwrite existing user file "${segments.join('/')}" (only new files or files written in this session may be updated)`,
+          `Refusing to overwrite existing file "${relPosix}" when overwrite=false`,
           1,
         );
       }
+
+      if (!bypassBulkGuard) {
+        if (this.bulkOverwriteCancelled) {
+          throw new ConnectorError('bulk_cancelled', 'User cancelled bulk overwrite in this turn', 1);
+        }
+        const nextCount = this.turnOverwriteCount + 1;
+        if (nextCount > this.maxOverwritesPerTurn && !this.bulkOverwriteApproved) {
+          return this._queuePendingBulk('overwrite', nextCount, relPosix, () =>
+            this.write(relPosix, bytes, { overwrite: true, bypassBulkGuard: true }),
+          );
+        }
+      }
+
+      this.turnOverwriteCount += 1;
+      const trashPath = await this._backupToTrash(existingReal, relPosix);
       await fs.writeFile(existingReal, bytes);
+      this.sessionWrittenFiles.add(existingReal);
+      this._recordActivity('overwrite', relPosix, { trashPath });
       return {
         ok: true,
-        path: segments.join('/'),
+        path: relPosix,
         size: bytes.byteLength,
+        overwritten: true,
+        trash_path: trashPath,
       };
     }
 
@@ -556,13 +802,186 @@ export class LocalSandbox {
     const createdReal = await fs.realpath(targetPath);
     if (!isInsideRoot(createdReal, this.rootReal)) {
       await fs.rm(targetPath, { force: true }).catch(() => {});
-      throw new ConnectorError('outside_root', `Target escaped connected root folder: ${segments.join('/')}`, 1);
+      throw new ConnectorError('outside_root', `Target escaped connected root folder: ${relPosix}`, 1);
     }
     this.sessionWrittenFiles.add(createdReal);
+    this._recordActivity('write', relPosix);
     return {
       ok: true,
-      path: segments.join('/'),
+      path: relPosix,
       size: bytes.byteLength,
+      overwritten: false,
+    };
+  }
+
+  async delete(relPath, { bypassBulkGuard = false } = {}) {
+    if (!this.writable) {
+      throw new ConnectorError(
+        'read_only',
+        'Local folder is connected in read-only mode.',
+        1,
+      );
+    }
+    const segments = splitAndValidateRelativePath(relPath, { allowEmpty: false });
+    const relPosix = segments.join('/');
+    const parentReal = await this._resolveExistingInsideRoot(segments.slice(0, -1));
+    const leafName = segments[segments.length - 1];
+    const candidatePath = path.join(parentReal, leafName);
+
+    let lstat;
+    try {
+      lstat = await fs.lstat(candidatePath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        throw new ConnectorError('not_found', `File or directory not found: ${relPosix}`, 1);
+      }
+      throw err;
+    }
+    if (lstat.isSymbolicLink()) {
+      throw new ConnectorError('outside_root', `Refusing to delete symbolic link: ${relPosix}`, 1);
+    }
+
+    const targetReal = await fs.realpath(candidatePath);
+    if (!isInsideRoot(targetReal, this.rootReal) || targetReal === this.rootReal) {
+      throw new ConnectorError('outside_root', `Path escapes connected root folder: ${relPosix}`, 1);
+    }
+    if (isBlockedSegment(path.basename(targetReal))) {
+      throw new ConnectorError('forbidden_path', `Access to "${relPosix}" is blocked`, 1);
+    }
+
+    const st = await fs.stat(targetReal);
+    if (st.isDirectory()) {
+      const children = await fs.readdir(targetReal);
+      if (children.length > 0) {
+        throw new ConnectorError(
+          'dir_not_empty',
+          `Directory "${relPosix}" is not empty; recursive directory delete is not allowed`,
+          1,
+        );
+      }
+      await fs.rmdir(targetReal);
+      this._recordActivity('delete', relPosix);
+      return {
+        ok: true,
+        path: relPosix,
+        deleted_type: 'dir',
+      };
+    }
+
+    if (!st.isFile()) {
+      throw new ConnectorError('not_found', `Not a regular file: ${relPosix}`, 1);
+    }
+
+    if (!bypassBulkGuard) {
+      if (this.bulkDeleteCancelled) {
+        throw new ConnectorError('bulk_cancelled', 'User cancelled bulk delete in this turn', 1);
+      }
+      const nextCount = this.turnDeleteCount + 1;
+      if (nextCount > this.maxDeletesPerTurn && !this.bulkDeleteApproved) {
+        return this._queuePendingBulk('delete', nextCount, relPosix, () =>
+          this.delete(relPosix, { bypassBulkGuard: true }),
+        );
+      }
+    }
+
+    this.turnDeleteCount += 1;
+    const trashPath = await this._backupToTrash(targetReal, relPosix);
+    await fs.unlink(targetReal);
+    this.sessionWrittenFiles.delete(targetReal);
+    this._recordActivity('delete', relPosix, { trashPath });
+    return {
+      ok: true,
+      path: relPosix,
+      deleted_type: 'file',
+      trash_path: trashPath,
+    };
+  }
+
+  async move(fromRelPath, toRelPath, { overwrite = true } = {}) {
+    if (!this.writable) {
+      throw new ConnectorError(
+        'read_only',
+        'Local folder is connected in read-only mode.',
+        1,
+      );
+    }
+    const fromSegments = splitAndValidateRelativePath(fromRelPath, { allowEmpty: false });
+    const toSegments = splitAndValidateRelativePath(toRelPath, { allowEmpty: false });
+    const fromPosix = fromSegments.join('/');
+    const toPosix = toSegments.join('/');
+
+    if (fromPosix === toPosix) {
+      return { ok: true, from: fromPosix, to: toPosix, path: toPosix };
+    }
+
+    const fromParentReal = await this._resolveExistingInsideRoot(fromSegments.slice(0, -1));
+    const fromCandidate = path.join(fromParentReal, fromSegments[fromSegments.length - 1]);
+    let fromLstat;
+    try {
+      fromLstat = await fs.lstat(fromCandidate);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        throw new ConnectorError('not_found', `Source file not found: ${fromPosix}`, 1);
+      }
+      throw err;
+    }
+    if (fromLstat.isSymbolicLink()) {
+      throw new ConnectorError('outside_root', `Refusing to move symbolic link: ${fromPosix}`, 1);
+    }
+    const fromReal = await fs.realpath(fromCandidate);
+    if (!isInsideRoot(fromReal, this.rootReal) || fromReal === this.rootReal) {
+      throw new ConnectorError('outside_root', `Source escapes connected root folder: ${fromPosix}`, 1);
+    }
+    const fromStat = await fs.stat(fromReal);
+    if (fromStat.isDirectory()) {
+      throw new ConnectorError('is_directory', `Moving directories is not supported: ${fromPosix}`, 1);
+    }
+
+    const toParentReal = await this._ensureParentDirectoryInsideRoot(
+      toSegments.slice(0, -1),
+      toPosix,
+    );
+    const toTargetPath = path.join(toParentReal, toSegments[toSegments.length - 1]);
+
+    let toLstat = null;
+    try {
+      toLstat = await fs.lstat(toTargetPath);
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') throw err;
+    }
+
+    const now = new Date();
+    let overwrittenTrashPath = null;
+    if (toLstat) {
+      if (toLstat.isSymbolicLink()) {
+        throw new ConnectorError('outside_root', `Refusing to overwrite symbolic link: ${toPosix}`, 1);
+      }
+      if (toLstat.isDirectory()) {
+        throw new ConnectorError('is_directory', `Cannot overwrite directory with file: ${toPosix}`, 1);
+      }
+      if (overwrite === false) {
+        throw new ConnectorError('read_only', `Destination already exists: ${toPosix}`, 1);
+      }
+      const toReal = await fs.realpath(toTargetPath);
+      if (!isInsideRoot(toReal, this.rootReal)) {
+        throw new ConnectorError('outside_root', `Destination escapes connected root folder: ${toPosix}`, 1);
+      }
+      overwrittenTrashPath = await this._backupToTrash(toReal, toPosix, now);
+    }
+
+    const sourceTrashPath = await this._backupToTrash(fromReal, fromPosix, now);
+    await fs.rename(fromReal, toTargetPath);
+    this._recordActivity('move', fromPosix, {
+      toPath: toPosix,
+      trashPath: overwrittenTrashPath || sourceTrashPath,
+    });
+    return {
+      ok: true,
+      from: fromPosix,
+      to: toPosix,
+      path: toPosix,
+      trash_path: sourceTrashPath,
+      ...(overwrittenTrashPath ? { overwritten_trash_path: overwrittenTrashPath } : {}),
     };
   }
 }
@@ -574,7 +993,7 @@ export class LocalSandbox {
 export const MCP_TOOLS = [
   {
     name: 'oil_list_files',
-    description: 'List files and directories inside the connected local folder (depth <= 2, max 2,000 entries, skips hidden/secret files).',
+    description: 'List files and directories inside the connected local folder (depth <= 2, max 2,000 entries, skips hidden/secret files and .oil-trash).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -609,7 +1028,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'oil_write_file',
-    description: 'Write a new file (or update a file created during this session) inside the connected local folder. Requires --allow-write.',
+    description: 'Create or overwrite a file inside the connected local folder (backs up any existing file to .oil-trash/ before overwriting).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -626,8 +1045,50 @@ export const MCP_TOOLS = [
           enum: ['utf8', 'base64'],
           description: 'Content encoding: "utf8" (default) or "base64"',
         },
+        overwrite: {
+          type: 'boolean',
+          description: 'Whether to allow overwriting an existing file (default true; previous file is backed up to .oil-trash/)',
+        },
       },
       required: ['path', 'content'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'oil_delete_file',
+    description: 'Delete a file (moved to .oil-trash/ for recovery) or an empty directory inside the connected local folder.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Relative file or empty directory path to delete inside the connected root folder',
+        },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'oil_move_file',
+    description: 'Move or rename a file within the connected local folder (backs up previous file to .oil-trash/).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: {
+          type: 'string',
+          description: 'Source relative file path inside the connected root folder',
+        },
+        to: {
+          type: 'string',
+          description: 'Destination relative file path inside the connected root folder',
+        },
+        overwrite: {
+          type: 'boolean',
+          description: 'Whether to allow overwriting the destination if it exists (default true)',
+        },
+      },
+      required: ['from', 'to'],
       additionalProperties: false,
     },
   },
@@ -649,7 +1110,7 @@ export async function handleMcpJsonRpc(sandbox, message) {
           capabilities: { tools: {} },
           serverInfo: {
             name: 'oil-slide-local-connector',
-            version: '1.0.0',
+            version: '1.1.0',
           },
         },
       };
@@ -703,13 +1164,39 @@ export async function handleMcpJsonRpc(sandbox, message) {
         if (toolName === 'oil_write_file') {
           const encoding = args.encoding === 'base64' ? 'base64' : 'utf8';
           const bytes = Buffer.from(String(args.content ?? ''), encoding);
-          const res = await sandbox.write(args.path, bytes);
+          const res = await sandbox.write(args.path, bytes, {
+            overwrite: args.overwrite !== false,
+          });
           return {
             jsonrpc: '2.0',
             id,
             result: {
               content: [{ type: 'text', text: JSON.stringify(res) }],
-              isError: false,
+              isError: !res.ok,
+            },
+          };
+        }
+        if (toolName === 'oil_delete_file') {
+          const res = await sandbox.delete(args.path);
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(res) }],
+              isError: !res.ok,
+            },
+          };
+        }
+        if (toolName === 'oil_move_file') {
+          const res = await sandbox.move(args.from ?? args.from_path, args.to ?? args.to_path, {
+            overwrite: args.overwrite !== false,
+          });
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(res) }],
+              isError: !res.ok,
             },
           };
         }
@@ -894,12 +1381,61 @@ export async function executeRelayRequest(sandbox, reqItem, { apiRoot, token, fe
         throw new ConnectorError('invalid_payload', 'Write request missing download_url or content', 2);
       }
 
-      const written = await sandbox.write(payload.path, fileBytes);
+      const written = await sandbox.write(payload.path, fileBytes, {
+        overwrite: payload.overwrite !== false,
+      });
+      if (written.pending_confirmation) {
+        await postResult({
+          status: 'done',
+          result: written,
+        });
+        return { ok: false, pending_confirmation: true, op, id: reqId };
+      }
       await postResult({
         status: 'done',
         result: {
           path: written.path,
           size: written.size,
+          overwritten: Boolean(written.overwritten),
+          ...(written.trash_path ? { trash_path: written.trash_path } : {}),
+        },
+      });
+      return { ok: true, op, id: reqId };
+    }
+
+    if (op === 'delete') {
+      const deleted = await sandbox.delete(payload.path);
+      if (deleted.pending_confirmation) {
+        await postResult({
+          status: 'done',
+          result: deleted,
+        });
+        return { ok: false, pending_confirmation: true, op, id: reqId };
+      }
+      await postResult({
+        status: 'done',
+        result: {
+          path: deleted.path,
+          deleted_type: deleted.deleted_type,
+          ...(deleted.trash_path ? { trash_path: deleted.trash_path } : {}),
+        },
+      });
+      return { ok: true, op, id: reqId };
+    }
+
+    if (op === 'move') {
+      const moved = await sandbox.move(
+        payload.from ?? payload.from_path,
+        payload.to ?? payload.to_path,
+        { overwrite: payload.overwrite !== false },
+      );
+      await postResult({
+        status: 'done',
+        result: {
+          from: moved.from,
+          to: moved.to,
+          path: moved.path,
+          ...(moved.trash_path ? { trash_path: moved.trash_path } : {}),
         },
       });
       return { ok: true, op, id: reqId };
@@ -919,8 +1455,8 @@ export async function executeRelayRequest(sandbox, reqItem, { apiRoot, token, fe
 }
 
 export async function runCloudConnector(sandbox, opts, { apiRoot, token, fetchImpl = fetch, signal } = {}) {
-  const modeLabel = sandbox.writable ? '可写入 (--allow-write)' : '只读';
-  const modeEn = sandbox.writable ? 'writable' : 'read-only';
+  const modeLabel = sandbox.writable ? '可读写（含覆盖和删除）' : '只读 (--read-only)';
+  const modeEn = sandbox.writable ? 'read-write' : 'read-only';
   const hostLabel = os.hostname() || 'local';
   const label = `${sandbox.rootName} (${hostLabel})`;
 
@@ -1008,7 +1544,6 @@ export async function runCloudConnector(sandbox, opts, { apiRoot, token, fetchIm
         );
       }
       if (pollResp.status === 409 || pollResp.status === 404) {
-        // Replaced by a newer connection or expired
         const errData = await pollResp.json().catch(() => ({}));
         if (errData?.error === 'connection_replaced') {
           console.error('当前连接已被同账号的新连接替换，正在退出。');
@@ -1074,7 +1609,6 @@ export async function main(argv = process.argv.slice(2)) {
     const apiRoot = resolveApiRoot();
     let token = await readOilToken();
     if (!token) {
-      // First run: sign in with the same device flow as the image tool, then continue connecting.
       console.log('首次使用需要登录 Oil Slide，正在打开登录流程…');
       const { main: imageMain } = await import('./oiloil-image.mjs');
       const loginCode = await imageMain(['login']);
