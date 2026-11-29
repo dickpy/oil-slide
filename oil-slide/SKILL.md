@@ -76,10 +76,13 @@ metadata:
 | 路径 3 | 参考图中的照片、截图、地图等必须保持原样像素的图像 | `crop_asset.py` 本地坐标裁切（禁整块裁带多行可读正文的卡片） |
 | 路径 4 | 可编辑文字、表格与清晰几何图表/流程框 | 原生 HTML / CSS / SVG（不整页截图） |
 
-### 5–6. 壳组装 HTML 核验与按需原生 `.pptx`
-输出紧凑单页片段 `{slide_number, bg, bg_image?, transition?, transition_dur?, css, html}`，由 `deck_shell.py`（支持 `--ratio 16:9|3:4|9:16|1:1` 或 `theme.ratio`）注入 5 档免费商用中英字阶（`sans`/`tech`/`serif`/`editorial`/`poster`，400–900 全字重，跨平台自动回退）、无黑边画布舞台与动效引擎（默认 `theme.motion: "none"` 静态；用户要动画时才设 `"refined"|"cinematic"`，支持 `data-morph-id` 一镜到底与 `data-anim` 2–3 层错峰入场，并同步编译为原生 PPTX `<p:transition>` / `<p159:morph>` / `<p:timing>`）。用 `--skip-pptx` 快速核验 `verify/compare-ref-vs-html.png`；仅在需要 `.pptx` 时编译并做单次双端核验：
+### 5–6. 多文件分片组装 HTML、核验与按需原生 `.pptx`
+**推荐先按页拆分为多文件，再由 `deck_shell.py` 确定性合并为单文件 `web/index.html`**（避免单次长输出截断、可尽早出可见产物、改单页只需覆写对应文件并自动做 `.slide[data-slide="N"]` CSS 作用域隔离）：
+1. 先写入 `web/theme.json`（锁定 `title`、`ratio`、`font_style`、`bg`、`ink`、`accent`、`motion` 与共享页眉/字阶 `global_css`）；
+2. 按页写入 `web/slides/s01.html` … `web/slides/sNN.html`（单页片段，可选顶部 `<!-- slide: {"bg":"#...","bg_image":"..."} -->` + `<style>...</style>` + 本页 HTML；也兼容 `s01.json`）；
+3. 用 `deck_shell.py` 注入 5 档免费商用中英字阶（`sans`/`tech`/`serif`/`editorial`/`poster`，400–900 全字重，跨平台自动回退）、无黑边画布舞台与动效引擎（默认 `theme.motion: "none"` 静态；用户要动画时才设 `"refined"|"cinematic"`，支持 `data-morph-id` 一镜到底与 `data-anim` 2–3 层错峰入场，并同步编译为原生 PPTX `<p:transition>` / `<p159:morph>` / `<p:timing>`）。用 `--skip-pptx` 快速核验 `verify/compare-ref-vs-html.png`；仅在需要 `.pptx` 时编译并做单次双端核验：
 ```text
-<python> scripts/deck_shell.py --input fragments.json --ratio 16:9 --out web/index.html --json
+<python> scripts/deck_shell.py --slides-dir web/slides --theme web/theme.json --ratio 16:9 --out web/index.html --json
 <python> scripts/verify_deck.py --html web/index.html --ref-dir assets/reference --out-dir verify --skip-pptx --json
 <python> scripts/html_to_pptx.py --html web/index.html --out dist/deck.pptx --audit
 <python> scripts/verify_deck.py --html web/index.html --pptx dist/deck.pptx --ref-dir assets/reference --out-dir verify --json

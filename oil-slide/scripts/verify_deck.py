@@ -1099,7 +1099,7 @@ def stitch_side_by_side(
             draw.rectangle([x0, y0, x0 + cell_width, box_y + cell_height], outline=(51, 65, 85), width=1)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out_path, optimize=True)
+    canvas.save(out_path, compress_level=1)
     return out_path
 
 
