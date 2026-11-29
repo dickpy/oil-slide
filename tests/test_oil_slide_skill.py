@@ -2094,8 +2094,8 @@ for (const secret of ['.env', '.env.local', '.git/config', 'node_modules/pkg.js'
   await assert.rejects(() => ro.read(secret), err => err.code === 'forbidden_path');
 }}
 
-// 5. Size cap, direct overwrite, delete, move, and bulk-delete guard (no modes, no .oil-trash)
-const rw = await LocalSandbox.create(rootDir, {{ maxReadBytes: 64, maxDeletesPerTurn: 2 }});
+// 5. Size cap, direct overwrite, move, and every-delete confirmation batching
+const rw = await LocalSandbox.create(rootDir, {{ maxReadBytes: 64 }});
 
 await assert.rejects(() => rw.write('big.bin', Buffer.alloc(128, 1)), err => err.code === 'too_large');
 await rw.write(' exported.txt ', Buffer.from('ok-1'));
@@ -2108,27 +2108,41 @@ assert.equal(owRes.overwritten, true);
 assert.equal(owRes.trash_path, undefined);
 assert.equal((await rw.read('notes.md')).bytes.toString('utf8'), 'updated notes');
 
-// Move / rename acts directly
+// Move / rename within workspace acts directly without confirmation
 const mvRes = await rw.move('exported.txt', 'renamed.txt');
 assert.equal(mvRes.ok, true);
 assert.equal((await rw.read('renamed.txt')).bytes.toString('utf8'), 'ok-1');
 
-// Delete acts directly; non-empty dir delete is rejected
+// Non-empty dir delete is rejected
 await assert.rejects(() => rw.delete('sub'), err => err.code === 'dir_not_empty');
-const delRes = await rw.delete('renamed.txt');
-assert.equal(delRes.ok, true);
-await assert.rejects(() => rw.read('renamed.txt'), err => err.code === 'not_found');
 
-// Bulk-delete guard pauses after maxDeletesPerTurn (2)
+// Every delete requires confirmation and batches within a turn
 await rw.write('b1.txt', Buffer.from('1'));
 await rw.write('b2.txt', Buffer.from('2'));
-assert.equal((await rw.delete('b1.txt')).ok, true);
-const pendingDel = await rw.delete('b2.txt');
-assert.equal(pendingDel.ok, false);
-assert.equal(pendingDel.pending_confirmation, true);
-assert.equal(pendingDel.message, 'Agent 想删除 3 个文件');
-await rw.confirmBulkOperation();
-await assert.rejects(() => rw.read('b2.txt'), err => err.code === 'not_found');
+await rw.write('b3.txt', Buffer.from('3'));
+const p1 = await rw.delete('renamed.txt');
+assert.equal(p1.ok, false);
+assert.equal(p1.pending_confirmation, true);
+assert.equal(p1.message, 'Agent 想删除 1 个文件：renamed.txt');
+
+const p2 = await rw.delete('b1.txt');
+assert.equal(p2.pending_confirmation, true);
+assert.equal(p2.message, 'Agent 想删除 2 个文件：renamed.txt、b1.txt');
+
+const p3 = await rw.delete('b2.txt');
+assert.equal(p3.message, 'Agent 想删除 3 个文件：renamed.txt、b1.txt、b2.txt');
+
+// Move out of existence (/dev/null) also enters the pending delete batch
+const p4 = await rw.move('b3.txt', '/dev/null');
+assert.equal(p4.pending_confirmation, true);
+assert.equal(p4.message, 'Agent 想删除 4 个文件：renamed.txt、b1.txt、b2.txt 等 4 个');
+
+// Confirming executes the entire batch
+const confirmed = await rw.confirmBulkOperation();
+assert.equal(confirmed.ok, true);
+assert.equal(confirmed.executed, 4);
+await assert.rejects(() => rw.read('renamed.txt'), err => err.code === 'not_found');
+await assert.rejects(() => rw.read('b3.txt'), err => err.code === 'not_found');
 
 await assert.rejects(() => rw.write('escape_dir/pwn.txt', Buffer.from('pwn')), err => err.code === 'outside_root');
 console.log('SANDBOX_OK');
@@ -2155,6 +2169,8 @@ console.log('SANDBOX_OK');
                 json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "oil_write_file", "arguments": {"path": "out.txt", "content": "Written via MCP"}}}),
                 json.dumps({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "oil_move_file", "arguments": {"from": "out.txt", "to": "moved.txt"}}}),
                 json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "oil_delete_file", "arguments": {"path": "moved.txt"}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "oil_read_file", "arguments": {"path": "moved.txt"}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "oil_delete_file", "arguments": {"path": "moved.txt", "confirmed": True}}}),
             ]) + "\n"
 
             proc = subprocess.run(
@@ -2166,7 +2182,7 @@ console.log('SANDBOX_OK');
             )
             self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
             responses = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
-            self.assertEqual(len(responses), 7)
+            self.assertEqual(len(responses), 9)
             tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
             self.assertEqual(
                 tool_names,
@@ -2188,7 +2204,18 @@ console.log('SANDBOX_OK');
             self.assertTrue(move_res["ok"])
             self.assertEqual(move_res["to"], "moved.txt")
 
-            del_res = json.loads(responses[6]["result"]["content"][0]["text"])
+            # Unconfirmed MCP delete returns "needs confirmation in Oil Slide" and does not delete yet
+            pending_del = json.loads(responses[6]["result"]["content"][0]["text"])
+            self.assertFalse(pending_del["ok"])
+            self.assertTrue(pending_del["pending_confirmation"])
+            self.assertIn("needs confirmation in Oil Slide", pending_del["error"])
+
+            still_there = json.loads(responses[7]["result"]["content"][0]["text"])
+            self.assertTrue(still_there["ok"])
+            self.assertEqual(still_there["content"], "Written via MCP")
+
+            # Local MCP client approval prompt (confirmed=True) executes the delete
+            del_res = json.loads(responses[8]["result"]["content"][0]["text"])
             self.assertTrue(del_res["ok"])
             self.assertFalse((root / "moved.txt").exists())
             self.assertFalse((root / ".oil-trash").exists())

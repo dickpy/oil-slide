@@ -12,7 +12,17 @@ const LOGIN_CMD = 'node <skill>/scripts/oiloil-image.mjs login';
 export const MAX_READ_BYTES = 25 * 1024 * 1024; // 25 MB per file
 export const MAX_LIST_ENTRIES = 2000;
 export const MAX_LIST_DEPTH = 2;
-export const BULK_DELETE_LIMIT = 20;
+export const BULK_DELETE_LIMIT = 0;
+
+export function formatDeleteConfirmationMessage(paths) {
+  const list = Array.isArray(paths) ? paths : [];
+  const count = list.length;
+  if (count === 0) return 'Agent 想删除 0 个文件';
+  const names = list.map((p) => String(p || '').replace(/\\/g, '/').split('/').filter(Boolean).pop() || String(p || ''));
+  const preview = names.slice(0, 3).join('、');
+  const suffix = count > 3 ? ` 等 ${count} 个` : '';
+  return `Agent 想删除 ${count} 个文件：${preview}${suffix}`;
+}
 
 const HELP = `用法：
   node <skill>/scripts/oiloil-connect.mjs connect <folder>
@@ -31,7 +41,7 @@ const HELP = `用法：
   - 严格沙箱：解析真实路径（realpath），拒绝任何目录越界或符号链接逃逸
   - 自动跳过隐藏与系统目录（.git、node_modules、.env*、Keychains 等）及私钥/凭据文件（*.pem、*.key、id_rsa 等）
   - 单文件读写上限 25 MB，单次目录列举上限 2,000 条
-  - 批量删除保护：单轮删除超过 20 个文件时自动暂停并等待确认
+  - 删除确认：删除文件前始终暂停并等待用户确认
 
 未登录时请先运行：
   ${LOGIN_CMD}`;
@@ -376,40 +386,43 @@ export class LocalSandbox {
       cancelled: true,
       error_code: 'bulk_cancelled',
       error: pending
-        ? `User cancelled bulk delete of ${pending.count} files`
-        : 'User cancelled bulk delete',
+        ? `User cancelled delete of ${pending.count} file(s); nothing was deleted`
+        : 'User cancelled delete; nothing was deleted',
     };
   }
 
   _queuePendingBulkDelete(count, relPath, actionFn) {
     if (!this.pendingConfirmation) {
+      const paths = [relPath];
       this.pendingConfirmation = {
         id: `confirm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         kind: 'delete',
-        count,
-        paths: [relPath],
+        count: 1,
+        paths,
         actions: [actionFn],
-        message: `Agent 想删除 ${count} 个文件`,
+        message: formatDeleteConfirmationMessage(paths),
       };
     } else {
-      this.pendingConfirmation.count = count;
       if (!this.pendingConfirmation.paths.includes(relPath)) {
         this.pendingConfirmation.paths.push(relPath);
+        this.pendingConfirmation.actions.push(actionFn);
       }
-      this.pendingConfirmation.actions.push(actionFn);
-      this.pendingConfirmation.message = `Agent 想删除 ${count} 个文件`;
+      this.pendingConfirmation.count = this.pendingConfirmation.paths.length;
+      this.pendingConfirmation.message = formatDeleteConfirmationMessage(this.pendingConfirmation.paths);
     }
     return {
       ok: false,
+      path: relPath,
       status: 'pending_confirmation',
       pending_confirmation: true,
+      needs_confirmation: true,
       error_code: 'pending_confirmation',
       confirmation_id: this.pendingConfirmation.id,
       kind: 'delete',
       count: this.pendingConfirmation.count,
       paths: [...this.pendingConfirmation.paths],
       message: this.pendingConfirmation.message,
-      error: this.pendingConfirmation.message,
+      error: `${this.pendingConfirmation.message} (needs confirmation in Oil Slide)`,
     };
   }
 
@@ -698,6 +711,18 @@ export class LocalSandbox {
           1,
         );
       }
+      if (!bypassBulkGuard) {
+        if (this.bulkDeleteCancelled) {
+          throw new ConnectorError('bulk_cancelled', 'User cancelled delete in this turn; nothing was deleted', 1);
+        }
+        const nextCount = this.turnDeleteCount + 1;
+        if (nextCount > this.maxDeletesPerTurn && !this.bulkDeleteApproved) {
+          return this._queuePendingBulkDelete(nextCount, relPosix, () =>
+            this.delete(relPosix, { bypassBulkGuard: true }),
+          );
+        }
+      }
+      this.turnDeleteCount += 1;
       await fs.rmdir(targetReal);
       return {
         ok: true,
@@ -712,7 +737,7 @@ export class LocalSandbox {
 
     if (!bypassBulkGuard) {
       if (this.bulkDeleteCancelled) {
-        throw new ConnectorError('bulk_cancelled', 'User cancelled bulk delete in this turn', 1);
+        throw new ConnectorError('bulk_cancelled', 'User cancelled delete in this turn; nothing was deleted', 1);
       }
       const nextCount = this.turnDeleteCount + 1;
       if (nextCount > this.maxDeletesPerTurn && !this.bulkDeleteApproved) {
@@ -732,6 +757,10 @@ export class LocalSandbox {
   }
 
   async move(fromRelPath, toRelPath) {
+    const rawTo = typeof toRelPath === 'string' ? toRelPath.trim() : '';
+    if (!rawTo || rawTo === '/dev/null' || rawTo === 'dev/null' || rawTo.toUpperCase() === 'NUL') {
+      return this.delete(fromRelPath);
+    }
     const fromSegments = splitAndValidateRelativePath(fromRelPath, { allowEmpty: false });
     const toSegments = splitAndValidateRelativePath(toRelPath, { allowEmpty: false });
     const fromPosix = fromSegments.join('/');
@@ -866,13 +895,17 @@ export const MCP_TOOLS = [
   },
   {
     name: 'oil_delete_file',
-    description: 'Delete a file or an empty directory inside the connected workspace folder.',
+    description: 'Delete a file or an empty directory inside the connected workspace folder. Requires user confirmation (returns a "needs confirmation in Oil Slide" result unless confirmed; a local MCP client\'s own approval prompt counts as confirmation via confirmed=true).',
     inputSchema: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
           description: 'Relative file or empty directory path to delete inside the connected workspace folder',
+        },
+        confirmed: {
+          type: 'boolean',
+          description: 'Set to true when approved by the local MCP client approval prompt or user confirmation',
         },
       },
       required: ['path'],
@@ -981,7 +1014,26 @@ export async function handleMcpJsonRpc(sandbox, message) {
           };
         }
         if (toolName === 'oil_delete_file') {
-          const res = await sandbox.delete(args.path);
+          let res;
+          if (args.confirmed === true) {
+            const pending = sandbox.getPendingConfirmation();
+            if (pending && pending.paths.includes(args.path)) {
+              const batchRes = await sandbox.confirmBulkOperation();
+              res = batchRes.results.find((r) => r && r.path === args.path) || {
+                ok: true,
+                path: args.path,
+                deleted_type: 'file',
+                batch_executed: batchRes.executed,
+              };
+            } else {
+              if (pending) {
+                await sandbox.confirmBulkOperation();
+              }
+              res = await sandbox.delete(args.path, { bypassBulkGuard: true });
+            }
+          } else {
+            res = await sandbox.delete(args.path);
+          }
           return {
             jsonrpc: '2.0',
             id,
