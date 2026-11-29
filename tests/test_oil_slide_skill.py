@@ -2204,5 +2204,331 @@ console.log('SANDBOX_OK');
             self.assertTrue((root / ".oil-trash").is_dir())
 
 
+class TestSlideManifestSplitAndFidelity(unittest.TestCase):
+    """Tests for extract_slide_dom.js, slide manifest schema, build_pptx_from_manifest, --from-manifest CLI, and fidelity."""
+
+    def test_extract_slide_dom_js_and_manifest_schema_validation(self) -> None:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        import html_to_pptx as h2p
+
+        js_path = SCRIPTS_DIR / "extract_slide_dom.js"
+        self.assertTrue(js_path.is_file(), f"Missing {js_path}")
+        self.assertIn("function extractSlideDom", h2p.EXTRACT_SLIDE_DOM_JS)
+        self.assertEqual(h2p.MANIFEST_VERSION, 1)
+
+        valid_manifest = {
+            "manifest_version": 1,
+            "canvas": {"width": 1920, "height": 1080},
+            "slides": [
+                {
+                    "slideIdx": 1,
+                    "backgroundColor": "rgb(15, 23, 42)",
+                    "hasBackgroundImage": False,
+                    "backgroundImageCss": "",
+                    "motionPreset": "none",
+                    "transition": "none",
+                    "transitionDur": None,
+                    "hasVisibleText": True,
+                    "items": [
+                        {
+                            "kind": "box",
+                            "rect": {"x": 80, "y": 80, "w": 400, "h": 120},
+                            "backgroundColor": "rgb(30, 41, 59)",
+                            "bgAlpha": 1.0,
+                            "opacity": 1.0,
+                            "radiusPx": 16.0,
+                            "borders": {"top": [0, ""], "right": [0, ""], "bottom": [0, ""], "left": [0, ""]},
+                        },
+                        {
+                            "kind": "text",
+                            "align": "left",
+                            "lines": [
+                                {
+                                    "x": 100,
+                                    "y": 100,
+                                    "w": 320,
+                                    "h": 48,
+                                    "runs": [
+                                        {
+                                            "text": "Manifest Title",
+                                            "fontFamily": "Inter, sans-serif",
+                                            "fontSize": 40.0,
+                                            "fontWeight": 700,
+                                            "fontStyle": "normal",
+                                            "color": "rgb(255, 255, 255)",
+                                            "opacity": 1.0,
+                                            "letterSpacingPx": 0.0,
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                    ],
+                    "captureRequests": [],
+                }
+            ],
+        }
+        self.assertIs(h2p.validate_slide_manifest(valid_manifest, check_sanity=True), valid_manifest)
+        self.assertEqual(h2p.get_unfulfilled_capture_requests(valid_manifest), [])
+
+        # Schema rejections
+        for bad in (
+            None,
+            [],
+            {"manifest_version": 2, "canvas": {"width": 1920, "height": 1080}, "slides": [{"items": []}]},
+            {"manifest_version": True, "canvas": {"width": 1920, "height": 1080}, "slides": [{"items": []}]},
+            {"manifest_version": 1, "canvas": {"width": 0, "height": 1080}, "slides": [{"items": []}]},
+            {"manifest_version": 1, "canvas": {"width": 1920, "height": 1080}, "slides": []},
+            {"manifest_version": 1, "canvas": {"width": 1920, "height": 1080}, "slides": [{"items": [{"kind": "unknown"}]}]},
+        ):
+            with self.assertRaises(ValueError):
+                h2p.validate_slide_manifest(bad)
+
+        # Sanity rejections: visible text in DOM but zero text items
+        no_text_manifest = {
+            "manifest_version": 1,
+            "canvas": {"width": 1920, "height": 1080},
+            "slides": [
+                {
+                    "slideIdx": 1,
+                    "hasVisibleText": True,
+                    "items": [
+                        {
+                            "kind": "box",
+                            "rect": {"x": 80, "y": 80, "w": 400, "h": 120},
+                            "backgroundColor": "rgb(30, 41, 59)",
+                        }
+                    ],
+                }
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, "zero text items"):
+            h2p.validate_slide_manifest(no_text_manifest, check_sanity=True)
+
+        # Sanity rejections: box outside canvas
+        outside_manifest = {
+            "manifest_version": 1,
+            "canvas": {"width": 1920, "height": 1080},
+            "slides": [
+                {
+                    "slideIdx": 1,
+                    "hasVisibleText": False,
+                    "items": [
+                        {
+                            "kind": "box",
+                            "rect": {"x": 2200, "y": 100, "w": 300, "h": 120},
+                            "backgroundColor": "rgb(30, 41, 59)",
+                        }
+                    ],
+                }
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, "outside canvas"):
+            h2p.validate_slide_manifest(outside_manifest, check_sanity=True)
+
+    def test_build_pptx_from_manifest_with_bytes_and_cli_flag(self) -> None:
+        import io
+        from unittest import mock
+
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        import html_to_pptx as h2p
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            buf = io.BytesIO()
+            Image.new("RGB", (320, 180), (58, 131, 239)).save(buf, format="PNG")
+            png_bytes = buf.getvalue()
+
+            manifest = {
+                "manifest_version": 1,
+                "canvas": {"width": 1080, "height": 1440},
+                "slides": [
+                    {
+                        "slideIdx": 1,
+                        "backgroundColor": "rgb(247, 248, 250)",
+                        "hasBackgroundImage": False,
+                        "backgroundImageCss": "",
+                        "motionPreset": "none",
+                        "transition": "none",
+                        "transitionDur": None,
+                        "hasVisibleText": True,
+                        "items": [
+                            {
+                                "kind": "img",
+                                "src": "assets/hero.png",
+                                "naturalWidth": 320,
+                                "naturalHeight": 180,
+                                "opacity": 1.0,
+                                "rect": {"x": 100, "y": 240, "w": 640, "h": 360},
+                                "needsCapture": False,
+                            },
+                            {
+                                "kind": "text",
+                                "align": "left",
+                                "lines": [
+                                    {
+                                        "x": 100,
+                                        "y": 100,
+                                        "w": 520,
+                                        "h": 64,
+                                        "runs": [
+                                            {
+                                                "text": "无浏览器构建 PPTX",
+                                                "fontFamily": "PingFang SC, sans-serif",
+                                                "fontSize": 48.0,
+                                                "fontWeight": 700,
+                                                "fontStyle": "normal",
+                                                "color": "rgb(20, 23, 31)",
+                                                "opacity": 1.0,
+                                                "letterSpacingPx": 0.0,
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                            {
+                                "kind": "text",
+                                "align": "left",
+                                "lines": [
+                                    {
+                                        "x": 100,
+                                        "y": 180,
+                                        "w": 420,
+                                        "h": 36,
+                                        "runs": [
+                                            {
+                                                "text": "01 / 01 · 原生可编辑文本",
+                                                "fontFamily": "PingFang SC, sans-serif",
+                                                "fontSize": 24.0,
+                                                "fontWeight": 400,
+                                                "fontStyle": "normal",
+                                                "color": "rgb(84, 91, 105)",
+                                                "opacity": 1.0,
+                                                "letterSpacingPx": 0.0,
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                        ],
+                        "captureRequests": [],
+                    }
+                ],
+            }
+
+            out_pptx = td / "from-bytes.pptx"
+            # Verify Playwright is never imported or called during build_pptx_from_manifest
+            with mock.patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
+                res = h2p.build_pptx_from_manifest(
+                    manifest,
+                    {"assets/hero.png": png_bytes},
+                    out_pptx,
+                )
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["canvas"], {"width": 1080, "height": 1440})
+            self.assertEqual(res["slide_count"], 1)
+            self.assertEqual(res["compiled_slides"][0]["emitted"]["img"], 1)
+            self.assertEqual(res["compiled_slides"][0]["emitted"]["text"], 2)
+
+            # Test --from-manifest CLI flag with disk asset
+            (td / "assets").mkdir(parents=True, exist_ok=True)
+            (td / "assets" / "hero.png").write_bytes(png_bytes)
+            manifest_json = td / "manifest.json"
+            manifest_json.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            cli_out = td / "from-cli.pptx"
+            proc = run_py(
+                SCRIPTS_DIR / "html_to_pptx.py",
+                [
+                    "--from-manifest",
+                    str(manifest_json),
+                    "--assets-dir",
+                    str(td),
+                    "--out",
+                    str(cli_out),
+                    "--audit",
+                    "--json",
+                ],
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            cli_payload = json.loads(proc.stdout)
+            self.assertTrue(cli_payload["ok"])
+            self.assertEqual(cli_payload["slide_count"], 1)
+            self.assertTrue(cli_out.is_file())
+
+    def test_classic_vs_manifest_fidelity_across_decks(self) -> None:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        import html_to_pptx as h2p
+
+        def assert_pptx_identical(classic_path: Path, manifest_path: Path, label: str) -> None:
+            p1 = Presentation(str(classic_path))
+            p2 = Presentation(str(manifest_path))
+            self.assertEqual(int(p1.slide_width), int(p2.slide_width), label)
+            self.assertEqual(int(p1.slide_height), int(p2.slide_height), label)
+            self.assertEqual(len(p1.slides), len(p2.slides), label)
+            for s_idx, (s1, s2) in enumerate(zip(p1.slides, p2.slides), start=1):
+                self.assertEqual(len(s1.shapes), len(s2.shapes), f"{label} slide {s_idx} shape count")
+                for sh1, sh2 in zip(s1.shapes, s2.shapes):
+                    self.assertEqual(sh1.shape_type, sh2.shape_type, f"{label} slide {s_idx} shape type")
+                    for attr in ("left", "top", "width", "height"):
+                        diff_px = abs(int(getattr(sh1, attr)) - int(getattr(sh2, attr))) / h2p.EMU_PER_PX
+                        self.assertLessEqual(diff_px, 1.0, f"{label} slide {s_idx} {attr} diff={diff_px}px")
+                    self.assertEqual(sh1.has_text_frame, sh2.has_text_frame)
+                    if sh1.has_text_frame:
+                        self.assertEqual(sh1.text_frame.text, sh2.text_frame.text, f"{label} slide {s_idx} text")
+                        for para1, para2 in zip(sh1.text_frame.paragraphs, sh2.text_frame.paragraphs):
+                            for r1, r2 in zip(para1.runs, para2.runs):
+                                self.assertEqual(r1.text, r2.text)
+                                self.assertEqual(r1.font.size, r2.font.size)
+                                self.assertEqual(r1.font.bold, r2.font.bold)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            # Check real showcase & 3:4 decks if available in sibling evaluation directory
+            sample_candidates = [
+                Path("/Users/linzhihuang/Desktop/project/oil-art-ppt/eval/reports/showcase/decks/desk-lab/web/index.html"),
+                Path("/Users/linzhihuang/Desktop/project/oil-art-ppt/eval/reports/showcase/decks/water-journey/web/index.html"),
+                Path("/Users/linzhihuang/Desktop/project/oil-art-ppt/eval/reports/showcase/decks/procrastination/web/index.html"),
+                Path("/Users/linzhihuang/Desktop/project/oil-art-ppt/eval/reports/skilltest/portrait-3x4-param/web/index.html"),
+            ]
+            existing_samples = [p for p in sample_candidates if p.is_file()]
+            for hp in existing_samples:
+                label = hp.parent.parent.name
+                c_out = td / f"{label}-classic.pptx"
+                m_out = td / f"{label}-manifest.pptx"
+                serve_root, _ = h2p._infer_serve_root(hp)
+                h2p.compile_html_to_pptx(hp, c_out)
+                manifest = h2p.extract_manifest_from_html(hp)
+                self.assertEqual(h2p.get_unfulfilled_capture_requests(manifest, serve_root), [])
+                h2p.build_pptx_from_manifest(manifest, serve_root, m_out)
+                assert_pptx_identical(c_out, m_out, label)
+
+            # Always run a self-contained 16:9 and 3:4 fidelity comparison as well
+            for ratio, (cw, ch) in (("16:9", (1920, 1080)), ("3:4", (1080, 1440))):
+                deck_dir = td / f"synth-{cw}x{ch}"
+                (deck_dir / "assets").mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", (400, 300), (40, 110, 220)).save(deck_dir / "assets" / "pic.png")
+                html_file = deck_dir / "web" / "index.html"
+                html_file.parent.mkdir(parents=True, exist_ok=True)
+                html_file.write_text(
+                    f"""<!doctype html><html><head><meta charset="utf-8"><style>
+                    html, body {{ margin: 0; width: {cw}px; height: {ch}px; overflow: hidden; font-family: sans-serif; }}
+                    .slide {{ display: none; position: relative; width: {cw}px; height: {ch}px; background: #F7F8FA; }}
+                    .slide.is-active {{ display: block; }}
+                    </style></head><body data-ratio="{ratio}" data-canvas="{cw}x{ch}">
+                    <section class="slide is-active" data-slide="1">
+                      <div style="position:absolute;left:64px;top:64px;width:420px;height:120px;background:#3A83EF;border-radius:16px;"></div>
+                      <h1 style="position:absolute;left:88px;top:88px;font-size:48px;color:#FFFFFF;">Fidelity {ratio}</h1>
+                      <img src="../assets/pic.png" style="position:absolute;left:64px;top:240px;width:400px;height:300px;" />
+                    </section></body></html>""",
+                    encoding="utf-8",
+                )
+                c_out = td / f"synth-{cw}x{ch}-classic.pptx"
+                m_out = td / f"synth-{cw}x{ch}-manifest.pptx"
+                h2p.compile_html_to_pptx(html_file, c_out)
+                manifest = h2p.extract_manifest_from_html(html_file)
+                h2p.build_pptx_from_manifest(manifest, deck_dir, m_out)
+                assert_pptx_identical(c_out, m_out, f"synth-{ratio}")
+
+
 if __name__ == "__main__":
     unittest.main()
