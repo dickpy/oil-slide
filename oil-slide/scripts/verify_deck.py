@@ -196,6 +196,7 @@ def capture_html_slides(
     width: int = 1920,
     height: int = 1080,
     spec_path: Path | None = None,
+    target_slides: list[int] | None = None,
 ) -> dict[str, Any]:
     if width == 1920 and height == 1080:
         width, height = _detect_verify_canvas_size(spec_path=spec_path, html_path=html_path)
@@ -208,6 +209,13 @@ def capture_html_slides(
 
     if not html_path.is_file():
         raise FileNotFoundError(f"HTML file not found: {html_path}")
+
+    if target_slides:
+        capture_indices = sorted({int(i) for i in target_slides if 1 <= int(i) <= slide_count})
+        if not capture_indices:
+            capture_indices = list(range(1, slide_count + 1))
+    else:
+        capture_indices = list(range(1, slide_count + 1))
 
     out_dir.mkdir(parents=True, exist_ok=True)
     serve_root, rel_url = _infer_serve_root(html_path, spec_path)
@@ -233,9 +241,12 @@ def capture_html_slides(
                 viewport={"width": width, "height": height},
                 device_scale_factor=1,
             )
+            context.set_default_timeout(20000)
             page = context.new_page()
+            loaded_once = False
+            can_fast_switch = False
 
-            for idx in range(1, slide_count + 1):
+            for idx in capture_indices:
                 console_errors: list[str] = []
                 page_errors: list[str] = []
                 failed_requests: list[str] = []
@@ -258,8 +269,35 @@ def capture_html_slides(
                 page.on("pageerror", on_pageerror)
                 page.on("requestfailed", on_req_failed)
 
-                url = f"http://127.0.0.1:{port}/{rel_url}?slide={idx}"
-                page.goto(url, wait_until="networkidle", timeout=30000)
+                switched = False
+                if loaded_once and can_fast_switch:
+                    try:
+                        switched = bool(
+                            page.evaluate(
+                                """(targetIdx) => {
+                                    if (window.__OIL_DECK__ && typeof window.__OIL_DECK__.goTo === 'function') {
+                                        window.__OIL_DECK__.goTo(targetIdx - 1, { instant: true });
+                                        return true;
+                                    }
+                                    return false;
+                                }""",
+                                idx,
+                            )
+                        )
+                    except Exception:
+                        switched = False
+
+                if not switched:
+                    url = f"http://127.0.0.1:{port}/{rel_url}?slide={idx}"
+                    page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                    loaded_once = True
+                    try:
+                        can_fast_switch = bool(
+                            page.evaluate("() => !!(window.__OIL_DECK__ && typeof window.__OIL_DECK__.goTo === 'function')")
+                        )
+                    except Exception:
+                        can_fast_switch = False
+
                 page.evaluate(
                     """async () => {
                         if (document.fonts && document.fonts.ready) {
@@ -276,7 +314,6 @@ def capture_html_slides(
                         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
                     }"""
                 )
-                page.wait_for_timeout(400)
 
                 metrics = page.evaluate(
                     """([idx, total]) => {
@@ -1672,18 +1709,28 @@ def evaluate_slide_fidelity(
 def evaluate_deck_fidelity(
     slide_count: int,
     ref_paths: list[Path | None],
-    html_shot_paths: list[Path],
+    html_shot_paths: list[Path] | dict[int, Path],
     html_path: Path | None = None,
     deck_dir: Path | None = None,
+    target_slides: list[int] | None = None,
 ) -> dict[str, Any]:
     if deck_dir is None and html_path is not None:
         serve_root, _ = _infer_serve_root(html_path, None)
         deck_dir = serve_root
+    if isinstance(html_shot_paths, dict):
+        shot_by_num = {int(k): v for k, v in html_shot_paths.items()}
+    else:
+        shot_by_num = {i + 1: p for i, p in enumerate(html_shot_paths)}
+    indices = (
+        sorted({int(i) for i in target_slides if 1 <= int(i) <= slide_count})
+        if target_slides
+        else list(range(1, slide_count + 1))
+    )
     all_issues: list[str] = []
     slide_reports: list[dict[str, Any]] = []
-    for idx in range(1, slide_count + 1):
+    for idx in indices:
         rp = ref_paths[idx - 1] if idx - 1 < len(ref_paths) else None
-        hp = html_shot_paths[idx - 1] if idx - 1 < len(html_shot_paths) else None
+        hp = shot_by_num.get(idx)
         pf = find_prompt_file(deck_dir, idx)
         s_rep = evaluate_slide_fidelity(
             slide_idx=idx,
@@ -1739,6 +1786,7 @@ def main() -> int:
     parser.add_argument("--width", type=int, default=None, help="HTML capture width (default: auto-detected or 1920)")
     parser.add_argument("--height", type=int, default=None, help="HTML capture height (default: auto-detected or 1080)")
     parser.add_argument("--skip-pptx", action="store_true", help="Skip PPTX audit & LibreOffice/Keynote rendering for fast HTML verification (~3s)")
+    parser.add_argument("--slides", type=str, default=None, help="Optional comma-separated 1-based slide numbers for fast incremental HTML verification (e.g. --slides 4 or --slides 2,4)")
     parser.add_argument("--no-render", action="store_true", help="Skip PPTX-to-PNG visual rendering (audit only)")
     parser.add_argument("--json", action="store_true", help="Print full JSON report to stdout")
     args = parser.parse_args()
@@ -1751,6 +1799,22 @@ def main() -> int:
         return 2
 
     slide_count = _infer_slide_count(args.spec, args.html, args.pptx if not args.skip_pptx else None)
+    target_slides: list[int] | None = None
+    if args.slides:
+        raw_tokens = [tok.strip() for tok in re.split(r"[,\s]+", args.slides) if tok.strip()]
+        parsed_nums: list[int] = []
+        for tok in raw_tokens:
+            try:
+                val = int(tok)
+            except ValueError:
+                print(f"Error: invalid slide number in --slides: {tok!r}", file=sys.stderr)
+                return 2
+            if 1 <= val <= slide_count:
+                parsed_nums.append(val)
+        target_slides = sorted(set(parsed_nums))
+        if not target_slides:
+            print(f"Error: --slides {args.slides!r} matched no slides in range 1..{slide_count}", file=sys.stderr)
+            return 2
     out_dir = args.out_dir
     shots_dir = out_dir / "shots"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1792,31 +1856,39 @@ def main() -> int:
             width=cap_w,
             height=cap_h,
             spec_path=args.spec,
+            target_slides=target_slides,
         )
         html_paths = [Path(s["screenshot"]) for s in html_rep["slides"]]
+        html_shot_by_num = {int(s["slide"]): Path(s["screenshot"]) for s in html_rep["slides"]}
+        verified_indices = target_slides if target_slides else list(range(1, slide_count + 1))
 
         inferred_root, _ = _infer_serve_root(args.html, args.spec)
         if ref_paths or (inferred_root / "prompts").is_dir() or (inferred_root / "assets" / "prompts").is_dir():
             fid_rep = evaluate_deck_fidelity(
                 slide_count=slide_count,
                 ref_paths=ref_paths,
-                html_shot_paths=html_paths,
+                html_shot_paths=html_shot_by_num,
                 html_path=args.html,
                 deck_dir=inferred_root,
+                target_slides=target_slides,
             )
             fidelity_issues = fid_rep["fidelity_issues"]
             html_rep["fidelity_issues"] = fidelity_issues
             html_rep["fidelity_ok"] = fid_rep["ok"]
-            for idx_s, s_fid in enumerate(fid_rep["slides"]):
-                if idx_s < len(html_rep["slides"]):
-                    html_rep["slides"][idx_s]["fidelity_issues"] = s_fid["fidelity_issues"]
-                    html_rep["slides"][idx_s]["fidelity"] = s_fid["metrics"]
+            fid_by_slide = {int(s_fid["slide"]): s_fid for s_fid in fid_rep["slides"]}
+            for s_entry in html_rep["slides"]:
+                s_fid = fid_by_slide.get(int(s_entry["slide"]))
+                if s_fid is not None:
+                    s_entry["fidelity_issues"] = s_fid["fidelity_issues"]
+                    s_entry["fidelity"] = s_fid["metrics"]
             if fidelity_issues:
                 html_rep["ok"] = False
         else:
             html_rep["fidelity_issues"] = []
             html_rep["fidelity_ok"] = True
 
+        if target_slides:
+            report["verified_slides"] = verified_indices
         report["html"] = html_rep
         if not html_rep["ok"]:
             all_ok = False
@@ -1824,12 +1896,12 @@ def main() -> int:
         if ref_paths:
             pairs_ref_html = [
                 (
-                    ref_paths[i],
-                    f"S{i + 1} · Reference ({ref_paths[i].name if ref_paths[i] else 'missing'})",
-                    html_paths[i],
-                    f"S{i + 1} · Restored HTML ({cap_w}x{cap_h})",
+                    ref_paths[s_idx - 1] if s_idx - 1 < len(ref_paths) else None,
+                    f"S{s_idx} · Reference ({ref_paths[s_idx - 1].name if (s_idx - 1 < len(ref_paths) and ref_paths[s_idx - 1]) else 'missing'})",
+                    html_shot_by_num.get(s_idx),
+                    f"S{s_idx} · Restored HTML ({cap_w}x{cap_h})",
                 )
-                for i in range(slide_count)
+                for s_idx in verified_indices
             ]
             sheet_ref_html = stitch_side_by_side(
                 pairs_ref_html,

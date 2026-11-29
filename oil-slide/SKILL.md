@@ -78,12 +78,13 @@ metadata:
 
 ### 5–6. 多文件分片组装 HTML、核验与按需原生 `.pptx`
 **推荐先按页拆分为多文件，再由 `deck_shell.py` 确定性合并为单文件 `web/index.html`**（避免单次长输出截断、可尽早出可见产物、改单页只需覆写对应文件并自动做 `.slide[data-slide="N"]` CSS 作用域隔离）：
-1. 先写入 `web/theme.json`（锁定 `title`、`ratio`、`font_style`、`bg`、`ink`、`accent`、`motion` 与共享页眉/字阶 `global_css`）；
-2. 按页写入 `web/slides/s01.html` … `web/slides/sNN.html`（单页片段，可选顶部 `<!-- slide: {"bg":"#...","bg_image":"..."} -->` + `<style>...</style>` + 本页 HTML；也兼容 `s01.json`）；
-3. 用 `deck_shell.py` 注入 5 档免费商用中英字阶（`sans`/`tech`/`serif`/`editorial`/`poster`，400–900 全字重，跨平台自动回退）、无黑边画布舞台与动效引擎（默认 `theme.motion: "none"` 静态；用户要动画时才设 `"refined"|"cinematic"`，支持 `data-morph-id` 一镜到底与 `data-anim` 2–3 层错峰入场，并同步编译为原生 PPTX `<p:transition>` / `<p159:morph>` / `<p:timing>`）。用 `--skip-pptx` 快速核验 `verify/compare-ref-vs-html.png`；仅在需要 `.pptx` 时编译并做单次双端核验：
+1. 先写入 `web/theme.json`（锁定 `title`、`ratio`、`font_style`、`bg`、`bg_image`、`ink`、`accent`、`motion` 与共享 `global_css`；注意单页 `<style>` 会被自动隔离到 `.slide[data-slide="N"]`，**跨页复用的辅助类必须写进 `web/theme.json` 的 `global_css`**）；
+2. 按页写入 `web/slides/s01.html` … `web/slides/sNN.html`（单页片段，可选顶部 `<!-- slide: {"bg":"#...","bg_image":"..."} -->` + `<style>...</style>` + 本页 HTML；也兼容 `s01.json`）。**4 页及以上且宿主支持并行子 Agent 时，按页并行派发生成**（每页仅传入 `web/theme.json`、单页 `sN.png` 与 `layout-skeleton.json`），每落盘一页即可跑 `deck_shell.py` 提前预览；**单页微调时直接读写对应的 `web/slides/sNN.html`，不要在编译后的 `web/index.html` 中翻找源码**；
+3. 用 `deck_shell.py` 注入 5 档免费商用中英字阶（`sans`/`tech`/`serif`/`editorial`/`poster`，400–900 全字重，跨平台自动回退）、无黑边画布舞台与动效引擎（默认 `theme.motion: "none"` 静态；用户要动画时才设 `"refined"|"cinematic"`，支持 `data-morph-id` 一镜到底与 `data-anim` 2–3 层错峰入场，并同步编译为原生 PPTX `<p:transition>` / `<p159:morph>` / `<p:timing>`）。用 `--skip-pptx` 快速核验 `verify/compare-ref-vs-html.png`（单页改稿可加 `--slides 4` 做增量核验）；仅在需要 `.pptx` 时编译并做单次双端核验：
 ```text
 <python> scripts/deck_shell.py --slides-dir web/slides --theme web/theme.json --ratio 16:9 --out web/index.html --json
 <python> scripts/verify_deck.py --html web/index.html --ref-dir assets/reference --out-dir verify --skip-pptx --json
+<python> scripts/verify_deck.py --html web/index.html --ref-dir assets/reference --out-dir verify --skip-pptx --slides 4 --json
 <python> scripts/html_to_pptx.py --html web/index.html --out dist/deck.pptx --audit
 <python> scripts/verify_deck.py --html web/index.html --pptx dist/deck.pptx --ref-dir assets/reference --out-dir verify --json
 ```
@@ -101,7 +102,7 @@ metadata:
 | [oiloil-image.mjs](scripts/oiloil-image.mjs) | 可选生图 CLI（Node 22+ 零依赖，支持 `--size`/`--ref`/`--background transparent`） |
 | [oiloil-connect.mjs](scripts/oiloil-connect.mjs) | 工作区文件夹连接器与本地 MCP stdio 服务（Node 22+ 零依赖，支持 `connect <folder>` 与 `--mcp-stdio`） |
 | [asset_sheet.py](scripts/asset_sheet.py) | 图生图素材：生成一页物件的网格提示词（`prompt`），并把透明网格图切成单个素材（`slice`） |
-| [crop_asset.py](scripts/crop_asset.py) | 本地坐标裁切，支持遮罩、去底与边缘渐隐 |
+| [crop_asset.py](scripts/crop_asset.py) | 本地坐标裁切（**仅限照片、截图、地图等原样像素**；绘制插画/图标/立体物件改用 `asset_sheet.py`） |
 | [prepare_plate.py](scripts/prepare_plate.py) | 压缩 >2 MiB 参考图（`prepare-ref`）、提取无构图色卡（`style-swatch`）与拼总览图（`stitch`） |
 | [export_images.py](scripts/export_images.py) | 校验画幅比例（1% 容差）与分辨率（小于画布时告警并用 Lanczos 放大），导出 `dist/images/01..NN.png` 与 `dist/images.zip` |
 | [measure_slide_layout.py](scripts/measure_slide_layout.py) | 吸色、底图纹理判定与画布像素坐标骨架量测（支持 16:9 / 3:4 / 9:16 / 1:1） |
