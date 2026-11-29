@@ -1,0 +1,23 @@
+{
+  "name": "oil-slide",
+  "version": "0.10.0",
+  "private": true,
+  "description": "Oil Slide CLI: connect a local folder to the web studio, sign in, and generate images with Oil Slide credits.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "oil-slide": "bin/oil-slide.mjs"
+  },
+  "files": [
+    "bin/",
+    "oil-slide/scripts/*.mjs"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/oil-oil/oil-slide.git"
+  },
+  "homepage": "https://slide.oiloil.org"
+}

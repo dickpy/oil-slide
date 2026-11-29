@@ -1068,7 +1068,14 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     const apiRoot = resolveApiRoot();
-    const token = await readOilToken();
+    let token = await readOilToken();
+    if (!token) {
+      // First run: sign in with the same device flow as the image tool, then continue connecting.
+      console.log('首次使用需要登录 Oil Slide，正在打开登录流程…');
+      const { main: imageMain } = await import('./oiloil-image.mjs');
+      const loginCode = await imageMain(['login']);
+      token = loginCode ? null : await readOilToken();
+    }
     if (!token) {
       throw new ConnectorError(
         'not_logged_in',

@@ -113,7 +113,7 @@ metadata:
 
 ```bash
 # 只读连接本机资料夹
-node <skill>/scripts/oiloil-connect.mjs connect <folder>
+npx -y github:oil-oil/oil-slide connect <folder>   # 或 node <skill>/scripts/oiloil-connect.mjs connect <folder>
 
 # 允许写回新导出的 PPTX / 网页文件（不覆盖已有用户文件，不支持删除）
 node <skill>/scripts/oiloil-connect.mjs connect <folder> --allow-write
