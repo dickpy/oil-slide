@@ -109,6 +109,37 @@ node oil-slide/scripts/oiloil-image.mjs pref set oiloil   # 以后固定用 Oil 
 
 生图消耗 Oil Slide 积分（每张图 4 积分），新账号送 100 积分，和网页版共用一个账号。[查看余额或充值](https://slide.oiloil.org/credits?utm_source=github&utm_medium=readme)
 
+## 连接本机文件夹（网页版与 MCP）
+
+在网页版 **[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)** 做 PPT 时，点击输入框下方的「连接本机文件夹」并在终端运行一条命令，云端 Agent 就能直接读取本机目录里的文档、图片、品牌素材或旧 `.pptx`，或将生成的导出文件写回本机（仅出站连接，无需开放端口；严格限制在所选目录内，自动跳过 `.git`、`.env*` 与私钥文件）：
+
+```bash
+# 只读连接
+node oil-slide/scripts/oiloil-connect.mjs connect ./my-materials
+
+# 允许将新导出的文件写回该目录（不会覆盖或删除已有文件）
+node oil-slide/scripts/oiloil-connect.mjs connect ./my-materials --allow-write
+```
+
+同一个脚本也支持 `--mcp-stdio` 本地 MCP 模式（提供 `oil_list_files`、`oil_read_file`、`oil_write_file` 三个工具），可在 Claude Code（`.mcp.json`）或 Cursor 中配置：
+
+```json
+{
+  "mcpServers": {
+    "oil-slide-folder": {
+      "command": "node",
+      "args": [
+        "/path/to/oil-slide/scripts/oiloil-connect.mjs",
+        "connect",
+        "/path/to/my-materials",
+        "--mcp-stdio",
+        "--allow-write"
+      ]
+    }
+  }
+}
+```
+
 ## 需要什么环境
 
 在 Agent 里出设计稿不需要额外安装。还原网页和导出 PPTX 时，本地脚本需要：

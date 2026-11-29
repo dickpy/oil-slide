@@ -2032,5 +2032,128 @@ class TestExportImagesScript(unittest.TestCase):
             self.assertIn("does not match deck ratio 3:4", payload["error"])
 
 
+class TestOilSlideConnectCliAndSandbox(unittest.TestCase):
+    """Tests for oil-slide/scripts/oiloil-connect.mjs path sandbox, secret filtering, caps, write guards, and MCP stdio."""
+
+    SCRIPT = SCRIPTS_DIR / "oiloil-connect.mjs"
+
+    def test_sandbox_traversal_symlink_secrets_size_cap_and_write_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "workspace"
+            outside = base / "outside"
+            root.mkdir()
+            outside.mkdir()
+
+            (root / "notes.md").write_text("# Lecture Notes\nHello Oil Slide", encoding="utf-8")
+            (root / "sub").mkdir()
+            (root / "sub" / "deck.txt").write_text("Slide 1 content", encoding="utf-8")
+            (root / ".git").mkdir()
+            (root / ".git" / "config").write_text("secret git config", encoding="utf-8")
+            (root / "node_modules").mkdir()
+            (root / "node_modules" / "pkg.js").write_text("module", encoding="utf-8")
+            (root / ".env").write_text("API_KEY=secret", encoding="utf-8")
+            (root / ".env.local").write_text("TOKEN=secret", encoding="utf-8")
+            (root / "server.pem").write_text("-----BEGIN PRIVATE KEY-----", encoding="utf-8")
+            (root / "private.key").write_text("key", encoding="utf-8")
+            (root / "id_rsa").write_text("ssh-key", encoding="utf-8")
+            (outside / "secret.txt").write_text("outside secret", encoding="utf-8")
+            (root / "escape_link.txt").symlink_to(outside / "secret.txt")
+            (root / "escape_dir").symlink_to(outside)
+
+            script_url = self.SCRIPT.resolve().as_uri()
+            node_code = f"""
+import assert from 'node:assert/strict';
+import {{ LocalSandbox }} from {json.dumps(script_url)};
+
+const rootDir = {json.dumps(str(root))};
+const ro = await LocalSandbox.create(rootDir, {{ writable: false, maxReadBytes: 1024 }});
+
+// 1. Listing skips hidden, system, secret files, and external symlinks
+const listed = await ro.list('', 2);
+assert.equal(listed.ok, true);
+const names = listed.entries.map(e => e.path);
+assert.deepEqual(names, ['notes.md', 'sub', 'sub/deck.txt']);
+
+// 2. Traversal rejected
+for (const bad of ['../outside/secret.txt', '/etc/passwd', 'sub/../../outside/secret.txt']) {{
+  await assert.rejects(() => ro.read(bad), err => err.code === 'outside_root');
+}}
+
+// 3. Symlink escape rejected
+await assert.rejects(() => ro.read('escape_link.txt'), err => err.code === 'outside_root');
+await assert.rejects(() => ro.list('escape_dir', 1), err => err.code === 'outside_root');
+
+// 4. Secret and hidden files rejected
+for (const secret of ['.env', '.env.local', '.git/config', 'node_modules/pkg.js', 'server.pem', 'private.key', 'id_rsa']) {{
+  await assert.rejects(() => ro.read(secret), err => err.code === 'forbidden_path');
+}}
+
+// 5. Read-only refusal
+await assert.rejects(() => ro.write('export.pptx', Buffer.from('pptx')), err => err.code === 'read_only');
+
+// 6. Size cap enforcement
+const rw = await LocalSandbox.create(rootDir, {{ writable: true, maxReadBytes: 32 }});
+await assert.rejects(() => rw.write('big.bin', Buffer.alloc(64, 1)), err => err.code === 'too_large');
+await rw.write(' exported.txt ', Buffer.from('ok-1'));
+const readBack = await rw.read('exported.txt');
+assert.equal(readBack.bytes.toString('utf8'), 'ok-1');
+
+// Session-written file can be updated in the same session, but pre-existing user file cannot be overwritten
+await rw.write('exported.txt', Buffer.from('ok-2'));
+const readBack2 = await rw.read('exported.txt');
+assert.equal(readBack2.bytes.toString('utf8'), 'ok-2');
+await assert.rejects(() => rw.write('notes.md', Buffer.from('overwrite')), err => err.code === 'read_only');
+await assert.rejects(() => rw.write('escape_dir/pwn.txt', Buffer.from('pwn')), err => err.code === 'outside_root');
+console.log('SANDBOX_OK');
+"""
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", node_code],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            self.assertIn("SANDBOX_OK", proc.stdout)
+
+    def test_mcp_stdio_tools_list_read_and_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "hello.md").write_text("Hello MCP", encoding="utf-8")
+
+            requests_lines = "\n".join([
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "oil_list_files", "arguments": {}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "oil_read_file", "arguments": {"path": "hello.md"}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "oil_write_file", "arguments": {"path": "out.txt", "content": "Written via MCP"}}}),
+            ]) + "\n"
+
+            proc = subprocess.run(
+                ["node", str(self.SCRIPT), "connect", str(root), "--mcp-stdio", "--allow-write"],
+                input=requests_lines,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            responses = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
+            self.assertEqual(len(responses), 5)
+            tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
+            self.assertEqual(tool_names, ["oil_list_files", "oil_read_file", "oil_write_file"])
+
+            listed = json.loads(responses[2]["result"]["content"][0]["text"])
+            self.assertTrue(listed["ok"])
+            self.assertEqual(listed["entries"][0]["name"], "hello.md")
+
+            read_res = json.loads(responses[3]["result"]["content"][0]["text"])
+            self.assertTrue(read_res["ok"])
+            self.assertEqual(read_res["content"], "Hello MCP")
+
+            write_res = json.loads(responses[4]["result"]["content"][0]["text"])
+            self.assertTrue(write_res["ok"])
+            self.assertEqual((root / "out.txt").read_text(encoding="utf-8"), "Written via MCP")
+
+
 if __name__ == "__main__":
     unittest.main()
