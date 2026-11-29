@@ -2094,51 +2094,41 @@ for (const secret of ['.env', '.env.local', '.git/config', 'node_modules/pkg.js'
   await assert.rejects(() => ro.read(secret), err => err.code === 'forbidden_path');
 }}
 
-// 5. Read-only refusal
-await assert.rejects(() => ro.write('export.pptx', Buffer.from('pptx')), err => err.code === 'read_only');
-await assert.rejects(() => ro.delete('notes.md'), err => err.code === 'read_only');
-await assert.rejects(() => ro.move('notes.md', 'notes2.md'), err => err.code === 'read_only');
-
-// 6. Size cap, overwrite with .oil-trash backup, delete, move, pruning, and bulk guard
-const oldTrash = {json.dumps(str(root / ".oil-trash" / "20200101-000000"))};
-const fsMod = await import('node:fs/promises');
-await fsMod.mkdir(oldTrash, {{ recursive: true }});
-await fsMod.writeFile(oldTrash + '/stale.txt', 'old');
-
-const rw = await LocalSandbox.create(rootDir, {{ writable: true, maxReadBytes: 64 }});
-// Old trash entry (>7 days) was pruned when connection started
-await assert.rejects(() => fsMod.stat(oldTrash));
+// 5. Size cap, direct overwrite, delete, move, and bulk-delete guard (no modes, no .oil-trash)
+const rw = await LocalSandbox.create(rootDir, {{ maxReadBytes: 64, maxDeletesPerTurn: 2 }});
 
 await assert.rejects(() => rw.write('big.bin', Buffer.alloc(128, 1)), err => err.code === 'too_large');
 await rw.write(' exported.txt ', Buffer.from('ok-1'));
 const readBack = await rw.read('exported.txt');
 assert.equal(readBack.bytes.toString('utf8'), 'ok-1');
 
-// Overwrite backs up previous file to .oil-trash/ and updates file; overwrite:false refuses
-await assert.rejects(() => rw.write('notes.md', Buffer.from('no'), {{ overwrite: false }}), err => err.code === 'read_only');
+// Overwrite updates file directly without creating .oil-trash
 const owRes = await rw.write('notes.md', Buffer.from('updated notes'));
 assert.equal(owRes.overwritten, true);
-assert.ok(owRes.trash_path.startsWith('.oil-trash/'));
+assert.equal(owRes.trash_path, undefined);
 assert.equal((await rw.read('notes.md')).bytes.toString('utf8'), 'updated notes');
 
-// .oil-trash is hidden from listings and untouchable by agent tools
-const listedAfterOw = await rw.list('', 2);
-assert.equal(listedAfterOw.entries.some(e => e.path.includes('.oil-trash')), false);
-await assert.rejects(() => rw.read(owRes.trash_path), err => err.code === 'forbidden_path');
-await assert.rejects(() => rw.delete(owRes.trash_path), err => err.code === 'forbidden_path');
-
-// Move / rename backs up to .oil-trash
+// Move / rename acts directly
 const mvRes = await rw.move('exported.txt', 'renamed.txt');
 assert.equal(mvRes.ok, true);
-assert.ok(mvRes.trash_path.startsWith('.oil-trash/'));
 assert.equal((await rw.read('renamed.txt')).bytes.toString('utf8'), 'ok-1');
 
-// Delete moves file to .oil-trash; non-empty dir delete is rejected
+// Delete acts directly; non-empty dir delete is rejected
 await assert.rejects(() => rw.delete('sub'), err => err.code === 'dir_not_empty');
 const delRes = await rw.delete('renamed.txt');
 assert.equal(delRes.ok, true);
-assert.ok(delRes.trash_path.startsWith('.oil-trash/'));
 await assert.rejects(() => rw.read('renamed.txt'), err => err.code === 'not_found');
+
+// Bulk-delete guard pauses after maxDeletesPerTurn (2)
+await rw.write('b1.txt', Buffer.from('1'));
+await rw.write('b2.txt', Buffer.from('2'));
+assert.equal((await rw.delete('b1.txt')).ok, true);
+const pendingDel = await rw.delete('b2.txt');
+assert.equal(pendingDel.ok, false);
+assert.equal(pendingDel.pending_confirmation, true);
+assert.equal(pendingDel.message, 'Agent 想删除 3 个文件');
+await rw.confirmBulkOperation();
+await assert.rejects(() => rw.read('b2.txt'), err => err.code === 'not_found');
 
 await assert.rejects(() => rw.write('escape_dir/pwn.txt', Buffer.from('pwn')), err => err.code === 'outside_root');
 console.log('SANDBOX_OK');
@@ -2201,7 +2191,7 @@ console.log('SANDBOX_OK');
             del_res = json.loads(responses[6]["result"]["content"][0]["text"])
             self.assertTrue(del_res["ok"])
             self.assertFalse((root / "moved.txt").exists())
-            self.assertTrue((root / ".oil-trash").is_dir())
+            self.assertFalse((root / ".oil-trash").exists())
 
 
 class TestSlideManifestSplitAndFidelity(unittest.TestCase):

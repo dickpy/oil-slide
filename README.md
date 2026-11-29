@@ -109,22 +109,15 @@ node oil-slide/scripts/oiloil-image.mjs pref set oiloil   # 以后固定用 Oil 
 
 生图消耗 Oil Slide 积分（每张图 4 积分），新账号送 100 积分，和网页版共用一个账号。[查看余额或充值](https://slide.oiloil.org/credits?utm_source=github&utm_medium=readme)
 
-## 连接本机文件夹（网页版与 MCP）
+## 连接工作区（网页版与 MCP）
 
-在网页版 **[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)** 做 PPT 时，可以直接在页面上点「连接本机文件夹」选择目录，或在终端运行一条命令连接。云端 Agent 能读取文件夹里的文档、图片、品牌素材和旧 `.pptx`，也能新建、覆盖、移动或删除文件。
-
-- **两种模式**：默认为**「可读写（含覆盖和删除）」**；也可选择**「只读」**（命令行加 `--read-only`）。
-- **`.oil-trash` 可恢复保护**：每次覆盖、移动/重命名或删除文件前，原文件都会自动备份到 `<root>/.oil-trash/<YYYYMMDD-HHMMSS>/<相对路径>`，随时可以找回；启动连接时自动清理超过 7 天的旧备份，且 `.oil-trash` 对 Agent 隐藏、不可被删除。
+在网页版 **[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)** 做 PPT 时，可以直接在页面上点「选择工作区」选择你用来制作 PPT 的文件夹，或在终端进入该文件夹后运行一条命令连接。Agent 就能直接读取里面的文档、图片、品牌素材和旧 `.pptx`，也能新建、修改、移动或删除工作区内的文件。
 
 ```bash
-# 默认：可读写（含覆盖和删除，修改前自动备份到 .oil-trash/）
 npx -y github:oil-oil/oil-slide connect .
-
-# 只读连接
-npx -y github:oil-oil/oil-slide connect . --read-only
 ```
 
-连接只从你的电脑往外发起，不用开端口；Agent 只能访问你选的这个文件夹，`.git`、`.oil-trash`、`.env*` 和私钥文件会被自动跳过。按 Ctrl-C 随时断开。
+连接只从你的电脑往外发起，不用开端口；Agent 只能访问你选的这个工作区文件夹，`.git`、`.env*` 和私钥文件会被自动跳过。按 Ctrl-C 随时断开。
 
 同一个脚本也支持 `--mcp-stdio` 本地 MCP 模式（提供 `oil_list_files`、`oil_read_file`、`oil_write_file`、`oil_delete_file`、`oil_move_file` 五个工具），可在 Claude Code（`.mcp.json`）或 Cursor 中配置：
 
@@ -137,7 +130,7 @@ npx -y github:oil-oil/oil-slide connect . --read-only
         "-y",
         "github:oil-oil/oil-slide",
         "connect",
-        "/path/to/my-materials",
+        "/path/to/my-workspace",
         "--mcp-stdio"
       ]
     }

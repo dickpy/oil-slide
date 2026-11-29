@@ -96,7 +96,7 @@ metadata:
 | [brand_ref.py](scripts/brand_ref.py) | 生成透明 Logo（深浅双版）与 `1280×720` 品牌参考卡 |
 | [extract_pptx.py](scripts/extract_pptx.py) | 拆解已有 `.pptx` 的文字、表格、演讲备注与去重嵌入图到 `assets/media/` |
 | [oiloil-image.mjs](scripts/oiloil-image.mjs) | 可选生图 CLI（Node 22+ 零依赖，支持 `--size`/`--ref`/`--background transparent`） |
-| [oiloil-connect.mjs](scripts/oiloil-connect.mjs) | 本机文件夹连接器与本地 MCP stdio 服务（Node 22+ 零依赖，默认可读写，`--read-only` 只读，支持 `--mcp-stdio`） |
+| [oiloil-connect.mjs](scripts/oiloil-connect.mjs) | 工作区文件夹连接器与本地 MCP stdio 服务（Node 22+ 零依赖，支持 `connect <folder>` 与 `--mcp-stdio`） |
 | [asset_sheet.py](scripts/asset_sheet.py) | 图生图素材：生成一页物件的网格提示词（`prompt`），并把透明网格图切成单个素材（`slice`） |
 | [crop_asset.py](scripts/crop_asset.py) | 本地坐标裁切，支持遮罩、去底与边缘渐隐 |
 | [prepare_plate.py](scripts/prepare_plate.py) | 压缩 >2 MiB 参考图（`prepare-ref`）、提取无构图色卡（`style-swatch`）与拼总览图（`stitch`） |
@@ -107,19 +107,12 @@ metadata:
 | [render_gradient.py](scripts/render_gradient.py) | 无色带平滑渐变底图生成（可选） |
 | [verify_deck.py](scripts/verify_deck.py) | `--skip-pptx` 快速 HTML 核验与 HTML/PPTX 双端并排对比 |
 
-## 连接本机文件夹（CLI 与 MCP stdio）
+## 连接工作区（CLI 与 MCP stdio）
 
-使用 `scripts/oiloil-connect.mjs`（Node 22+ 零依赖，复用 `oiloil-image.mjs login` 凭据）可将本机目录以严格沙箱模式连接到网页工作台（仅出站长轮询，不监听本地端口；自动跳过 `.git`、`.oil-trash`、`node_modules`、`.env*` 与 `*.pem`/`*.key`/`id_rsa` 等密钥文件，单文件上限 25 MB）：
-
-- **两种模式**：默认为**「可读写（含覆盖和删除）」**（`--allow-write` 保留为兼容别名）；传入 `--read-only` 切换为**「只读」**。
-- **`.oil-trash` 可恢复保护**：每次覆盖、移动/重命名或删除文件前，原文件都会自动保存到 `<root>/.oil-trash/<YYYYMMDD-HHMMSS>/<相对路径>`（连接启动时自动清理超过 7 天的旧备份；`.oil-trash` 对列举和 Agent 隐藏）。
+使用 `scripts/oiloil-connect.mjs`（Node 22+ 零依赖，复用 `oiloil-image.mjs login` 凭据）可将本机文件夹作为工作区连接到网页工作台（仅出站长轮询，不监听本地端口；自动跳过 `.git`、`node_modules`、`.env*` 与 `*.pem`/`*.key`/`id_rsa` 等密钥文件，单文件上限 25 MB）：
 
 ```bash
-# 默认：可读写（含覆盖和删除，修改前自动备份到 .oil-trash/）
-npx -y github:oil-oil/oil-slide connect <folder>   # 或 node <skill>/scripts/oiloil-connect.mjs connect <folder>
-
-# 只读连接本机资料夹
-node <skill>/scripts/oiloil-connect.mjs connect <folder> --read-only
+npx -y github:oil-oil/oil-slide connect .   # 或 node <skill>/scripts/oiloil-connect.mjs connect <folder>
 ```
 
 也可通过 `--mcp-stdio` 作为本地 MCP 服务运行（暴露 `oil_list_files`、`oil_read_file`、`oil_write_file`、`oil_delete_file`、`oil_move_file` 五个工具），供 Claude Code 或 Cursor 直接调用。Claude Code（`.mcp.json`）配置示例：
@@ -132,7 +125,7 @@ node <skill>/scripts/oiloil-connect.mjs connect <folder> --read-only
       "args": [
         "<skill>/scripts/oiloil-connect.mjs",
         "connect",
-        "/path/to/folder",
+        "/path/to/workspace",
         "--mcp-stdio"
       ]
     }
