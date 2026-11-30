@@ -87,9 +87,15 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class _ThreadingStaticServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 64
+
+
 def _start_static_server(root: Path) -> tuple[socketserver.TCPServer, int]:
     handler = functools.partial(_QuietHandler, directory=str(root))
-    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    server = _ThreadingStaticServer(("127.0.0.1", 0), handler)
     port = int(server.server_address[1])
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -512,12 +518,45 @@ def capture_html_slides(
                                     }
                                     p = p.parentElement;
                                 }
+                                let paintedX = r.x;
+                                let paintedY = r.y;
+                                let paintedW = r.width;
+                                let paintedH = r.height;
+                                if ((cs.objectFit === 'contain' || cs.objectFit === 'scale-down') && img.naturalWidth > 0 && img.naturalHeight > 0 && r.width > 0 && r.height > 0) {
+                                    const natRatio = img.naturalWidth / img.naturalHeight;
+                                    const boxRatio = r.width / r.height;
+                                    let fitW = r.width;
+                                    let fitH = r.height;
+                                    if (cs.objectFit === 'scale-down' && img.naturalWidth <= r.width && img.naturalHeight <= r.height) {
+                                        fitW = img.naturalWidth;
+                                        fitH = img.naturalHeight;
+                                    } else if (natRatio > boxRatio) {
+                                        fitW = r.width;
+                                        fitH = r.width / natRatio;
+                                    } else {
+                                        fitH = r.height;
+                                        fitW = r.height * natRatio;
+                                    }
+                                    const posParts = (cs.objectPosition || '50% 50%').trim().split(/\\s+/);
+                                    const parsePos = (tok, free) => {
+                                        if (!tok || tok === 'center') return free * 0.5;
+                                        if (tok === 'left' || tok === 'top') return 0;
+                                        if (tok === 'right' || tok === 'bottom') return free;
+                                        if (tok.endsWith('%')) return free * (parseFloat(tok) / 100);
+                                        const px = parseFloat(tok);
+                                        return Number.isFinite(px) ? px : free * 0.5;
+                                    };
+                                    paintedX = r.x + parsePos(posParts[0], r.width - fitW);
+                                    paintedY = r.y + parsePos(posParts[1] || '50%', r.height - fitH);
+                                    paintedW = fitW;
+                                    paintedH = fitH;
+                                }
                                 return {
                                     src: img.getAttribute('src') || '',
-                                    x: Math.round(r.x),
-                                    y: Math.round(r.y),
-                                    w: Math.round(r.width),
-                                    h: Math.round(r.height),
+                                    x: Math.round(paintedX),
+                                    y: Math.round(paintedY),
+                                    w: Math.round(paintedW),
+                                    h: Math.round(paintedH),
                                     framed,
                                     clippedEdges,
                                     flipX,
@@ -694,10 +733,10 @@ def capture_html_slides(
                     return {}
                 px = alpha.load()
                 edges = {
-                    "top": [int(px[x, 0]) for x in range(w)],
-                    "bottom": [int(px[x, h - 1]) for x in range(w)],
-                    "left": [int(px[0, y]) for y in range(h)],
-                    "right": [int(px[w - 1, y]) for y in range(h)],
+                    "top": [max(int(px[x, 0]), int(px[x, min(1, h - 1)])) for x in range(w)],
+                    "bottom": [max(int(px[x, h - 1]), int(px[x, max(0, h - 2)])) for x in range(w)],
+                    "left": [max(int(px[0, y]), int(px[min(1, w - 1), y])) for y in range(h)],
+                    "right": [max(int(px[w - 1, y]), int(px[max(0, w - 2), y])) for y in range(h)],
                 }
         except Exception:
             return {}
@@ -793,10 +832,10 @@ def capture_html_slides(
             flip_x = bool(im_info.get("flipX"))
             flip_y = bool(im_info.get("flipY"))
             for side_name, is_floating, gap_px in (
-                ("top", iy > 14, iy),
-                ("bottom", iy + ih < height - 14, height - (iy + ih)),
-                ("left", ix > 14, ix),
-                ("right", ix + iw < width - 14, width - (ix + iw)),
+                ("top", iy > 4, iy),
+                ("bottom", iy + ih < height - 4, height - (iy + ih)),
+                ("left", ix > 4, ix),
+                ("right", ix + iw < width - 4, width - (ix + iw)),
             ):
                 if not is_floating or _abuts_sibling(side_name) or clipped_edges.get(side_name):
                     continue

@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
@@ -391,11 +392,49 @@ def slice_sheet(sheet_path, names, cols, rows, out_dir, pad=24) -> list[dict]:
         asset.putalpha(ImageChops.multiply(asset.getchannel("A"), mask.crop(box)))
         path = out_dir / f"{name}.png"
         asset.save(path)
-        item_res = {"name": name, "path": str(path), "size": list(asset.size), "flags": flags}
+        item_res: dict[str, Any] = {"name": name, "path": str(path), "size": list(asset.size), "flags": flags}
+        bleed_edges = _detect_bleed_edges(asset)
+        if bleed_edges:
+            item_res["bleed_edges"] = bleed_edges
+            item_res["anchor_css"] = " ".join(f"{side}: 0;" for side in bleed_edges)
         if auto_matted:
             item_res["auto_matted"] = True
         results.append(item_res)
     return results
+
+
+def _detect_bleed_edges(asset: Image.Image, alpha_threshold: int = 160) -> list[str]:
+    """Return sprite edges ('top','bottom','left','right') with a hard flush opaque cut."""
+    if asset.mode != "RGBA":
+        return []
+    w, h = asset.size
+    if w < 16 or h < 16:
+        return []
+    alpha = asset.getchannel("A")
+    lo, _ = alpha.getextrema()
+    if lo >= 248:
+        return []
+    px = alpha.load()
+    edges = (
+        ("top", [max(int(px[x, 0]), int(px[x, min(1, h - 1)])) for x in range(w)]),
+        ("bottom", [max(int(px[x, h - 1]), int(px[x, max(0, h - 2)])) for x in range(w)]),
+        ("left", [max(int(px[0, y]), int(px[min(1, w - 1), y])) for y in range(h)]),
+        ("right", [max(int(px[w - 1, y]), int(px[max(0, w - 2), y])) for y in range(h)]),
+    )
+    bleed: list[str] = []
+    for side_name, vals in edges:
+        max_run = 0
+        cur = 0
+        for a in vals:
+            if a >= alpha_threshold:
+                cur += 1
+                if cur > max_run:
+                    max_run = cur
+            else:
+                cur = 0
+        if max_run >= 16 and (max_run / float(max(1, len(vals)))) >= 0.12:
+            bleed.append(side_name)
+    return bleed
 
 
 def contact_sheet(paths, out_path) -> None:

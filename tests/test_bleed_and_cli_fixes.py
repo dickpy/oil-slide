@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "oil-slide" / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+import asset_sheet
 import crop_asset
 import deck_shell
 
@@ -243,6 +244,88 @@ class TestBleedEdgeAndCliFixes(unittest.TestCase):
             self.assertEqual(p3.returncode, 0, p3.stdout + p3.stderr)
             rep3 = json.loads(p3.stdout)
             self.assertTrue(rep3["ok"])
+
+    def test_verify_deck_catches_10px_gap_object_fit_contain_and_1px_antialiased_edge(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "assets" / "cutouts").mkdir(parents=True, exist_ok=True)
+            (root / "web" / "slides").mkdir(parents=True, exist_ok=True)
+
+            # Sprite with 1px antialiased semi-transparent outer row (y=319 alpha=90) and solid hard cut on y=318
+            im = Image.new("RGBA", (320, 320), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(im)
+            draw.rectangle([90, 80, 319, 318], fill=(58, 131, 239, 255))
+            draw.line([(90, 319), (319, 319)], fill=(58, 131, 239, 90))
+            im.save(root / "assets" / "cutouts" / "aa_bleed.png", format="PNG")
+
+            theme = {
+                "title": "Tight Bleed Guard",
+                "ratio": "16:9",
+                "bg": "#F7F8FA",
+                "ink": "#14171F",
+                "accent": "#3A83EF",
+                "motion": "none",
+            }
+            (root / "web" / "theme.json").write_text(json.dumps(theme), encoding="utf-8")
+            # Slide 1: 10px white sliver at bottom (top:750 + height:320 = 1070, 10px above 1080) -> MUST fail!
+            (root / "web" / "slides" / "s01.html").write_text(
+                '<div style="padding:72px;"><h1>Ten Pixel Gap</h1><p>Bottom gap check.</p></div>'
+                '<img src="../assets/cutouts/aa_bleed.png" style="position:absolute;right:0;top:750px;width:320px;height:320px;" />',
+                encoding="utf-8",
+            )
+            # Slide 2: object-fit:contain letterbox centered vertically inside full-height box -> painted bottom floats!
+            (root / "web" / "slides" / "s02.html").write_text(
+                '<div style="padding:72px;"><h1>Object Fit Contain</h1><p>Letterboxed sprite.</p></div>'
+                '<img src="../assets/cutouts/aa_bleed.png" style="position:absolute;right:0;top:0;width:320px;height:1080px;object-fit:contain;" />',
+                encoding="utf-8",
+            )
+            deck_shell.assemble_from_slides_dir(
+                root / "web" / "slides",
+                root / "web" / "index.html",
+                theme_path=root / "web" / "theme.json",
+                ratio="16:9",
+            )
+            p = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "verify_deck.py"),
+                    "--html",
+                    str(root / "web" / "index.html"),
+                    "--out-dir",
+                    str(root / "verify"),
+                    "--skip-pptx",
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            rep = json.loads(p.stdout)
+            issues = rep["html"]["issues"]
+            self.assertTrue(
+                any("Slide 1: floating-bleed-cutout" in i and "BOTTOM" in i for i in issues),
+                f"Expected 10px bottom sliver with 1px AA edge to be blocked on Slide 1, got: {issues}",
+            )
+            self.assertTrue(
+                any("Slide 2: floating-bleed-cutout" in i and "BOTTOM" in i for i in issues),
+                f"Expected object-fit:contain floating painted bottom to be blocked on Slide 2, got: {issues}",
+            )
+
+    def test_asset_sheet_slice_reports_bleed_edges_and_anchor_css(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sheet_path = root / "sheet.png"
+            sheet = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(sheet)
+            # Single-cell sprite bleeding off the bottom edge of the sheet
+            draw.rectangle([140, 140, 380, 511], fill=(58, 131, 239, 255))
+            sheet.save(sheet_path, format="PNG")
+            out_dir = root / "out"
+            res = asset_sheet.slice_sheet(sheet_path, ["sleeve"], 1, 1, out_dir)
+            self.assertEqual(len(res), 1)
+            self.assertEqual(res[0].get("bleed_edges"), ["bottom"])
+            self.assertEqual(res[0].get("anchor_css"), "bottom: 0;")
 
     def test_oiloil_image_retries_once_on_confirmed_unbilled_504_and_never_on_402_or_500(self):
         buf = io.BytesIO()

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 
 import type { Context } from "@deepseek-ai/cordis";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
@@ -8,15 +9,16 @@ import {
   resolvePluginAssets,
   type ResolvedPluginAssets,
 } from "./assets.ts";
-import { compileDeckToPptx } from "./compiler.ts";
+import { compileDeckToPptx, maybeRebuildIndexFromSlides } from "./compiler.ts";
 import {
   assertAbsoluteWorkspace,
   readDeckHtmlPreview,
   readStandaloneDeckHtml,
   readWorkspaceImageDataUrl,
+  resolveConfinedWorkspacePath,
   scanWorkspaceDecks,
 } from "./decks.ts";
-import { runEnvironmentDoctor } from "./doctor.ts";
+import { resolveBestPython, runEnvironmentDoctor } from "./doctor.ts";
 import { REMOTE_NAMESPACE } from "../shared/remote-contract.ts";
 import type {
   BrandAssetsRequest,
@@ -166,9 +168,42 @@ export class OilSlideService extends TypertRemoteService {
     return { workspaceRoot, decks };
   }
 
+  async ensureFreshDeckIndex(
+    workspaceRoot: string,
+    deckRelPath: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      const py = await resolveBestPython(this.assets, signal);
+      if (py === null) return;
+      const root = assertAbsoluteWorkspace(workspaceRoot);
+      const realRoot = await realpath(root);
+      const normalizedDeckRel = deckRelPath.trim() === "" ? "." : deckRelPath.trim();
+      const deckAbs =
+        normalizedDeckRel === "."
+          ? realRoot
+          : await resolveConfinedWorkspacePath(realRoot, normalizedDeckRel);
+      const htmlRel =
+        normalizedDeckRel === "."
+          ? "web/index.html"
+          : `${normalizedDeckRel.replace(/\/+$/, "")}/web/index.html`;
+      const htmlAbs = await resolveConfinedWorkspacePath(realRoot, htmlRel);
+      await maybeRebuildIndexFromSlides({
+        pythonBin: py.bin,
+        scriptsDir: this.assets.scriptsDir,
+        deckAbs,
+        htmlAbs,
+        workspaceRoot: realRoot,
+        signal,
+      });
+    } catch {
+      // Best-effort refresh before preview/export; fall back to existing web/index.html on error
+    }
+  }
+
   async getDeckHtmlPreview(
     request: DeckHtmlPreviewRequest,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<DeckHtmlPreviewResult> {
     const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
     if (workspaceRoot === null) {
@@ -181,12 +216,13 @@ export class OilSlideService extends TypertRemoteService {
         error: "No workspaceRoot available",
       };
     }
+    await this.ensureFreshDeckIndex(workspaceRoot, request.deckRelPath, signal);
     return readDeckHtmlPreview(workspaceRoot, request.deckRelPath);
   }
 
   async getStandaloneDeckHtml(
     request: DeckHtmlPreviewRequest,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<DeckHtmlPreviewResult> {
     const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
     if (workspaceRoot === null) {
@@ -199,6 +235,7 @@ export class OilSlideService extends TypertRemoteService {
         error: "No workspaceRoot available",
       };
     }
+    await this.ensureFreshDeckIndex(workspaceRoot, request.deckRelPath, signal);
     return readStandaloneDeckHtml(workspaceRoot, request.deckRelPath);
   }
 

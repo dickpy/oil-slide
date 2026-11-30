@@ -1185,7 +1185,26 @@ var OilSlideService = class extends TypertRemoteService {
 			decks: await scanWorkspaceDecks(workspaceRoot)
 		};
 	}
-	async getDeckHtmlPreview(request, _signal) {
+	async ensureFreshDeckIndex(workspaceRoot, deckRelPath, signal) {
+		try {
+			const py = await resolveBestPython(this.assets, signal);
+			if (py === null) return;
+			const root = assertAbsoluteWorkspace(workspaceRoot);
+			const realRoot = await realpath(root);
+			const normalizedDeckRel = deckRelPath.trim() === "" ? "." : deckRelPath.trim();
+			const deckAbs = normalizedDeckRel === "." ? realRoot : await resolveConfinedWorkspacePath(realRoot, normalizedDeckRel);
+			const htmlAbs = await resolveConfinedWorkspacePath(realRoot, normalizedDeckRel === "." ? "web/index.html" : `${normalizedDeckRel.replace(/\/+$/, "")}/web/index.html`);
+			await maybeRebuildIndexFromSlides({
+				pythonBin: py.bin,
+				scriptsDir: this.assets.scriptsDir,
+				deckAbs,
+				htmlAbs,
+				workspaceRoot: realRoot,
+				signal
+			});
+		} catch {}
+	}
+	async getDeckHtmlPreview(request, signal) {
 		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
 		if (workspaceRoot === null) return {
 			found: false,
@@ -1195,9 +1214,10 @@ var OilSlideService = class extends TypertRemoteService {
 			html: "",
 			error: "No workspaceRoot available"
 		};
+		await this.ensureFreshDeckIndex(workspaceRoot, request.deckRelPath, signal);
 		return readDeckHtmlPreview(workspaceRoot, request.deckRelPath);
 	}
-	async getStandaloneDeckHtml(request, _signal) {
+	async getStandaloneDeckHtml(request, signal) {
 		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
 		if (workspaceRoot === null) return {
 			found: false,
@@ -1207,6 +1227,7 @@ var OilSlideService = class extends TypertRemoteService {
 			html: "",
 			error: "No workspaceRoot available"
 		};
+		await this.ensureFreshDeckIndex(workspaceRoot, request.deckRelPath, signal);
 		return readStandaloneDeckHtml(workspaceRoot, request.deckRelPath);
 	}
 	async getWorkspaceImageDataUrl(request, _signal) {
