@@ -4,9 +4,10 @@ import { lstat, mkdir, readFile, readdir, readlink, realpath, stat } from "node:
 import path, { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { homedir } from "node:os";
+import { createHash } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import { z } from "zod";
 import { BUNDLED_SKILL_RANK } from "@deepseek-ai/dsh-skill";
 import { defineTool } from "@deepseek-ai/dsh-tools";
@@ -93,6 +94,537 @@ async function loadBrandAssets(brandDir) {
 	};
 	brandCache.set(brandDir, result);
 	return result;
+}
+// src/host/credentials.ts
+const IMAGE_TOKEN_REFS = ["OIL_SLIDE_TOKEN", "OIL_TOKEN"];
+const OIL_SLIDE_CONFIG_LABEL = "oil-slide/config.json";
+function resolveOilSlideConfigPath(options = {}) {
+	const env = options.env ?? process.env;
+	const platform = options.platform ?? process.platform;
+	const home = options.homeDir ?? homedir();
+	const p = platform === "win32" ? path.win32 : path.posix;
+	const root = platform === "win32" ? env.APPDATA?.trim() || p.join(home, "AppData", "Roaming") : env.XDG_CONFIG_HOME?.trim() || p.join(home, ".config");
+	return p.join(root, "oil-slide", "config.json");
+}
+function getCredentialsService(ctx) {
+	const value = ctx?.get?.("credentials");
+	if (typeof value !== "object" || value === null) return void 0;
+	const candidate = value;
+	if (typeof candidate.resolve !== "function" || typeof candidate.describe !== "function") return;
+	return candidate;
+}
+/**
+* Inspect whether Oil Slide image credentials are available, in precedence order:
+* OIL_SLIDE_TOKEN, OIL_TOKEN (via DSH Credentials or env), then oil-slide/config.json
+* (file existence only). Never reads or returns secret plaintext.
+*/
+async function inspectImageTokenStatus(ctx, options = {}) {
+	const env = options.env ?? process.env;
+	const credentials = getCredentialsService(ctx);
+	const foundKeys = [];
+	const sources = /* @__PURE__ */ new Set();
+	for (const ref of IMAGE_TOKEN_REFS) {
+		let foundInCredentials = false;
+		if (credentials !== void 0) try {
+			const info = await credentials.describe(ref);
+			if (info.configured) {
+				foundKeys.push(ref);
+				sources.add(info.source ?? "dsh-credentials");
+				foundInCredentials = true;
+			}
+		} catch {}
+		if (!foundInCredentials) {
+			const envVal = env[ref]?.trim();
+			if (envVal !== void 0 && envVal !== "") {
+				foundKeys.push(ref);
+				sources.add("env");
+			}
+		}
+	}
+	const configPath = resolveOilSlideConfigPath(options);
+	try {
+		if ((await stat(configPath)).isFile()) {
+			foundKeys.push(OIL_SLIDE_CONFIG_LABEL);
+			sources.add("config-file");
+		}
+	} catch {}
+	return {
+		configured: foundKeys.length > 0,
+		foundKeys,
+		source: sources.size > 0 ? [...sources].join(", ") : "none"
+	};
+}
+// src/host/doctor.ts
+const execFileAsync$1 = promisify(execFile);
+const REQUIRED_SCRIPTS = [
+	"html_to_pptx.py",
+	"deck_shell.py",
+	"measure_slide_layout.py",
+	"prepare_plate.py",
+	"verify_deck.py"
+];
+const PYTHON_PROBE_SCRIPT = `
+import json, sys, os
+out = {
+  "version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+  "major": sys.version_info.major,
+  "minor": sys.version_info.minor,
+  "pillow": False,
+  "pptx": False,
+  "playwright": False,
+  "chromiumPath": None,
+}
+try:
+  import PIL
+  out["pillow"] = True
+except Exception:
+  pass
+try:
+  import pptx
+  out["pptx"] = True
+except Exception:
+  pass
+try:
+  import playwright
+  out["playwright"] = True
+  from playwright.sync_api import sync_playwright
+  try:
+    with sync_playwright() as p:
+      exe = p.chromium.executable_path
+      if exe and os.path.exists(exe):
+        out["chromiumPath"] = exe
+  except Exception:
+    pass
+except Exception:
+  pass
+print(json.dumps(out))
+`.trim();
+function candidatePythonBins(assets) {
+	const list = [];
+	const envPy = (process.env.OIL_SLIDE_PYTHON || process.env.OIL_PPT_PYTHON)?.trim();
+	if (envPy !== void 0 && envPy !== "") list.push(envPy);
+	if (assets.repoRoot !== null) {
+		const venvPy = join(assets.repoRoot, ".venv", "bin", "python");
+		if (existsSync(venvPy)) list.push(venvPy);
+	}
+	list.push("python3", "python");
+	return [...new Set(list)];
+}
+async function probePython(bin, signal) {
+	try {
+		const { stdout } = await execFileAsync$1(bin, ["-c", PYTHON_PROBE_SCRIPT], {
+			timeout: 8e3,
+			signal
+		});
+		const parsed = JSON.parse(stdout.trim());
+		if (typeof parsed.version === "string") return parsed;
+		return null;
+	} catch {
+		return null;
+	}
+}
+let cachedBestPython = null;
+let cachedFastPython = null;
+function pythonCacheKey(assets) {
+	return `${assets.repoRoot ?? ""}|${process.env.OIL_SLIDE_PYTHON ?? ""}|${process.env.OIL_PPT_PYTHON ?? ""}`;
+}
+/**
+* Lightweight Python 3.10+ lookup for stdlib-only scripts (e.g. deck_shell.py)
+* without importing Playwright or launching Chromium drivers.
+*/
+async function resolvePythonBinFast(assets, signal) {
+	const key = pythonCacheKey(assets);
+	const now = Date.now();
+	if (cachedFastPython !== null && cachedFastPython.key === key && cachedFastPython.expiresAt > now) return cachedFastPython.bin;
+	if (cachedBestPython !== null && cachedBestPython.key === key && cachedBestPython.expiresAt > now) return cachedBestPython.value?.bin ?? null;
+	for (const bin of candidatePythonBins(assets)) try {
+		const { stdout } = await execFileAsync$1(bin, ["-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"], {
+			timeout: 3e3,
+			signal
+		});
+		const [maj, min] = stdout.trim().split(".").map((s) => Number.parseInt(s, 10));
+		if (Number.isFinite(maj) && Number.isFinite(min) && (maj > 3 || maj === 3 && min >= 10)) {
+			cachedFastPython = {
+				key,
+				bin,
+				expiresAt: now + 6e4
+			};
+			return bin;
+		}
+	} catch {}
+	cachedFastPython = {
+		key,
+		bin: null,
+		expiresAt: now + 15e3
+	};
+	return null;
+}
+async function resolveBestPython(assets, signal, options) {
+	const key = pythonCacheKey(assets);
+	const now = Date.now();
+	if (!options?.forceRefresh && cachedBestPython !== null && cachedBestPython.key === key && cachedBestPython.expiresAt > now) return cachedBestPython.value;
+	let fallback = null;
+	for (const bin of candidatePythonBins(assets)) {
+		const probe = await probePython(bin, signal);
+		if (probe === null) continue;
+		if ((probe.major > 3 || probe.major === 3 && probe.minor >= 10) && probe.pillow && probe.pptx && probe.playwright) {
+			const result = {
+				bin,
+				probe
+			};
+			cachedBestPython = {
+				key,
+				value: result,
+				expiresAt: now + 6e4
+			};
+			return result;
+		}
+		if (fallback === null) fallback = {
+			bin,
+			probe
+		};
+	}
+	cachedBestPython = {
+		key,
+		value: fallback,
+		expiresAt: now + 3e4
+	};
+	return fallback;
+}
+async function runEnvironmentDoctor(options) {
+	const { assets, ctx, signal, env, platform, homeDir } = options;
+	const checks = [];
+	const missingScripts = REQUIRED_SCRIPTS.filter((name) => !existsSync(join(assets.scriptsDir, name)));
+	checks.push(missingScripts.length === 0 ? {
+		id: "scripts",
+		label: "oil-slide 脚本",
+		status: "ok",
+		detail: `已就绪（${assets.mode} 模式，${REQUIRED_SCRIPTS.length} 个核心脚本）`
+	} : {
+		id: "scripts",
+		label: "oil-slide 脚本",
+		status: "missing",
+		detail: `缺少脚本: ${missingScripts.join(", ")}`,
+		fixHint: "请检查 oil-slide/scripts/ 或重新执行 pnpm sync:assets"
+	});
+	const py = await resolveBestPython(assets, signal, { forceRefresh: true });
+	if (py === null) {
+		checks.push({
+			id: "python",
+			label: "Python 3.10+",
+			status: "missing",
+			detail: "未检测到可用 Python 3.10+ 运行时",
+			fixHint: "安装 Python 3.10+ 或设置环境变量 OIL_PPT_PYTHON"
+		});
+		checks.push({
+			id: "python-deps",
+			label: "Pillow / python-pptx / Playwright",
+			status: "missing",
+			detail: "因缺少 Python 运行时跳过依赖检查",
+			fixHint: "pip install pillow python-pptx playwright && playwright install chromium"
+		});
+	} else {
+		const pyOk = py.probe.major > 3 || py.probe.major === 3 && py.probe.minor >= 10;
+		checks.push({
+			id: "python",
+			label: "Python 3.10+",
+			status: pyOk ? "ok" : "warn",
+			detail: `Python ${py.probe.version} (${py.bin})`,
+			...pyOk ? {} : { fixHint: "建议升级至 Python 3.10+" }
+		});
+		const missingLibs = [];
+		if (!py.probe.pillow) missingLibs.push("Pillow");
+		if (!py.probe.pptx) missingLibs.push("python-pptx");
+		if (!py.probe.playwright) missingLibs.push("playwright");
+		if (missingLibs.length > 0) checks.push({
+			id: "python-deps",
+			label: "渲染与 PPTX 依赖",
+			status: "missing",
+			detail: `缺少: ${missingLibs.join(", ")}`,
+			fixHint: `${py.bin} -m pip install pillow python-pptx playwright && ${py.bin} -m playwright install chromium`
+		});
+		else if (py.probe.chromiumPath === null) checks.push({
+			id: "python-deps",
+			label: "渲染与 PPTX 依赖",
+			status: "warn",
+			detail: "Pillow / python-pptx / playwright 已安装，但未找到 Chromium 浏览器",
+			fixHint: `${py.bin} -m playwright install chromium`
+		});
+		else checks.push({
+			id: "python-deps",
+			label: "渲染与 PPTX 依赖",
+			status: "ok",
+			detail: "Pillow、python-pptx、Playwright & Chromium 均已就绪"
+		});
+	}
+	const token = await inspectImageTokenStatus(ctx, {
+		env,
+		platform,
+		homeDir
+	});
+	checks.push(token.configured ? {
+		id: "token",
+		label: "Oil Slide 生图登录",
+		status: "ok",
+		detail: `已检测到 ${token.foundKeys.join(", ")}（来源：${token.source}；若宿主自带生图工具也可直接使用）`
+	} : {
+		id: "token",
+		label: "Oil Slide 生图登录",
+		status: "warn",
+		detail: "未检测到 OIL_SLIDE_TOKEN、OIL_TOKEN 或本机 oil-slide/config.json（可选：若宿主自带生图工具则无需登录）",
+		fixHint: "运行 node <skill>/scripts/oiloil-image.mjs login（或使用宿主自带的生图工具）"
+	});
+	return {
+		ok: checks.every((c) => c.status !== "missing"),
+		pythonBin: py?.bin ?? null,
+		skillDir: assets.skillDir,
+		checks
+	};
+}
+// src/host/imageOptimizer.ts
+const CACHE_DIR = join(tmpdir(), "dsh-oil-slide-img-cache-v1");
+const MAX_MEM_ENTRIES = 128;
+const MIN_CONVERT_BYTES = 36864;
+const CONVERTIBLE_EXTS = /* @__PURE__ */ new Set([
+	".png",
+	".jpg",
+	".jpeg",
+	".webp"
+]);
+const memCache = /* @__PURE__ */ new Map();
+const inFlight = /* @__PURE__ */ new Map();
+let pillowAvailable = null;
+function clampQuality(q) {
+	if (q === void 0 || !Number.isFinite(q)) return 85;
+	return Math.max(40, Math.min(96, Math.round(q)));
+}
+function clampMaxWidth(w) {
+	if (w === void 0 || !Number.isFinite(w) || w <= 0) return 0;
+	return Math.max(64, Math.min(4096, Math.round(w)));
+}
+function buildOptimizeKey(spec) {
+	const maxW = clampMaxWidth(spec.maxWidth);
+	const quality = clampQuality(spec.quality);
+	return createHash("sha1").update(`${spec.realPath}|${spec.mtimeMs}|${spec.size}|${maxW}|${quality}`).digest("hex");
+}
+function getMemCache(key) {
+	const hit = memCache.get(key);
+	if (hit !== void 0) {
+		memCache.delete(key);
+		memCache.set(key, hit);
+	}
+	return hit;
+}
+function setMemCache(key, value) {
+	memCache.delete(key);
+	memCache.set(key, value);
+	while (memCache.size > MAX_MEM_ENTRIES) {
+		const oldest = memCache.keys().next().value;
+		if (oldest === void 0) break;
+		memCache.delete(oldest);
+	}
+}
+function shouldAttemptOptimize(spec) {
+	const ext = extname(spec.realPath).toLowerCase();
+	if (!CONVERTIBLE_EXTS.has(ext)) return false;
+	if (clampMaxWidth(spec.maxWidth) > 0) return true;
+	if (ext === ".webp") return false;
+	return spec.size >= MIN_CONVERT_BYTES;
+}
+const PY_BATCH_WEBP_SCRIPT = `
+import io, json, os, sys
+try:
+    from PIL import Image
+except Exception:
+    print(json.dumps({"pillow": False, "ok": []}))
+    sys.exit(0)
+
+payload = json.loads(sys.stdin.read() or "{}")
+jobs = payload.get("jobs") or []
+ok = []
+for job in jobs:
+    src = job.get("src")
+    dst = job.get("dst")
+    max_w = int(job.get("maxWidth") or 0)
+    quality = int(job.get("quality") or 85)
+    orig_size = int(job.get("origSize") or 0)
+    if not src or not dst:
+        continue
+    try:
+        with Image.open(src) as im:
+            resized = False
+            if max_w > 0 and im.width > max_w:
+                new_h = max(1, round(im.height * max_w / im.width))
+                im = im.resize((max_w, new_h), Image.Resampling.LANCZOS)
+                resized = True
+            if im.mode in ("P", "LA"):
+                im = im.convert("RGBA")
+            elif im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="WEBP", quality=quality, method=4)
+            data = buf.getvalue()
+            if orig_size > 0 and len(data) >= orig_size:
+                continue
+            tmp = f"{dst}.{os.getpid()}.tmp"
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, dst)
+            ok.append(job.get("key"))
+    except Exception:
+        continue
+
+print(json.dumps({"pillow": True, "ok": ok}))
+`.trim();
+async function runPythonBatchWebp(pythonBin, jobs, signal) {
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (val) => {
+			if (settled) return;
+			settled = true;
+			resolve(val);
+		};
+		const child = spawn(pythonBin, ["-c", PY_BATCH_WEBP_SCRIPT], {
+			stdio: [
+				"pipe",
+				"pipe",
+				"ignore"
+			],
+			signal
+		});
+		const timer = setTimeout(() => {
+			child.kill("SIGKILL");
+			finish({
+				pillow: true,
+				okKeys: /* @__PURE__ */ new Set()
+			});
+		}, 15e3);
+		let out = "";
+		child.stdout?.setEncoding("utf8");
+		child.stdout?.on("data", (chunk) => {
+			out += chunk;
+		});
+		child.on("error", () => {
+			clearTimeout(timer);
+			finish({
+				pillow: true,
+				okKeys: /* @__PURE__ */ new Set()
+			});
+		});
+		child.on("close", () => {
+			clearTimeout(timer);
+			try {
+				const parsed = JSON.parse(out.trim());
+				finish({
+					pillow: parsed.pillow !== false,
+					okKeys: new Set(Array.isArray(parsed.ok) ? parsed.ok : [])
+				});
+			} catch {
+				finish({
+					pillow: true,
+					okKeys: /* @__PURE__ */ new Set()
+				});
+			}
+		});
+		child.stdin?.end(JSON.stringify({ jobs }));
+	});
+}
+/**
+* Batch-optimize workspace images to WebP (with persistent disk + in-memory LRU cache).
+* Returns a Map from `buildOptimizeKey(spec)` to `{ mime: "image/webp", bytes }`.
+* Missing keys simply fall back to reading the original file unchanged.
+*/
+async function optimizeImagesBatch(specs, assets, signal) {
+	const results = /* @__PURE__ */ new Map();
+	if (specs.length === 0 || pillowAvailable === false) return results;
+	const uniqueSpecs = /* @__PURE__ */ new Map();
+	for (const spec of specs) {
+		if (!shouldAttemptOptimize(spec)) continue;
+		const key = buildOptimizeKey(spec);
+		if (!uniqueSpecs.has(key)) uniqueSpecs.set(key, spec);
+	}
+	if (uniqueSpecs.size === 0) return results;
+	const missing = [];
+	const awaitedPromises = [];
+	for (const [key, spec] of uniqueSpecs) {
+		const memHit = getMemCache(key);
+		if (memHit !== void 0) {
+			results.set(key, memHit);
+			continue;
+		}
+		const existingFlight = inFlight.get(key);
+		if (existingFlight !== void 0) {
+			awaitedPromises.push(existingFlight.then((res) => {
+				if (res !== null) results.set(key, res);
+			}));
+			continue;
+		}
+		const dst = join(CACHE_DIR, `${key}.webp`);
+		const diskStat = await stat(dst).catch(() => null);
+		if (diskStat !== null && diskStat.isFile() && diskStat.size > 0) {
+			const bytes = await readFile(dst).catch(() => null);
+			if (bytes !== null && bytes.length > 0) {
+				const entry = {
+					mime: "image/webp",
+					bytes
+				};
+				setMemCache(key, entry);
+				results.set(key, entry);
+				continue;
+			}
+		}
+		missing.push({
+			key,
+			spec,
+			dst
+		});
+	}
+	if (missing.length > 0 && assets !== void 0) {
+		const pythonBin = await resolvePythonBinFast(assets, signal);
+		if (pythonBin !== null) {
+			await mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+			const batchPromise = (async () => {
+				const { pillow, okKeys } = await runPythonBatchWebp(pythonBin, missing.map((m) => ({
+					key: m.key,
+					src: m.spec.realPath,
+					dst: m.dst,
+					maxWidth: clampMaxWidth(m.spec.maxWidth),
+					quality: clampQuality(m.spec.quality),
+					origSize: m.spec.size
+				})), signal);
+				if (!pillow) pillowAvailable = false;
+				else pillowAvailable = true;
+				const batchOut = /* @__PURE__ */ new Map();
+				await Promise.all(missing.map(async (m) => {
+					if (!okKeys.has(m.key)) return;
+					const bytes = await readFile(m.dst).catch(() => null);
+					if (bytes !== null && bytes.length > 0) {
+						const entry = {
+							mime: "image/webp",
+							bytes
+						};
+						setMemCache(m.key, entry);
+						batchOut.set(m.key, entry);
+					}
+				}));
+				return batchOut;
+			})();
+			for (const m of missing) {
+				const itemPromise = batchPromise.then((map) => map.get(m.key) ?? null).catch(() => null).finally(() => {
+					inFlight.delete(m.key);
+				});
+				inFlight.set(m.key, itemPromise);
+			}
+			const produced = await batchPromise.catch(() => /* @__PURE__ */ new Map());
+			for (const [key, val] of produced) results.set(key, val);
+		}
+	}
+	if (awaitedPromises.length > 0) await Promise.all(awaitedPromises);
+	return results;
+}
+async function optimizeSingleImage(spec, assets, signal) {
+	const key = buildOptimizeKey(spec);
+	return (await optimizeImagesBatch([spec], assets, signal)).get(key) ?? null;
 }
 // src/host/decks.ts
 const IGNORED_DIRS = /* @__PURE__ */ new Set([
@@ -370,7 +902,7 @@ async function scanWorkspaceDecks(workspaceRoot) {
 	});
 	return found;
 }
-async function readWorkspaceImageDataUrl(workspaceRoot, relPath) {
+async function readWorkspaceImageDataUrl(workspaceRoot, relPath, options) {
 	try {
 		const absPath = await resolveConfinedWorkspacePath(workspaceRoot, relPath);
 		if (!existsSync(absPath)) return {
@@ -397,6 +929,21 @@ async function readWorkspaceImageDataUrl(workspaceRoot, relPath) {
 			dataUrl: "",
 			error: "File is not a readable image under 15MB"
 		};
+		if (options?.assets !== void 0) {
+			const optimized = await optimizeSingleImage({
+				realPath: absPath,
+				mtimeMs: info.mtimeMs,
+				size: info.size,
+				maxWidth: options.maxWidth,
+				quality: options.quality ?? 85
+			}, options.assets, options.signal);
+			if (optimized !== null) return {
+				found: true,
+				relPath,
+				mime: optimized.mime,
+				dataUrl: `data:${optimized.mime};base64,${optimized.bytes.toString("base64")}`
+			};
+		}
 		return {
 			found: true,
 			relPath,
@@ -428,7 +975,26 @@ async function resolveConfinedDeckAsset(deckRealRoot, baseDir, rawRef) {
 	if (realTarget !== deckRealRoot && !realTarget.startsWith(`${deckRealRoot}${sep}`)) return null;
 	return realTarget;
 }
-async function inlineAssetUrl(deckRealRoot, baseDir, rawRef, cache) {
+const MAX_INLINED_HTML_CACHE = 6;
+const inlinedHtmlCache = /* @__PURE__ */ new Map();
+async function isCacheEntryFresh(entry) {
+	for (const dep of entry.deps) {
+		const info = await stat(dep.path).catch(() => null);
+		if (info === null || !info.isFile() || info.mtimeMs !== dep.mtimeMs || info.size !== dep.size) return false;
+	}
+	return true;
+}
+function setInlinedHtmlCache(key, entry) {
+	inlinedHtmlCache.delete(key);
+	inlinedHtmlCache.set(key, entry);
+	while (inlinedHtmlCache.size > MAX_INLINED_HTML_CACHE) {
+		const oldest = inlinedHtmlCache.keys().next().value;
+		if (oldest === void 0) break;
+		inlinedHtmlCache.delete(oldest);
+	}
+}
+const INLINE_WEBP_QUALITY = 86;
+async function inlineAssetUrl(deckRealRoot, baseDir, rawRef, cache, depMap, preOptimized) {
 	const realTarget = await resolveConfinedDeckAsset(deckRealRoot, baseDir, rawRef);
 	if (realTarget === null) return null;
 	const cached = cache.get(realTarget);
@@ -438,11 +1004,46 @@ async function inlineAssetUrl(deckRealRoot, baseDir, rawRef, cache) {
 	if (mime === void 0) return null;
 	const info = await stat(realTarget).catch(() => null);
 	if (info === null || !info.isFile() || info.size > MAX_IMAGE_BYTES) return null;
+	depMap.set(realTarget, {
+		mtimeMs: info.mtimeMs,
+		size: info.size
+	});
+	if (preOptimized !== void 0) {
+		const optKey = buildOptimizeKey({
+			realPath: realTarget,
+			mtimeMs: info.mtimeMs,
+			size: info.size,
+			quality: INLINE_WEBP_QUALITY
+		});
+		const hit = preOptimized.get(optKey);
+		if (hit !== void 0) {
+			const dataUrl = `data:${hit.mime};base64,${hit.bytes.toString("base64")}`;
+			cache.set(realTarget, dataUrl);
+			return dataUrl;
+		}
+	}
 	const dataUrl = `data:${mime};base64,${(await readFile(realTarget)).toString("base64")}`;
 	cache.set(realTarget, dataUrl);
 	return dataUrl;
 }
-async function rewriteCssAssetUrls(cssText, deckRealRoot, cssDir, cache) {
+async function collectCssAssetSpecs(cssText, deckRealRoot, cssDir, specsByPath) {
+	const matches = [...cssText.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)];
+	for (const m of matches) {
+		const realTarget = await resolveConfinedDeckAsset(deckRealRoot, cssDir, m[2] ?? "");
+		if (realTarget === null || specsByPath.has(realTarget)) continue;
+		const ext = extname(realTarget).toLowerCase();
+		if (MIME_BY_EXT[ext] === void 0) continue;
+		const info = await stat(realTarget).catch(() => null);
+		if (info === null || !info.isFile() || info.size > MAX_IMAGE_BYTES) continue;
+		specsByPath.set(realTarget, {
+			realPath: realTarget,
+			mtimeMs: info.mtimeMs,
+			size: info.size,
+			quality: INLINE_WEBP_QUALITY
+		});
+	}
+}
+async function rewriteCssAssetUrls(cssText, deckRealRoot, cssDir, cache, depMap, preOptimized) {
 	const matches = [...cssText.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)];
 	if (matches.length === 0) return cssText;
 	let out = "";
@@ -453,7 +1054,7 @@ async function rewriteCssAssetUrls(cssText, deckRealRoot, cssDir, cache) {
 		const quote = m[1] || "\"";
 		const rawUrl = m[2] ?? "";
 		out += cssText.slice(cursor, start);
-		const inlined = await inlineAssetUrl(deckRealRoot, cssDir, rawUrl, cache);
+		const inlined = await inlineAssetUrl(deckRealRoot, cssDir, rawUrl, cache, depMap, preOptimized);
 		out += inlined !== null ? `url(${quote}${inlined}${quote})` : full;
 		cursor = start + full.length;
 	}
@@ -467,7 +1068,8 @@ async function buildInlinedDeckHtml(workspaceRoot, deckRelPath, options) {
 	const deckRealRoot = await realpath(deckAbs);
 	const htmlAbs = join(deckRealRoot, "web", "index.html");
 	const htmlRelPath = toPosix$1(relative(root, htmlAbs));
-	if (!existsSync(htmlAbs)) return {
+	const htmlStat = await stat(htmlAbs).catch(() => null);
+	if (htmlStat === null || !htmlStat.isFile()) return {
 		found: false,
 		deckRelPath: normalizedDeck,
 		htmlRelPath,
@@ -475,22 +1077,75 @@ async function buildInlinedDeckHtml(workspaceRoot, deckRelPath, options) {
 		html: "",
 		error: `Missing HTML deck entry: ${htmlRelPath}`
 	};
+	const optMode = options.assets !== void 0 ? "webp" : "raw";
+	const cacheKey = `${htmlAbs}:${options.stripScripts ? "preview" : "standalone"}:${optMode}`;
+	const existing = inlinedHtmlCache.get(cacheKey);
+	if (existing !== void 0 && await isCacheEntryFresh(existing)) {
+		setInlinedHtmlCache(cacheKey, existing);
+		return {
+			...existing.result,
+			deckRelPath: normalizedDeck,
+			htmlRelPath
+		};
+	}
 	const htmlDir = dirname(htmlAbs);
 	const assetCache = /* @__PURE__ */ new Map();
+	const depMap = /* @__PURE__ */ new Map([[htmlAbs, {
+		mtimeMs: htmlStat.mtimeMs,
+		size: htmlStat.size
+	}]]);
 	let html = await readFile(htmlAbs, "utf8");
 	const linkMatches = [...html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi)];
+	const resolvedLinks = [];
 	for (const m of linkMatches) {
 		const tag = m[0];
 		const href = tag.match(/\bhref=(["'])([^"']+)\1/i)?.[2];
 		if (href === void 0 || isExternalOrSpecialUrl(href)) continue;
 		const cssAbs = await resolveConfinedDeckAsset(deckRealRoot, htmlDir, href);
 		if (cssAbs === null || extname(cssAbs).toLowerCase() !== ".css") continue;
+		const cssInfo = await stat(cssAbs).catch(() => null);
+		if (cssInfo === null || !cssInfo.isFile()) continue;
 		const cssRaw = await readFile(cssAbs, "utf8").catch(() => null);
 		if (cssRaw === null) continue;
-		const cssRewritten = await rewriteCssAssetUrls(cssRaw, deckRealRoot, dirname(cssAbs), assetCache);
-		html = html.replace(tag, `<style data-inlined-href="${href}">${cssRewritten}</style>`);
+		depMap.set(cssAbs, {
+			mtimeMs: cssInfo.mtimeMs,
+			size: cssInfo.size
+		});
+		resolvedLinks.push({
+			tag,
+			href,
+			cssAbs,
+			cssRaw
+		});
 	}
-	html = await rewriteCssAssetUrls(html, deckRealRoot, htmlDir, assetCache);
+	let preOptimized;
+	if (options.assets !== void 0) {
+		const specsByPath = /* @__PURE__ */ new Map();
+		for (const link of resolvedLinks) await collectCssAssetSpecs(link.cssRaw, deckRealRoot, dirname(link.cssAbs), specsByPath);
+		await collectCssAssetSpecs(html, deckRealRoot, htmlDir, specsByPath);
+		const attrScan = [...html.matchAll(/\b(src|poster|xlink:href|href)=(["'])([^"']+)\2/gi)];
+		for (const m of attrScan) {
+			const rawUrl = m[3] ?? "";
+			const ext = extname((rawUrl.split(/[?#]/)[0] ?? "").trim()).toLowerCase();
+			if (!IMAGE_EXTENSIONS.has(ext) || isExternalOrSpecialUrl(rawUrl)) continue;
+			const realTarget = await resolveConfinedDeckAsset(deckRealRoot, htmlDir, rawUrl);
+			if (realTarget === null || specsByPath.has(realTarget)) continue;
+			const info = await stat(realTarget).catch(() => null);
+			if (info === null || !info.isFile() || info.size > MAX_IMAGE_BYTES) continue;
+			specsByPath.set(realTarget, {
+				realPath: realTarget,
+				mtimeMs: info.mtimeMs,
+				size: info.size,
+				quality: INLINE_WEBP_QUALITY
+			});
+		}
+		if (specsByPath.size > 0) preOptimized = await optimizeImagesBatch([...specsByPath.values()], options.assets, options.signal);
+	}
+	for (const link of resolvedLinks) {
+		const cssRewritten = await rewriteCssAssetUrls(link.cssRaw, deckRealRoot, dirname(link.cssAbs), assetCache, depMap, preOptimized);
+		html = html.replace(link.tag, `<style data-inlined-href="${link.href}">${cssRewritten}</style>`);
+	}
+	html = await rewriteCssAssetUrls(html, deckRealRoot, htmlDir, assetCache, depMap, preOptimized);
 	const attrMatches = [...html.matchAll(/\b(src|poster|xlink:href|href)=(["'])([^"']+)\2/gi)];
 	if (attrMatches.length > 0) {
 		let rebuilt = "";
@@ -504,7 +1159,7 @@ async function buildInlinedDeckHtml(workspaceRoot, deckRelPath, options) {
 			rebuilt += html.slice(cursor, start);
 			const ext = extname((rawUrl.split(/[?#]/)[0] ?? "").trim()).toLowerCase();
 			if (IMAGE_EXTENSIONS.has(ext) && !isExternalOrSpecialUrl(rawUrl)) {
-				const inlined = await inlineAssetUrl(deckRealRoot, htmlDir, rawUrl, assetCache);
+				const inlined = await inlineAssetUrl(deckRealRoot, htmlDir, rawUrl, assetCache, depMap, preOptimized);
 				rebuilt += inlined !== null ? `${attrName}=${quote}${inlined}${quote}` : full;
 			} else rebuilt += full;
 			cursor = start + full.length;
@@ -513,262 +1168,44 @@ async function buildInlinedDeckHtml(workspaceRoot, deckRelPath, options) {
 		html = rebuilt;
 	}
 	if (options.stripScripts) html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
-	return {
+	const result = {
 		found: true,
 		deckRelPath: normalizedDeck,
 		htmlRelPath,
 		slideCount: html.match(/class=(["'])[^"']*\bslide\b[^"']*\1/gi)?.length ?? 0,
 		html
 	};
+	setInlinedHtmlCache(cacheKey, {
+		deps: [...depMap.entries()].map(([path, meta]) => ({
+			path,
+			...meta
+		})),
+		result
+	});
+	return result;
 }
 /**
 * Read a deck's `web/index.html` and inline all local stylesheets and images
 * (confined strictly within the deck directory) into self-contained `data:` URIs
 * so live HTML slides render identically in both `dsh web` and `DSH Desktop`.
 */
-async function readDeckHtmlPreview(workspaceRoot, deckRelPath) {
-	return buildInlinedDeckHtml(workspaceRoot, deckRelPath, { stripScripts: true });
+async function readDeckHtmlPreview(workspaceRoot, deckRelPath, options) {
+	return buildInlinedDeckHtml(workspaceRoot, deckRelPath, {
+		stripScripts: true,
+		assets: options?.assets,
+		signal: options?.signal
+	});
 }
 /**
 * Build a standalone, offline-ready single-file HTML deck with all local stylesheets
 * and images inlined as `data:` URIs while preserving interactive keyboard/navigation scripts.
 */
-async function readStandaloneDeckHtml(workspaceRoot, deckRelPath) {
-	return buildInlinedDeckHtml(workspaceRoot, deckRelPath, { stripScripts: false });
-}
-// src/host/credentials.ts
-const IMAGE_TOKEN_REFS = ["OIL_SLIDE_TOKEN", "OIL_TOKEN"];
-const OIL_SLIDE_CONFIG_LABEL = "oil-slide/config.json";
-function resolveOilSlideConfigPath(options = {}) {
-	const env = options.env ?? process.env;
-	const platform = options.platform ?? process.platform;
-	const home = options.homeDir ?? homedir();
-	const p = platform === "win32" ? path.win32 : path.posix;
-	const root = platform === "win32" ? env.APPDATA?.trim() || p.join(home, "AppData", "Roaming") : env.XDG_CONFIG_HOME?.trim() || p.join(home, ".config");
-	return p.join(root, "oil-slide", "config.json");
-}
-function getCredentialsService(ctx) {
-	const value = ctx?.get?.("credentials");
-	if (typeof value !== "object" || value === null) return void 0;
-	const candidate = value;
-	if (typeof candidate.resolve !== "function" || typeof candidate.describe !== "function") return;
-	return candidate;
-}
-/**
-* Inspect whether Oil Slide image credentials are available, in precedence order:
-* OIL_SLIDE_TOKEN, OIL_TOKEN (via DSH Credentials or env), then oil-slide/config.json
-* (file existence only). Never reads or returns secret plaintext.
-*/
-async function inspectImageTokenStatus(ctx, options = {}) {
-	const env = options.env ?? process.env;
-	const credentials = getCredentialsService(ctx);
-	const foundKeys = [];
-	const sources = /* @__PURE__ */ new Set();
-	for (const ref of IMAGE_TOKEN_REFS) {
-		let foundInCredentials = false;
-		if (credentials !== void 0) try {
-			const info = await credentials.describe(ref);
-			if (info.configured) {
-				foundKeys.push(ref);
-				sources.add(info.source ?? "dsh-credentials");
-				foundInCredentials = true;
-			}
-		} catch {}
-		if (!foundInCredentials) {
-			const envVal = env[ref]?.trim();
-			if (envVal !== void 0 && envVal !== "") {
-				foundKeys.push(ref);
-				sources.add("env");
-			}
-		}
-	}
-	const configPath = resolveOilSlideConfigPath(options);
-	try {
-		if ((await stat(configPath)).isFile()) {
-			foundKeys.push(OIL_SLIDE_CONFIG_LABEL);
-			sources.add("config-file");
-		}
-	} catch {}
-	return {
-		configured: foundKeys.length > 0,
-		foundKeys,
-		source: sources.size > 0 ? [...sources].join(", ") : "none"
-	};
-}
-// src/host/doctor.ts
-const execFileAsync$1 = promisify(execFile);
-const REQUIRED_SCRIPTS = [
-	"html_to_pptx.py",
-	"deck_shell.py",
-	"measure_slide_layout.py",
-	"prepare_plate.py",
-	"verify_deck.py"
-];
-const PYTHON_PROBE_SCRIPT = `
-import json, sys, os
-out = {
-  "version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
-  "major": sys.version_info.major,
-  "minor": sys.version_info.minor,
-  "pillow": False,
-  "pptx": False,
-  "playwright": False,
-  "chromiumPath": None,
-}
-try:
-  import PIL
-  out["pillow"] = True
-except Exception:
-  pass
-try:
-  import pptx
-  out["pptx"] = True
-except Exception:
-  pass
-try:
-  import playwright
-  out["playwright"] = True
-  from playwright.sync_api import sync_playwright
-  try:
-    with sync_playwright() as p:
-      exe = p.chromium.executable_path
-      if exe and os.path.exists(exe):
-        out["chromiumPath"] = exe
-  except Exception:
-    pass
-except Exception:
-  pass
-print(json.dumps(out))
-`.trim();
-function candidatePythonBins(assets) {
-	const list = [];
-	const envPy = (process.env.OIL_SLIDE_PYTHON || process.env.OIL_PPT_PYTHON)?.trim();
-	if (envPy !== void 0 && envPy !== "") list.push(envPy);
-	if (assets.repoRoot !== null) {
-		const venvPy = join(assets.repoRoot, ".venv", "bin", "python");
-		if (existsSync(venvPy)) list.push(venvPy);
-	}
-	list.push("python3", "python");
-	return [...new Set(list)];
-}
-async function probePython(bin, signal) {
-	try {
-		const { stdout } = await execFileAsync$1(bin, ["-c", PYTHON_PROBE_SCRIPT], {
-			timeout: 8e3,
-			signal
-		});
-		const parsed = JSON.parse(stdout.trim());
-		if (typeof parsed.version === "string") return parsed;
-		return null;
-	} catch {
-		return null;
-	}
-}
-async function resolveBestPython(assets, signal) {
-	let fallback = null;
-	for (const bin of candidatePythonBins(assets)) {
-		const probe = await probePython(bin, signal);
-		if (probe === null) continue;
-		if ((probe.major > 3 || probe.major === 3 && probe.minor >= 10) && probe.pillow && probe.pptx && probe.playwright) return {
-			bin,
-			probe
-		};
-		if (fallback === null) fallback = {
-			bin,
-			probe
-		};
-	}
-	return fallback;
-}
-async function runEnvironmentDoctor(options) {
-	const { assets, ctx, signal, env, platform, homeDir } = options;
-	const checks = [];
-	const missingScripts = REQUIRED_SCRIPTS.filter((name) => !existsSync(join(assets.scriptsDir, name)));
-	checks.push(missingScripts.length === 0 ? {
-		id: "scripts",
-		label: "oil-slide 脚本",
-		status: "ok",
-		detail: `已就绪（${assets.mode} 模式，${REQUIRED_SCRIPTS.length} 个核心脚本）`
-	} : {
-		id: "scripts",
-		label: "oil-slide 脚本",
-		status: "missing",
-		detail: `缺少脚本: ${missingScripts.join(", ")}`,
-		fixHint: "请检查 oil-slide/scripts/ 或重新执行 pnpm sync:assets"
+async function readStandaloneDeckHtml(workspaceRoot, deckRelPath, options) {
+	return buildInlinedDeckHtml(workspaceRoot, deckRelPath, {
+		stripScripts: false,
+		assets: options?.assets,
+		signal: options?.signal
 	});
-	const py = await resolveBestPython(assets, signal);
-	if (py === null) {
-		checks.push({
-			id: "python",
-			label: "Python 3.10+",
-			status: "missing",
-			detail: "未检测到可用 Python 3.10+ 运行时",
-			fixHint: "安装 Python 3.10+ 或设置环境变量 OIL_PPT_PYTHON"
-		});
-		checks.push({
-			id: "python-deps",
-			label: "Pillow / python-pptx / Playwright",
-			status: "missing",
-			detail: "因缺少 Python 运行时跳过依赖检查",
-			fixHint: "pip install pillow python-pptx playwright && playwright install chromium"
-		});
-	} else {
-		const pyOk = py.probe.major > 3 || py.probe.major === 3 && py.probe.minor >= 10;
-		checks.push({
-			id: "python",
-			label: "Python 3.10+",
-			status: pyOk ? "ok" : "warn",
-			detail: `Python ${py.probe.version} (${py.bin})`,
-			...pyOk ? {} : { fixHint: "建议升级至 Python 3.10+" }
-		});
-		const missingLibs = [];
-		if (!py.probe.pillow) missingLibs.push("Pillow");
-		if (!py.probe.pptx) missingLibs.push("python-pptx");
-		if (!py.probe.playwright) missingLibs.push("playwright");
-		if (missingLibs.length > 0) checks.push({
-			id: "python-deps",
-			label: "渲染与 PPTX 依赖",
-			status: "missing",
-			detail: `缺少: ${missingLibs.join(", ")}`,
-			fixHint: `${py.bin} -m pip install pillow python-pptx playwright && ${py.bin} -m playwright install chromium`
-		});
-		else if (py.probe.chromiumPath === null) checks.push({
-			id: "python-deps",
-			label: "渲染与 PPTX 依赖",
-			status: "warn",
-			detail: "Pillow / python-pptx / playwright 已安装，但未找到 Chromium 浏览器",
-			fixHint: `${py.bin} -m playwright install chromium`
-		});
-		else checks.push({
-			id: "python-deps",
-			label: "渲染与 PPTX 依赖",
-			status: "ok",
-			detail: "Pillow、python-pptx、Playwright & Chromium 均已就绪"
-		});
-	}
-	const token = await inspectImageTokenStatus(ctx, {
-		env,
-		platform,
-		homeDir
-	});
-	checks.push(token.configured ? {
-		id: "token",
-		label: "Oil Slide 生图登录",
-		status: "ok",
-		detail: `已检测到 ${token.foundKeys.join(", ")}（来源：${token.source}；若宿主自带生图工具也可直接使用）`
-	} : {
-		id: "token",
-		label: "Oil Slide 生图登录",
-		status: "warn",
-		detail: "未检测到 OIL_SLIDE_TOKEN、OIL_TOKEN 或本机 oil-slide/config.json（可选：若宿主自带生图工具则无需登录）",
-		fixHint: "运行 node <skill>/scripts/oiloil-image.mjs login（或使用宿主自带的生图工具）"
-	});
-	return {
-		ok: checks.every((c) => c.status !== "missing"),
-		pythonBin: py?.bin ?? null,
-		skillDir: assets.skillDir,
-		checks
-	};
 }
 // src/host/compiler.ts
 const execFileAsync = promisify(execFile);
@@ -814,6 +1251,8 @@ async function maybeRebuildIndexFromSlides(options) {
 		if (m > newestSrcMs) newestSrcMs = m;
 	} catch {}
 	if (htmlMtimeMs > 0 && newestSrcMs <= htmlMtimeMs) return;
+	const resolvedBin = typeof options.pythonBin === "function" ? await options.pythonBin() : options.pythonBin;
+	if (resolvedBin === null || resolvedBin === "") return;
 	const args = [
 		shellScript,
 		"--slides-dir",
@@ -823,7 +1262,7 @@ async function maybeRebuildIndexFromSlides(options) {
 		"--json"
 	];
 	if (existsSync(themePath)) args.push("--theme", themePath);
-	await execFileAsync(options.pythonBin, args, {
+	await execFileAsync(resolvedBin, args, {
 		cwd: options.deckAbs,
 		timeout: 6e4,
 		maxBuffer: 4194304,
@@ -1000,7 +1439,9 @@ const deckHtmlPreviewResultSchema = z.object({
 });
 const workspaceImageRequestSchema = z.object({
 	workspaceRoot: z.string().optional(),
-	relPath: z.string().min(1)
+	relPath: z.string().min(1),
+	maxWidth: z.number().int().min(64).max(4096).optional(),
+	quality: z.number().int().min(40).max(100).optional()
 });
 const workspaceImageResultSchema = z.object({
 	found: z.boolean(),
@@ -1187,15 +1628,13 @@ var OilSlideService = class extends TypertRemoteService {
 	}
 	async ensureFreshDeckIndex(workspaceRoot, deckRelPath, signal) {
 		try {
-			const py = await resolveBestPython(this.assets, signal);
-			if (py === null) return;
 			const root = assertAbsoluteWorkspace(workspaceRoot);
 			const realRoot = await realpath(root);
 			const normalizedDeckRel = deckRelPath.trim() === "" ? "." : deckRelPath.trim();
 			const deckAbs = normalizedDeckRel === "." ? realRoot : await resolveConfinedWorkspacePath(realRoot, normalizedDeckRel);
 			const htmlAbs = await resolveConfinedWorkspacePath(realRoot, normalizedDeckRel === "." ? "web/index.html" : `${normalizedDeckRel.replace(/\/+$/, "")}/web/index.html`);
 			await maybeRebuildIndexFromSlides({
-				pythonBin: py.bin,
+				pythonBin: () => resolvePythonBinFast(this.assets, signal),
 				scriptsDir: this.assets.scriptsDir,
 				deckAbs,
 				htmlAbs,
@@ -1215,7 +1654,10 @@ var OilSlideService = class extends TypertRemoteService {
 			error: "No workspaceRoot available"
 		};
 		await this.ensureFreshDeckIndex(workspaceRoot, request.deckRelPath, signal);
-		return readDeckHtmlPreview(workspaceRoot, request.deckRelPath);
+		return readDeckHtmlPreview(workspaceRoot, request.deckRelPath, {
+			assets: this.assets,
+			signal
+		});
 	}
 	async getStandaloneDeckHtml(request, signal) {
 		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
@@ -1228,9 +1670,12 @@ var OilSlideService = class extends TypertRemoteService {
 			error: "No workspaceRoot available"
 		};
 		await this.ensureFreshDeckIndex(workspaceRoot, request.deckRelPath, signal);
-		return readStandaloneDeckHtml(workspaceRoot, request.deckRelPath);
+		return readStandaloneDeckHtml(workspaceRoot, request.deckRelPath, {
+			assets: this.assets,
+			signal
+		});
 	}
-	async getWorkspaceImageDataUrl(request, _signal) {
+	async getWorkspaceImageDataUrl(request, signal) {
 		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
 		if (workspaceRoot === null) return {
 			found: false,
@@ -1239,7 +1684,12 @@ var OilSlideService = class extends TypertRemoteService {
 			dataUrl: "",
 			error: "No workspaceRoot available"
 		};
-		return readWorkspaceImageDataUrl(workspaceRoot, request.relPath);
+		return readWorkspaceImageDataUrl(workspaceRoot, request.relPath, {
+			maxWidth: request.maxWidth,
+			quality: request.quality,
+			assets: this.assets,
+			signal
+		});
 	}
 	async compileDeckPptx(request, signal) {
 		const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);

@@ -78,6 +78,10 @@ export function OilSlideTab({
   const [decks, setDecks] = useState<DeckSummary[]>([]);
   const [selectedDeckId, setSelectedDeckId] = useState<string>("");
   const [activeTab, setActiveTab] = useState<PreviewTab>("canvas");
+  const [mountedTabs, setMountedTabs] = useState<{ canvas: boolean; reference: boolean }>({
+    canvas: false,
+    reference: false,
+  });
   const [canvasSlideCount, setCanvasSlideCount] = useState<number>(0);
   const [deckMenuOpen, setDeckMenuOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -261,6 +265,22 @@ export function OilSlideTab({
       activeExploreSlides.length > 0 ||
       activeDeck.overview !== null);
   const hasAnyVisual = activeDeck !== null && (hasHtml || hasRef || activeDeck.pptxRelPath !== null);
+
+  // Lazily mount each view on first visit and keep both mounted across tab switches for 0ms toggling.
+  useEffect(() => {
+    if (!hasAnyVisual || activeDeck === null) {
+      setMountedTabs({ canvas: false, reference: false });
+      return;
+    }
+    const wantCanvas = activeTab === "canvas" && hasHtml;
+    const wantRef = !wantCanvas;
+    setMountedTabs((prev) => {
+      const nextCanvas = (prev.canvas && hasHtml) || wantCanvas;
+      const nextRef = prev.reference || wantRef;
+      if (prev.canvas === nextCanvas && prev.reference === nextRef) return prev;
+      return { canvas: nextCanvas, reference: nextRef };
+    });
+  }, [hasAnyVisual, activeDeck, activeTab, hasHtml]);
 
   const openResourceFile = useCallback(
     (relPath: string): boolean => {
@@ -452,11 +472,11 @@ export function OilSlideTab({
               </div>
             )}
 
-            {/* Compare Draft icon button — ghost inactive, obsidian ink active (matches Studio) */}
+            {/* Compare Draft icon button — ghost inactive, soft cobalt active (matches Studio) */}
             {activeTab === "canvas" && hasHtml && activeDeck.slides.length > 0 && (
               <button
                 type="button"
-                className={compareDraft ? "os-icon-btn os-btn-ink" : "os-icon-btn os-btn-ghost"}
+                className={compareDraft ? "os-icon-btn os-btn-active" : "os-icon-btn os-btn-ghost"}
                 data-testid="oil-slide-compare-draft-btn"
                 data-active={compareDraft ? "true" : "false"}
                 aria-label={compareLabel}
@@ -534,34 +554,53 @@ export function OilSlideTab({
         </div>
       )}
 
-      {/* Main Content Stage */}
+      {/* Main Content Stage — keep visited Canvas & Reference views mounted for instant tab switching */}
       <div className="os-content">
         {!hasAnyVisual || activeDeck === null ? (
           <EmptyEasel brand={brand} locale={locale} />
-        ) : activeTab === "canvas" && hasHtml ? (
-          <CanvasPreview
-            face={face}
-            locale={locale}
-            deck={activeDeck}
-            workspaceRoot={workspaceRoot}
-            refreshNonce={refreshNonce}
-            compareDraft={compareDraft}
-            onCompareDraftChange={setCompareDraft}
-            isFullscreen={isFullscreen}
-            onExitFullscreen={() => setIsFullscreen(false)}
-            onSlideCountChange={setCanvasSlideCount}
-            onEditSlidePrompt={(pageNum) => void handleEditSlidePrompt(pageNum)}
-          />
         ) : (
-          <ReferenceGallery
-            face={face}
-            locale={locale}
-            deck={activeDeck}
-            workspaceRoot={workspaceRoot}
-            fullscreenTrigger={refFullscreenTrigger}
-            onRequestRedraw={(slide, pageNum) => void handleEditSlidePrompt(pageNum, slide)}
-            onToast={showToast}
-          />
+          <>
+            {(mountedTabs.canvas || (activeTab === "canvas" && hasHtml)) && hasHtml && (
+              <div
+                className="os-tab-pane"
+                style={{ display: activeTab === "canvas" ? "block" : "none" }}
+                aria-hidden={activeTab !== "canvas"}
+              >
+                <CanvasPreview
+                  face={face}
+                  locale={locale}
+                  deck={activeDeck}
+                  workspaceRoot={workspaceRoot}
+                  refreshNonce={refreshNonce}
+                  isActive={activeTab === "canvas"}
+                  compareDraft={compareDraft}
+                  onCompareDraftChange={setCompareDraft}
+                  isFullscreen={isFullscreen}
+                  onExitFullscreen={() => setIsFullscreen(false)}
+                  onSlideCountChange={setCanvasSlideCount}
+                  onEditSlidePrompt={(pageNum) => void handleEditSlidePrompt(pageNum)}
+                />
+              </div>
+            )}
+            {(mountedTabs.reference || activeTab === "reference" || !hasHtml) && (
+              <div
+                className="os-tab-pane"
+                style={{ display: activeTab === "reference" || !hasHtml ? "block" : "none" }}
+                aria-hidden={activeTab === "canvas" && hasHtml}
+              >
+                <ReferenceGallery
+                  face={face}
+                  locale={locale}
+                  deck={activeDeck}
+                  workspaceRoot={workspaceRoot}
+                  isActive={activeTab === "reference" || !hasHtml}
+                  fullscreenTrigger={refFullscreenTrigger}
+                  onRequestRedraw={(slide, pageNum) => void handleEditSlidePrompt(pageNum, slide)}
+                  onToast={showToast}
+                />
+              </div>
+            )}
+          </>
         )}
       </div>
 

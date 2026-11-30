@@ -54,7 +54,9 @@ const deckHtmlPreviewResultSchema = z.object({
 });
 const workspaceImageRequestSchema = z.object({
 	workspaceRoot: z.string().optional(),
-	relPath: z.string().min(1)
+	relPath: z.string().min(1),
+	maxWidth: z.number().int().min(64).max(4096).optional(),
+	quality: z.number().int().min(40).max(100).optional()
 });
 const workspaceImageResultSchema = z.object({
 	found: z.boolean(),

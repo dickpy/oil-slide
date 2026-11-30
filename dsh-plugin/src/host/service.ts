@@ -18,7 +18,7 @@ import {
   resolveConfinedWorkspacePath,
   scanWorkspaceDecks,
 } from "./decks.ts";
-import { resolveBestPython, runEnvironmentDoctor } from "./doctor.ts";
+import { resolvePythonBinFast, runEnvironmentDoctor } from "./doctor.ts";
 import { REMOTE_NAMESPACE } from "../shared/remote-contract.ts";
 import type {
   BrandAssetsRequest,
@@ -174,8 +174,6 @@ export class OilSlideService extends TypertRemoteService {
     signal?: AbortSignal,
   ): Promise<void> {
     try {
-      const py = await resolveBestPython(this.assets, signal);
-      if (py === null) return;
       const root = assertAbsoluteWorkspace(workspaceRoot);
       const realRoot = await realpath(root);
       const normalizedDeckRel = deckRelPath.trim() === "" ? "." : deckRelPath.trim();
@@ -189,7 +187,7 @@ export class OilSlideService extends TypertRemoteService {
           : `${normalizedDeckRel.replace(/\/+$/, "")}/web/index.html`;
       const htmlAbs = await resolveConfinedWorkspacePath(realRoot, htmlRel);
       await maybeRebuildIndexFromSlides({
-        pythonBin: py.bin,
+        pythonBin: () => resolvePythonBinFast(this.assets, signal),
         scriptsDir: this.assets.scriptsDir,
         deckAbs,
         htmlAbs,
@@ -217,7 +215,10 @@ export class OilSlideService extends TypertRemoteService {
       };
     }
     await this.ensureFreshDeckIndex(workspaceRoot, request.deckRelPath, signal);
-    return readDeckHtmlPreview(workspaceRoot, request.deckRelPath);
+    return readDeckHtmlPreview(workspaceRoot, request.deckRelPath, {
+      assets: this.assets,
+      signal,
+    });
   }
 
   async getStandaloneDeckHtml(
@@ -236,12 +237,15 @@ export class OilSlideService extends TypertRemoteService {
       };
     }
     await this.ensureFreshDeckIndex(workspaceRoot, request.deckRelPath, signal);
-    return readStandaloneDeckHtml(workspaceRoot, request.deckRelPath);
+    return readStandaloneDeckHtml(workspaceRoot, request.deckRelPath, {
+      assets: this.assets,
+      signal,
+    });
   }
 
   async getWorkspaceImageDataUrl(
     request: WorkspaceImageRequest,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<WorkspaceImageResult> {
     const workspaceRoot = this.resolveWorkspaceRoot(request.workspaceRoot);
     if (workspaceRoot === null) {
@@ -253,7 +257,12 @@ export class OilSlideService extends TypertRemoteService {
         error: "No workspaceRoot available",
       };
     }
-    return readWorkspaceImageDataUrl(workspaceRoot, request.relPath);
+    return readWorkspaceImageDataUrl(workspaceRoot, request.relPath, {
+      maxWidth: request.maxWidth,
+      quality: request.quality,
+      assets: this.assets,
+      signal,
+    });
   }
 
   async compileDeckPptx(

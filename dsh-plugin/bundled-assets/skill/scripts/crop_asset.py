@@ -1031,14 +1031,22 @@ def crop_asset(
     mask: str = "rect",
     remove_bg: str = "none",
     fade_edge: str | None = None,
+    output_format: str = "auto",
+    quality: int = 88,
 ) -> dict[str, Any]:
-    """Crop a region from a reference image and save as a crisp PNG with optional mask/bg-removal/edge-fade."""
+    """Crop a region from a reference image and save as PNG or WebP with optional mask/bg-removal/edge-fade."""
     src_abs = Path(src_path).resolve()
     if not src_abs.is_file():
         raise FileNotFoundError(f"Source image not found: {src_abs}")
 
     bbox_tuple = parse_bbox(bbox)
     out_abs = Path(out_path).resolve()
+    fmt_tok = (output_format or "auto").strip().lower()
+    if fmt_tok not in ("auto", "png", "webp"):
+        raise ValueError(f"Unsupported output format: {output_format!r} (expected auto|png|webp)")
+    use_webp = fmt_tok == "webp" or (fmt_tok == "auto" and out_abs.suffix.lower() == ".webp")
+    if use_webp and out_abs.suffix.lower() != ".webp":
+        out_abs = out_abs.with_suffix(".webp")
     out_abs.parent.mkdir(parents=True, exist_ok=True)
 
     bg_mode = (remove_bg or "none").strip().lower()
@@ -1108,7 +1116,10 @@ def crop_asset(
                 blend_fallback = "fade_edge"
                 applied_fade_edge = auto_fade
 
-    if bg_mode == "none" and not needs_alpha and (work.width * work.height) <= 250_000:
+    if use_webp:
+        q = max(40, min(100, int(quality)))
+        work.save(out_abs, format="WEBP", quality=q, method=4)
+    elif bg_mode == "none" and not needs_alpha and (work.width * work.height) <= 250_000:
         work.save(out_abs, format="PNG", optimize=True)
     else:
         work.save(out_abs, format="PNG", compress_level=1)
@@ -1177,6 +1188,19 @@ def main() -> int:
         type=str,
         help="Optional comma-separated edge alpha fade, e.g. 'bottom:30' or 'bottom:28,left:15'",
     )
+    parser.add_argument(
+        "--format",
+        dest="output_format",
+        default="auto",
+        choices=["auto", "png", "webp"],
+        help="Output image format: auto (follows --out extension), png, or webp (default: auto)",
+    )
+    parser.add_argument(
+        "--quality",
+        default=88,
+        type=int,
+        help="WebP encoding quality 40-100 when saving .webp (default: 88)",
+    )
     parser.add_argument("--json", action="store_true", help="Print JSON result to stdout")
     args = parser.parse_args()
 
@@ -1190,6 +1214,8 @@ def main() -> int:
             mask=args.mask,
             remove_bg=args.remove_bg,
             fade_edge=args.fade_edge,
+            output_format=args.output_format,
+            quality=args.quality,
         )
     except Exception as exc:
         if args.json:

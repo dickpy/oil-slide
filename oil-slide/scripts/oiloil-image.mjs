@@ -735,9 +735,55 @@ function decodeImage(result) {
   return { mime, ext, bytes };
 }
 
+async function transcodeToWebp(bytes, quality = 88) {
+  const pyCode = [
+    'import io, sys',
+    'from PIL import Image',
+    'raw = sys.stdin.buffer.read()',
+    'im = Image.open(io.BytesIO(raw))',
+    'if im.mode in ("P", "LA"): im = im.convert("RGBA")',
+    'elif im.mode not in ("RGB", "RGBA"): im = im.convert("RGB")',
+    'buf = io.BytesIO()',
+    `im.save(buf, format="WEBP", quality=${Math.max(40, Math.min(96, Number(quality) || 88))}, method=4)`,
+    'sys.stdout.buffer.write(buf.getvalue())',
+  ].join('\n');
+  for (const bin of [process.env.OIL_SLIDE_PYTHON, process.env.OIL_PPT_PYTHON, 'python3', 'python'].filter(Boolean)) {
+    const out = await new Promise(resolve => {
+      let done = false;
+      const finish = value => { if (!done) { done = true; resolve(value); } };
+      const child = spawn(bin, ['-c', pyCode], { stdio: ['pipe', 'pipe', 'ignore'] });
+      const chunks = [];
+      const timer = setTimeout(() => { child.kill('SIGKILL'); finish(null); }, 6000);
+      child.stdout.on('data', chunk => chunks.push(chunk));
+      child.on('error', () => { clearTimeout(timer); finish(null); });
+      child.on('close', code => {
+        clearTimeout(timer);
+        if (code !== 0) return finish(null);
+        const buf = Buffer.concat(chunks);
+        if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+          finish(buf);
+        } else {
+          finish(null);
+        }
+      });
+      child.stdin.end(bytes);
+    });
+    if (out) return out;
+  }
+  return null;
+}
+
 async function saveImage(result, opts, recovery, root) {
-  const { mime, ext, bytes } = decodeImage(result);
+  let { mime, ext, bytes } = decodeImage(result);
   const requestedExt = path.extname(opts.out);
+  if (requestedExt.toLowerCase() === '.webp' && mime !== 'image/webp') {
+    const webpBytes = await transcodeToWebp(bytes, 88);
+    if (webpBytes && webpBytes.length < bytes.length) {
+      mime = 'image/webp';
+      ext = '.webp';
+      bytes = webpBytes;
+    }
+  }
   const target = EXT_MIME[requestedExt.toLowerCase()] === mime ? opts.out
     : `${opts.out.slice(0, opts.out.length - requestedExt.length)}${ext}`;
   let actual, fallback = false;

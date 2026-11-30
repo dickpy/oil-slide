@@ -419,4 +419,56 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
       }),
     ).rejects.toThrow(/escapes/i);
   });
+
+  it("compresses large PNG previews and HTML-inlined images to WebP when assets are provided", async () => {
+    const assets = resolvePluginAssets();
+    const py = await resolveBestPython(assets);
+    expect(py).not.toBeNull();
+
+    const ws = await mkdtemp(join(tmpdir(), "dsh-oil-webp-opt-"));
+    tempDirs.push(ws);
+
+    const refDir = join(ws, "assets", "reference");
+    const webDir = join(ws, "web");
+    await mkdir(refDir, { recursive: true });
+    await mkdir(webDir, { recursive: true });
+
+    // Generate a 1200x675 gradient+noise PNG (>100KB) via Python/Pillow
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const execFileAsync = promisify(execFile);
+    const pngAbs = join(refDir, "s1.png");
+    await execFileAsync(py!.bin, [
+      "-c",
+      `from PIL import Image, ImageFilter
+r = Image.effect_noise((1200, 675), 35).filter(ImageFilter.GaussianBlur(1.5))
+g = Image.effect_noise((1200, 675), 35).filter(ImageFilter.GaussianBlur(2.0))
+b = Image.effect_noise((1200, 675), 35).filter(ImageFilter.GaussianBlur(1.2))
+im = Image.merge("RGB", (r, g, b))
+im.save(${JSON.stringify(pngAbs)}, format="PNG")`,
+    ]);
+    await writeFile(
+      join(webDir, "index.html"),
+      '<!doctype html><html><body><section class="slide"><img src="../assets/reference/s1.png" /></section></body></html>',
+    );
+
+    // 1. 720w thumbnail WebP via readWorkspaceImageDataUrl
+    const rawRes = await readWorkspaceImageDataUrl(ws, "assets/reference/s1.png");
+    const thumbRes = await readWorkspaceImageDataUrl(ws, "assets/reference/s1.png", {
+      maxWidth: 720,
+      quality: 80,
+      assets,
+    });
+    expect(thumbRes.found).toBe(true);
+    expect(thumbRes.mime).toBe("image/webp");
+    expect(thumbRes.dataUrl.startsWith("data:image/webp;base64,")).toBe(true);
+    expect(thumbRes.dataUrl.length).toBeLessThan(rawRes.dataUrl.length);
+
+    // 2. HTML preview inlining converts large PNG to WebP data URL and shrinks payload
+    const rawHtml = await readDeckHtmlPreview(ws, ".");
+    const webpHtml = await readDeckHtmlPreview(ws, ".", { assets });
+    expect(webpHtml.found).toBe(true);
+    expect(webpHtml.html).toContain("data:image/webp;base64,");
+    expect(webpHtml.html.length).toBeLessThan(rawHtml.html.length);
+  });
 });

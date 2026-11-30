@@ -20,7 +20,7 @@ function isSlideFragmentFilename(name: string): boolean {
 }
 
 export async function maybeRebuildIndexFromSlides(options: {
-  pythonBin: string;
+  pythonBin: string | (() => Promise<string | null>);
   scriptsDir: string;
   deckAbs: string;
   htmlAbs: string;
@@ -88,11 +88,15 @@ export async function maybeRebuildIndexFromSlides(options: {
 
   if (htmlMtimeMs > 0 && newestSrcMs <= htmlMtimeMs) return;
 
+  const resolvedBin =
+    typeof options.pythonBin === "function" ? await options.pythonBin() : options.pythonBin;
+  if (resolvedBin === null || resolvedBin === "") return;
+
   const args = [shellScript, "--slides-dir", slidesDir, "--out", confinedHtmlAbs, "--json"];
   if (existsSync(themePath)) {
     args.push("--theme", themePath);
   }
-  await execFileAsync(options.pythonBin, args, {
+  await execFileAsync(resolvedBin, args, {
     cwd: options.deckAbs,
     timeout: 60_000,
     maxBuffer: 4 * 1024 * 1024,

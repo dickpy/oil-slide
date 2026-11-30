@@ -93,22 +93,81 @@ async function probePython(
   }
 }
 
+let cachedBestPython:
+  | { key: string; value: { bin: string; probe: PythonProbeOutput } | null; expiresAt: number }
+  | null = null;
+let cachedFastPython: { key: string; bin: string | null; expiresAt: number } | null = null;
+
+function pythonCacheKey(assets: ResolvedPluginAssets): string {
+  return `${assets.repoRoot ?? ""}|${process.env.OIL_SLIDE_PYTHON ?? ""}|${process.env.OIL_PPT_PYTHON ?? ""}`;
+}
+
+/**
+ * Lightweight Python 3.10+ lookup for stdlib-only scripts (e.g. deck_shell.py)
+ * without importing Playwright or launching Chromium drivers.
+ */
+export async function resolvePythonBinFast(
+  assets: ResolvedPluginAssets,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const key = pythonCacheKey(assets);
+  const now = Date.now();
+  if (cachedFastPython !== null && cachedFastPython.key === key && cachedFastPython.expiresAt > now) {
+    return cachedFastPython.bin;
+  }
+  if (cachedBestPython !== null && cachedBestPython.key === key && cachedBestPython.expiresAt > now) {
+    return cachedBestPython.value?.bin ?? null;
+  }
+  for (const bin of candidatePythonBins(assets)) {
+    try {
+      const { stdout } = await execFileAsync(
+        bin,
+        ["-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
+        { timeout: 3000, signal },
+      );
+      const [maj, min] = stdout.trim().split(".").map((s) => Number.parseInt(s, 10));
+      if (Number.isFinite(maj) && Number.isFinite(min) && (maj! > 3 || (maj === 3 && min! >= 10))) {
+        cachedFastPython = { key, bin, expiresAt: now + 60_000 };
+        return bin;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  cachedFastPython = { key, bin: null, expiresAt: now + 15_000 };
+  return null;
+}
+
 export async function resolveBestPython(
   assets: ResolvedPluginAssets,
   signal?: AbortSignal,
+  options?: { forceRefresh?: boolean },
 ): Promise<{ bin: string; probe: PythonProbeOutput } | null> {
+  const key = pythonCacheKey(assets);
+  const now = Date.now();
+  if (
+    !options?.forceRefresh &&
+    cachedBestPython !== null &&
+    cachedBestPython.key === key &&
+    cachedBestPython.expiresAt > now
+  ) {
+    return cachedBestPython.value;
+  }
   let fallback: { bin: string; probe: PythonProbeOutput } | null = null;
   for (const bin of candidatePythonBins(assets)) {
     const probe = await probePython(bin, signal);
     if (probe === null) continue;
     const isPy310 = probe.major > 3 || (probe.major === 3 && probe.minor >= 10);
     if (isPy310 && probe.pillow && probe.pptx && probe.playwright) {
-      return { bin, probe };
+      const result = { bin, probe };
+      cachedBestPython = { key, value: result, expiresAt: now + 60_000 };
+      return result;
     }
     if (fallback === null) {
       fallback = { bin, probe };
     }
   }
+  cachedBestPython = { key, value: fallback, expiresAt: now + 30_000 };
   return fallback;
 }
 
@@ -145,7 +204,7 @@ export async function runEnvironmentDoctor(options: {
   );
 
   // 2. Python + Pillow + python-pptx + Playwright/Chromium
-  const py = await resolveBestPython(assets, signal);
+  const py = await resolveBestPython(assets, signal, { forceRefresh: true });
   if (py === null) {
     checks.push({
       id: "python",

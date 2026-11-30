@@ -26,7 +26,7 @@
 # 例 3：裁出独立物件照片并自动融合周围底色（默认 blend）
 <python> scripts/crop_asset.py --src assets/reference/s3.png --bbox 980,220,760,640 --coord-space 1920x1080 --remove-bg blend --out assets/crops/product.png --json
 ```
-2. **真透明底前景图生成**：`node scripts/oiloil-image.mjs image --prompt "<isolated 3D glass prism, zero text, centered>" --background transparent --size 1024x1024 --out assets/cutouts/prism.png`（自定义宽高须为 16 的倍数；若返回 WebP，`html_to_pptx.py` 在编译 PPTX 时也会自动转码为透明 PNG）。
+2. **真透明底前景图生成**：`node scripts/oiloil-image.mjs image --prompt "<isolated 3D glass prism, zero text, centered>" --background transparent --size 1024x1024 --out assets/cutouts/prism.webp`（自定义宽高须为 16 的倍数；`--out *.webp`、`crop_asset.py --out *.webp` 与 `asset_sheet.py slice --format webp` 均原生支持透明 WebP，体积约为 PNG 的 1/10，且 `html_to_pptx.py` 编译 PPTX 时会自动转码为透明 PNG）。
 3. **满版净板重绘**：若参考图超过 `2 MiB`，先用 `scripts/prepare_plate.py prepare-ref` 压缩为 JPEG 再作 `--ref`；生成净板后必须亲自看图确认零幽灵残字或 Logo 印记。
 4. **出血贴边硬约束（禁止悬空硬切边）**：原图里触及画布上/下/左/右边缘而被截断的主体素材（或 `crop_asset.py` 返回的 `bleed_edges` / `anchor_css`），在 HTML 中必须用 `top: 0` / `bottom: 0` / `left: 0` / `right: 0` 贴死对应画布边；严禁等比缩小后悬浮在画布内部露出硬平切刀口（`verify_deck.py` 会以 `floating-bleed-cutout` 直接拦截）。
 

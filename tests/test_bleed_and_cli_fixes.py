@@ -327,6 +327,38 @@ class TestBleedEdgeAndCliFixes(unittest.TestCase):
             self.assertEqual(res[0].get("bleed_edges"), ["bottom"])
             self.assertEqual(res[0].get("anchor_css"), "bottom: 0;")
 
+            # WebP slice output preserves RGBA alpha and bleed_edges
+            webp_dir = root / "out_webp"
+            res_webp = asset_sheet.slice_sheet(sheet_path, ["sleeve"], 1, 1, webp_dir, fmt="webp", quality=86)
+            self.assertEqual(len(res_webp), 1)
+            webp_file = Path(res_webp[0]["path"])
+            self.assertEqual(webp_file.suffix, ".webp")
+            self.assertTrue(webp_file.is_file())
+            self.assertEqual(res_webp[0].get("bleed_edges"), ["bottom"])
+            with Image.open(webp_file) as wim:
+                self.assertEqual(wim.format, "WEBP")
+                self.assertEqual(wim.mode, "RGBA")
+
+            # crop_asset also honors .webp extension while preserving alpha and bleed_edges
+            src_rgb = root / "src_webp.png"
+            bg = Image.new("RGB", (1920, 1080), (247, 248, 250))
+            ImageDraw.Draw(bg).rectangle([1300, 500, 1919, 1079], fill=(58, 131, 239))
+            bg.save(src_rgb, format="PNG")
+            crop_webp = root / "crop.webp"
+            res_crop = crop_asset.crop_asset(
+                src_rgb,
+                "1240,460,680,620",
+                crop_webp,
+                coord_space="1920x1080",
+                remove_bg="blend",
+            )
+            self.assertTrue(res_crop["ok"])
+            self.assertEqual(Path(res_crop["path"]).suffix, ".webp")
+            self.assertEqual(res_crop.get("bleed_edges"), ["bottom", "right"])
+            with Image.open(crop_webp) as cim:
+                self.assertEqual(cim.format, "WEBP")
+                self.assertEqual(cim.mode, "RGBA")
+
     def test_oiloil_image_retries_once_on_confirmed_unbilled_504_and_never_on_402_or_500(self):
         buf = io.BytesIO()
         Image.new("RGB", (64, 64), (58, 131, 239)).save(buf, format="PNG")

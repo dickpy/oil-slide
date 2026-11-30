@@ -60,6 +60,8 @@ export const deckHtmlPreviewResultSchema = z.object({
 export const workspaceImageRequestSchema = z.object({
   workspaceRoot: z.string().optional(),
   relPath: z.string().min(1),
+  maxWidth: z.number().int().min(64).max(4096).optional(),
+  quality: z.number().int().min(40).max(100).optional(),
 });
 
 export const workspaceImageResultSchema = z.object({

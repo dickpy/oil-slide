@@ -328,10 +328,13 @@ def _auto_matte_opaque_sheet(sheet: Image.Image, cols: int, rows: int) -> Image.
     return Image.frombytes("RGBA", (width, height), bytes(out_rgba))
 
 
-def slice_sheet(sheet_path, names, cols, rows, out_dir, pad=24) -> list[dict]:
+def slice_sheet(sheet_path, names, cols, rows, out_dir, pad=24, *, fmt: str = "png", quality: int = 88) -> list[dict]:
     if (cols, rows) not in _valid_grids_for(len(names)):
         raise ValueError("Grid dimensions do not match the number of items.")
     _validate_names(names)
+    fmt_tok = (fmt or "png").strip().lower()
+    if fmt_tok not in ("png", "webp"):
+        raise ValueError(f"Unsupported output format: {fmt!r} (expected png|webp)")
     if pad < 0:
         raise ValueError("pad must be non-negative.")
     with Image.open(sheet_path) as source:
@@ -390,8 +393,12 @@ def slice_sheet(sheet_path, names, cols, rows, out_dir, pad=24) -> list[dict]:
         box = (max(0, left - pad), max(0, top - pad), min(width, right + pad), min(height, bottom + pad))
         asset = sheet.crop(box)
         asset.putalpha(ImageChops.multiply(asset.getchannel("A"), mask.crop(box)))
-        path = out_dir / f"{name}.png"
-        asset.save(path)
+        path = out_dir / f"{name}.{fmt_tok}"
+        if fmt_tok == "webp":
+            q = max(40, min(100, int(quality)))
+            asset.save(path, format="WEBP", quality=q, method=4)
+        else:
+            asset.save(path)
         item_res: dict[str, Any] = {"name": name, "path": str(path), "size": list(asset.size), "flags": flags}
         bleed_edges = _detect_bleed_edges(asset)
         if bleed_edges:
@@ -474,6 +481,8 @@ def main() -> None:
     slicer.add_argument("--sheet", required=True, type=Path)
     slicer.add_argument("--out-dir", required=True, type=Path)
     slicer.add_argument("--ratio", "--aspect-ratio", dest="ratio", default=None, type=str)
+    slicer.add_argument("--format", dest="fmt", default="png", choices=["png", "webp"])
+    slicer.add_argument("--quality", default=88, type=int)
     args = parser.parse_args()
     try:
         items = json.loads(args.items.read_text(encoding="utf-8"))
@@ -488,7 +497,15 @@ def main() -> None:
         if args.command == "prompt":
             result = {"prompt": build_prompt(items, cols, rows), "size": size}
         else:
-            result = slice_sheet(args.sheet, [item.get("name") for item in items], cols, rows, args.out_dir)
+            result = slice_sheet(
+                args.sheet,
+                [item.get("name") for item in items],
+                cols,
+                rows,
+                args.out_dir,
+                fmt=args.fmt,
+                quality=args.quality,
+            )
     except (OSError, ValueError) as exc:
         parser.exit(2, f"asset_sheet: {exc}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))

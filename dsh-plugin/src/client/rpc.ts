@@ -46,6 +46,7 @@ export interface OilSlideClientFace {
   getWorkspaceImageDataUrl: (
     relPath: string,
     workspaceRoot?: string,
+    options?: { maxWidth?: number; quality?: number },
   ) => Promise<WorkspaceImageResult>;
   compileDeckPptx: (
     deckRelPath: string,
@@ -174,7 +175,7 @@ export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
         }),
         "导出独立 HTML 失败",
       ),
-    getWorkspaceImageDataUrl: async (relPath, workspaceRoot) => {
+    getWorkspaceImageDataUrl: async (relPath, workspaceRoot, options) => {
       const remote = remoteOf();
       if (remote === undefined) {
         return { found: false, relPath, mime: "", dataUrl: "" };
@@ -182,6 +183,8 @@ export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
       const answer = await remote.getWorkspaceImageDataUrl({
         relPath,
         ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+        ...(options?.maxWidth !== undefined ? { maxWidth: options.maxWidth } : {}),
+        ...(options?.quality !== undefined ? { quality: options.quality } : {}),
       });
       return answer.ok && answer.value !== undefined
         ? answer.value

@@ -226,23 +226,25 @@
   cursor: default;
 }
 
-/* Obsidian ink active toggle (restricted to toolbar toggle active state) */
-.os-btn-ink {
+/* Borderless soft cobalt toggle active button (matches Studio .oil-btn-active) */
+.os-btn-active {
   appearance: none;
-  border: 1px solid var(--os-ink);
-  background: var(--os-ink);
-  color: var(--os-surface);
-  box-shadow: 0 1px 2px rgba(20, 23, 31, 0.12);
+  border: 1px solid transparent;
+  background: var(--os-brand-soft);
+  color: #1f5fbf;
   transition:
     background-color 140ms var(--os-ease),
+    color 140ms var(--os-ease),
     transform 120ms var(--os-ease);
 }
 
-.os-btn-ink:hover:not(:disabled) {
-  background: #262a35;
+.os-btn-active:hover:not(:disabled) {
+  background: #dfecff;
+  color: #1851a8;
 }
 
-.os-btn-ink:active:not(:disabled) {
+.os-btn-active:active:not(:disabled) {
+  background: #d3e4ff;
   transform: scale(0.985);
 }
 
@@ -475,6 +477,14 @@
   width: 100%;
   overflow: hidden;
   background: transparent;
+}
+
+.os-tab-pane {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
 }
 
 /* ── Empty State: 16:9 Modern Luminous Cobalt Silk Studio Easel ── */
@@ -1470,14 +1480,14 @@
   width: 36px;
   height: 36px;
   border-radius: 999px;
-  background: rgba(20, 23, 31, 0.92);
+  background: var(--os-brand);
   color: var(--os-surface);
   display: flex;
   align-items: center;
   justify-content: center;
   box-shadow:
-    0 6px 20px rgba(0, 0, 0, 0.32),
-    0 0 0 2px rgba(255, 255, 255, 0.9);
+    0 6px 20px rgba(20, 56, 128, 0.28),
+    0 0 0 2px rgba(255, 255, 255, 0.95);
 }
 
 /* Light bottom-corner badges matching Studio HtmlCanvasEditor.tsx */

@@ -11,6 +11,11 @@ import {
   GridIcon,
   PencilIcon,
 } from "./icons.tsx";
+import {
+  buildImageCacheKey,
+  getCachedImageDataUrl,
+  setCachedImageDataUrl,
+} from "./imageCache.ts";
 import { copyToClipboard, type OilSlideClientFace } from "./rpc.ts";
 
 interface ReferenceGalleryProps {
@@ -18,6 +23,7 @@ interface ReferenceGalleryProps {
   locale: UiLocale;
   deck: DeckSummary;
   workspaceRoot: string | undefined;
+  isActive?: boolean;
   fullscreenTrigger?: number;
   onRequestRedraw: (slide: DeckSlideInfo, pageNum: number) => void;
   onToast: (message: string) => void;
@@ -31,67 +37,110 @@ interface LightboxItem {
 /**
  * Reference drafts, exploration pool, and Studio-matched Lightbox with clickable pager.
  */
+const GALLERY_THUMB_MAX_W = 720;
+const GALLERY_THUMB_QUALITY = 80;
+const LIGHTBOX_FULL_QUALITY = 86;
+
 export function ReferenceGallery({
   face,
   locale,
   deck,
   workspaceRoot,
+  isActive = true,
   fullscreenTrigger = 0,
   onRequestRedraw,
   onToast,
 }: ReferenceGalleryProps) {
   const [imageMap, setImageMap] = useState<Record<string, string>>({});
+  const [fullImageMap, setFullImageMap] = useState<Record<string, string>>({});
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const fetchedRef = useRef<Set<string>>(new Set());
+  const fetchedFullRef = useRef<Set<string>>(new Set());
 
   const slides = deck.slides;
   const exploreSlides = deck.exploreSlides ?? [];
   const overview = deck.overview;
 
   useEffect(() => {
+    if (!isActive && lightboxIdx !== null) {
+      setLightboxIdx(null);
+    }
+  }, [isActive, lightboxIdx]);
+
+  useEffect(() => {
     if (
+      isActive &&
       fullscreenTrigger > 0 &&
       (slides.length > 0 || exploreSlides.length > 0 || overview !== null)
     ) {
       setLightboxIdx((cur) => (cur === null ? 0 : cur));
     }
-  }, [fullscreenTrigger, slides.length, exploreSlides.length, overview]);
+  }, [isActive, fullscreenTrigger, slides.length, exploreSlides.length, overview]);
 
   useEffect(() => {
     setLightboxIdx(null);
     setCopiedIdx(null);
     setImageMap({});
+    setFullImageMap({});
     fetchedRef.current.clear();
+    fetchedFullRef.current.clear();
   }, [deck.id, workspaceRoot]);
 
+  // Tier 1: fast 720w WebP thumbnails (~23 KB each) for grid cards
   useEffect(() => {
     let cancelled = false;
     const allItems: DeckSlideInfo[] = [
       ...slides,
-      ...exploreSlides,
       ...(overview !== null ? [overview] : []),
+      ...exploreSlides,
     ];
-    const toFetch = allItems.filter(
-      (item) => !fetchedRef.current.has(`${workspaceRoot ?? ""}:${item.relPath}:${item.mtimeMs}`),
-    );
+
+    const cacheHits: Record<string, string> = {};
+    const toFetch: DeckSlideInfo[] = [];
+    for (const item of allItems) {
+      const key = buildImageCacheKey(workspaceRoot, item.relPath, item.mtimeMs, "thumb");
+      if (fetchedRef.current.has(key)) continue;
+      const cached =
+        getCachedImageDataUrl(key) ??
+        getCachedImageDataUrl(buildImageCacheKey(workspaceRoot, item.relPath, item.mtimeMs, "full"));
+      if (cached !== undefined) {
+        fetchedRef.current.add(key);
+        cacheHits[item.relPath] = cached;
+      } else {
+        toFetch.push(item);
+      }
+    }
+    if (Object.keys(cacheHits).length > 0) {
+      setImageMap((prev) => ({ ...prev, ...cacheHits }));
+    }
     if (toFetch.length === 0) return;
 
     async function loadImages() {
-      await Promise.allSettled(
-        toFetch.map(async (item) => {
-          if (cancelled) return;
-          const key = `${workspaceRoot ?? ""}:${item.relPath}:${item.mtimeMs}`;
+      const CONCURRENCY = 6;
+      let cursor = 0;
+      const worker = async () => {
+        while (!cancelled && cursor < toFetch.length) {
+          const item = toFetch[cursor++];
+          if (item === undefined) break;
+          const key = buildImageCacheKey(workspaceRoot, item.relPath, item.mtimeMs, "thumb");
           try {
-            const res = await face.getWorkspaceImageDataUrl(item.relPath, workspaceRoot);
+            const res = await face.getWorkspaceImageDataUrl(item.relPath, workspaceRoot, {
+              maxWidth: GALLERY_THUMB_MAX_W,
+              quality: GALLERY_THUMB_QUALITY,
+            });
             if (!cancelled && res.found && res.dataUrl !== "") {
+              setCachedImageDataUrl(key, res.dataUrl);
               fetchedRef.current.add(key);
               setImageMap((prev) => ({ ...prev, [item.relPath]: res.dataUrl }));
             }
           } catch {
             // Leave unfetched so retry/remount can load it.
           }
-        }),
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, toFetch.length) }, () => worker()),
       );
     }
 
@@ -101,18 +150,24 @@ export function ReferenceGallery({
     };
   }, [face, slides, exploreSlides, overview, workspaceRoot]);
 
-  const lightboxItems = useMemo<LightboxItem[]>(() => {
+  const lightboxItems = useMemo<Array<LightboxItem & { mtimeMs: number }>>(() => {
     const mainItems = slides.map((slide, idx) => ({
       relPath: slide.relPath,
+      mtimeMs: slide.mtimeMs,
       label: tUi(locale, "slideLabel", { page: slide.slideNumber ?? idx + 1 }),
     }));
     const expItems = exploreSlides.map((slide, idx) => ({
       relPath: slide.relPath,
+      mtimeMs: slide.mtimeMs,
       label: tUi(locale, "exploreLightboxLabel", { idx: idx + 1, name: slide.name }),
     }));
     const items = [...mainItems, ...expItems];
     if (overview !== null) {
-      items.push({ relPath: overview.relPath, label: tUi(locale, "overviewLabel") });
+      items.push({
+        relPath: overview.relPath,
+        mtimeMs: overview.mtimeMs,
+        label: tUi(locale, "overviewLabel"),
+      });
     }
     return items;
   }, [slides, exploreSlides, overview, locale]);
@@ -121,6 +176,42 @@ export function ReferenceGallery({
     lightboxIdx !== null && lightboxIdx >= 0 && lightboxIdx < lightboxItems.length
       ? lightboxItems[lightboxIdx] ?? null
       : null;
+
+  // Tier 2: lazily upgrade the currently open Lightbox image to full-res WebP (~60 KB)
+  useEffect(() => {
+    if (!isActive || activeLightbox === null) return;
+    const key = buildImageCacheKey(
+      workspaceRoot,
+      activeLightbox.relPath,
+      activeLightbox.mtimeMs,
+      "full",
+    );
+    if (fetchedFullRef.current.has(key)) return;
+    const cached = getCachedImageDataUrl(key);
+    if (cached !== undefined) {
+      fetchedFullRef.current.add(key);
+      setFullImageMap((prev) => ({ ...prev, [activeLightbox.relPath]: cached }));
+      return;
+    }
+    let cancelled = false;
+    void face
+      .getWorkspaceImageDataUrl(activeLightbox.relPath, workspaceRoot, {
+        quality: LIGHTBOX_FULL_QUALITY,
+      })
+      .then((res) => {
+        if (!cancelled && res.found && res.dataUrl !== "") {
+          setCachedImageDataUrl(key, res.dataUrl);
+          fetchedFullRef.current.add(key);
+          setFullImageMap((prev) => ({ ...prev, [activeLightbox.relPath]: res.dataUrl }));
+        }
+      })
+      .catch(() => {
+        // Keep displaying the 720w thumbnail seamlessly.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isActive, activeLightbox, face, workspaceRoot]);
 
   const stepLightbox = useCallback(
     (delta: number) => {
@@ -223,6 +314,7 @@ export function ReferenceGallery({
                       <img
                         src={src}
                         alt={tUi(locale, "slideAlt", { page: pageNum })}
+                        decoding="async"
                         draggable={false}
                       />
                     ) : (
@@ -294,7 +386,7 @@ export function ReferenceGallery({
                       onClick={() => setLightboxIdx(lbIdx)}
                     >
                       {src !== undefined ? (
-                        <img src={src} alt={item.name} draggable={false} />
+                        <img src={src} alt={item.name} decoding="async" draggable={false} />
                       ) : (
                         <span className="os-spinner" />
                       )}
@@ -337,9 +429,10 @@ export function ReferenceGallery({
 
           <div className="os-lightbox-stage" onClick={(e) => e.stopPropagation()}>
             <div className="os-lightbox-frame">
-              {imageMap[activeLightbox.relPath] !== undefined ? (
+              {(fullImageMap[activeLightbox.relPath] ?? imageMap[activeLightbox.relPath]) !==
+              undefined ? (
                 <img
-                  src={imageMap[activeLightbox.relPath]}
+                  src={fullImageMap[activeLightbox.relPath] ?? imageMap[activeLightbox.relPath]}
                   alt={activeLightbox.label}
                   className="os-lightbox-img"
                 />

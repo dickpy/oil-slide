@@ -12,6 +12,11 @@ import {
   MoveHorizontalIcon,
   PencilIcon,
 } from "./icons.tsx";
+import {
+  buildImageCacheKey,
+  getCachedImageDataUrl,
+  setCachedImageDataUrl,
+} from "./imageCache.ts";
 import type { OilSlideClientFace } from "./rpc.ts";
 
 const DEFAULT_CANVAS_W = 1920;
@@ -214,7 +219,6 @@ function ThumbTile({
       setVisible(true);
       return;
     }
-    if (visible) return;
     const el = localRef.current;
     if (el === null || typeof IntersectionObserver === "undefined") {
       setVisible(true);
@@ -222,19 +226,17 @@ function ThumbTile({
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
+        const isInView = entries.some((e) => e.isIntersecting);
+        setVisible(isInView);
       },
       {
         root: scrollRootRef.current,
-        rootMargin: "180px",
+        rootMargin: "96px",
       },
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [shouldEagerMount, visible, scrollRootRef]);
+  }, [shouldEagerMount, scrollRootRef]);
 
   const thumbBlobUrl = useHtmlBlobUrl(visible && thumbDoc !== undefined ? thumbDoc : "");
   const thumbScale = thumbW / canvasW;
@@ -293,6 +295,7 @@ interface CanvasPreviewProps {
   deck: DeckSummary;
   workspaceRoot: string | undefined;
   refreshNonce: number;
+  isActive?: boolean;
   compareDraft?: boolean;
   onCompareDraftChange?: (next: boolean) => void;
   isFullscreen?: boolean;
@@ -310,6 +313,7 @@ export function CanvasPreview({
   deck,
   workspaceRoot,
   refreshNonce,
+  isActive = true,
   compareDraft = false,
   onCompareDraftChange,
   isFullscreen = false,
@@ -349,14 +353,19 @@ export function CanvasPreview({
     onSlideCountChange?.(slideCount);
   }, [slideCount, onSlideCountChange]);
 
-  // Measure available stage container for exact canvas scaling
+  // Measure available stage container for exact canvas scaling (re-measures whenever tab becomes visible)
   useEffect(() => {
+    if (!isActive) return;
     const el = stageRef.current;
     if (el === null) return;
     const measure = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setStageSize({ width: rect.width, height: rect.height });
+        setStageSize((prev) =>
+          prev.width === rect.width && prev.height === rect.height
+            ? prev
+            : { width: rect.width, height: rect.height },
+        );
       }
     };
     measure();
@@ -364,7 +373,7 @@ export function CanvasPreview({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [isActive]);
 
   // Reset slide selection & cached reference images only when switching to a different deck/workspace
   useEffect(() => {
@@ -381,15 +390,38 @@ export function CanvasPreview({
 
   // Lazily load current slide's Stage-1 design draft image when Draft Compare is active
   useEffect(() => {
-    if (!compareDraft || matchedRefSlide === null) return;
-    const cacheKey = `${workspaceRoot ?? ""}:${matchedRefSlide.relPath}:${matchedRefSlide.mtimeMs}`;
-    if (fetchedRefKeys.current.has(cacheKey)) return;
+    if (!isActive || !compareDraft || matchedRefSlide === null) return;
+    const fullKey = buildImageCacheKey(
+      workspaceRoot,
+      matchedRefSlide.relPath,
+      matchedRefSlide.mtimeMs,
+      "full",
+    );
+    if (fetchedRefKeys.current.has(fullKey)) return;
+    const cachedFull = getCachedImageDataUrl(fullKey);
+    if (cachedFull !== undefined) {
+      fetchedRefKeys.current.add(fullKey);
+      setRefImageMap((prev) => ({ ...prev, [matchedRefSlide.relPath]: cachedFull }));
+      return;
+    }
+    // Paint cached 720w gallery thumbnail immediately while full-res WebP (~60 KB) loads
+    const cachedThumb = getCachedImageDataUrl(
+      buildImageCacheKey(workspaceRoot, matchedRefSlide.relPath, matchedRefSlide.mtimeMs, "thumb"),
+    );
+    if (cachedThumb !== undefined) {
+      setRefImageMap((prev) =>
+        prev[matchedRefSlide.relPath] !== undefined
+          ? prev
+          : { ...prev, [matchedRefSlide.relPath]: cachedThumb },
+      );
+    }
     let cancelled = false;
     void face
-      .getWorkspaceImageDataUrl(matchedRefSlide.relPath, workspaceRoot)
+      .getWorkspaceImageDataUrl(matchedRefSlide.relPath, workspaceRoot, { quality: 86 })
       .then((res) => {
         if (!cancelled && res.found && res.dataUrl !== "") {
-          fetchedRefKeys.current.add(cacheKey);
+          setCachedImageDataUrl(fullKey, res.dataUrl);
+          fetchedRefKeys.current.add(fullKey);
           setRefImageMap((prev) => ({ ...prev, [matchedRefSlide.relPath]: res.dataUrl }));
         }
       })
@@ -399,11 +431,11 @@ export function CanvasPreview({
     return () => {
       cancelled = true;
     };
-  }, [compareDraft, matchedRefSlide, face, workspaceRoot]);
+  }, [isActive, compareDraft, matchedRefSlide, face, workspaceRoot]);
 
   // Allow Esc to exit Draft Compare mode cleanly outside fullscreen
   useEffect(() => {
-    if (!compareDraft || isFullscreen) return;
+    if (!isActive || !compareDraft || isFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -477,6 +509,15 @@ export function CanvasPreview({
     }
   }, []);
 
+  const thumbBuildTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (thumbBuildTimerRef.current !== null) {
+        window.clearTimeout(thumbBuildTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleIframeLoad = () => {
     const doc = iframeRef.current?.contentDocument;
     if (doc === null || doc === undefined) return;
@@ -497,11 +538,22 @@ export function CanvasPreview({
     const slides = Array.from(doc.querySelectorAll<HTMLElement>(".slide"));
     setSlideCount(slides.length);
     applyActiveSlideToDoc(doc, activeIdx);
-
-    const snapshot = buildThumbSnapshot(doc, dims.width, dims.height);
-    setThumbDocs(snapshot.docs);
-    setThumbBgs(snapshot.bgs);
+    // Reveal the active stage slide immediately before cloning thumbnail iframe snapshots
     setIframeReady(true);
+
+    if (thumbBuildTimerRef.current !== null) {
+      window.clearTimeout(thumbBuildTimerRef.current);
+    }
+    const targetIframe = iframeRef.current;
+    thumbBuildTimerRef.current = window.setTimeout(() => {
+      thumbBuildTimerRef.current = null;
+      if (iframeRef.current !== targetIframe) return;
+      const liveDoc = iframeRef.current?.contentDocument;
+      if (liveDoc === null || liveDoc === undefined) return;
+      const snapshot = buildThumbSnapshot(liveDoc, dims.width, dims.height);
+      setThumbDocs(snapshot.docs);
+      setThumbBgs(snapshot.bgs);
+    }, 0);
   };
 
   useEffect(() => {

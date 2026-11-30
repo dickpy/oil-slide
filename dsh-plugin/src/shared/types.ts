@@ -60,6 +60,8 @@ export interface DeckHtmlPreviewResult {
 export interface WorkspaceImageRequest {
   workspaceRoot?: string;
   relPath: string;
+  maxWidth?: number;
+  quality?: number;
 }
 
 export interface WorkspaceImageResult {
