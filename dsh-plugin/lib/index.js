@@ -1,6 +1,6 @@
 import Schema from "@deepseek-ai/schemastery";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, readlink, realpath, stat } from "node:fs/promises";
 import path, { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
@@ -151,12 +151,49 @@ async function resolveConfinedWorkspacePath(workspaceRoot, relPath) {
 	const realRoot = await realpath(normalizedRoot);
 	const candidate = resolve(realRoot, cleaned);
 	if (candidate !== realRoot && !candidate.startsWith(`${realRoot}${sep}`)) throw new Error(`Path escapes workspace: "${relPath}"`);
+	const isInside = (target) => target === realRoot || target.startsWith(`${realRoot}${sep}`);
+	const assertNearestExistingAncestorInside = async (target) => {
+		let cur = dirname(target);
+		while (true) {
+			if (existsSync(cur)) {
+				const realAnc = await realpath(cur);
+				if (!isInside(realAnc)) throw new Error(`Symlink escapes workspace: "${relPath}"`);
+				return;
+			}
+			const parent = dirname(cur);
+			if (parent === cur) return;
+			cur = parent;
+		}
+	};
 	if (existsSync(candidate)) {
 		const realTarget = await realpath(candidate);
-		if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${sep}`)) throw new Error(`Symlink escapes workspace: "${relPath}"`);
+		if (!isInside(realTarget)) throw new Error(`Symlink escapes workspace: "${relPath}"`);
 		return realTarget;
 	}
-	return candidate;
+	let current = candidate;
+	for (let hop = 0; hop < 16; hop += 1) {
+		let lst;
+		try {
+			lst = await lstat(current);
+		} catch (err) {
+			if (err?.code === "ENOENT") {
+				await assertNearestExistingAncestorInside(current);
+				return current;
+			}
+			throw err;
+		}
+		if (!lst.isSymbolicLink()) {
+			const realTarget = await realpath(current);
+			if (!isInside(realTarget)) throw new Error(`Symlink escapes workspace: "${relPath}"`);
+			return realTarget;
+		}
+		const linkTarget = await readlink(current);
+		const resolvedLink = resolve(dirname(current), linkTarget);
+		if (!isInside(resolvedLink)) throw new Error(`Symlink escapes workspace: "${relPath}"`);
+		await assertNearestExistingAncestorInside(resolvedLink);
+		current = resolvedLink;
+	}
+	throw new Error(`Symlink loop or excessive indirection: "${relPath}"`);
 }
 function parseSlideNumber(filename) {
 	const match = filename.match(/(?:^|[_-])(?:s|slide)[_-]?0*(\d+)/i);
@@ -735,6 +772,64 @@ async function runEnvironmentDoctor(options) {
 }
 // src/host/compiler.ts
 const execFileAsync = promisify(execFile);
+function isSlideFragmentFilename(name) {
+	return !name.startsWith(".") && name.toLowerCase() !== "index.html" && /\.(?:html|htm|json)$/i.test(name);
+}
+async function maybeRebuildIndexFromSlides(options) {
+	const rawRoot = options.workspaceRoot ?? options.deckAbs;
+	const realRoot = await realpath(rawRoot);
+	const realDeckAbs = await realpath(options.deckAbs);
+	const deckRel = relative(realRoot, realDeckAbs);
+	if (deckRel.startsWith("..") || deckRel.includes(`..${sep}`)) throw new Error(`Deck path escapes workspace: "${options.deckAbs}"`);
+	const relJoin = (...parts) => deckRel === "" ? join(...parts) : join(deckRel, ...parts);
+	const htmlRel = options.htmlAbs === realRoot || options.htmlAbs.startsWith(`${realRoot}${sep}`) ? relative(realRoot, options.htmlAbs) : relative(rawRoot, options.htmlAbs);
+	const slidesDir = await resolveConfinedWorkspacePath(realRoot, relJoin("web", "slides"));
+	const themePath = await resolveConfinedWorkspacePath(realRoot, relJoin("web", "theme.json"));
+	const confinedHtmlAbs = await resolveConfinedWorkspacePath(realRoot, htmlRel);
+	const shellScript = join(options.scriptsDir, "deck_shell.py");
+	if (!existsSync(slidesDir) || !existsSync(shellScript)) return;
+	let entries;
+	try {
+		entries = (await readdir(slidesDir)).filter(isSlideFragmentFilename);
+	} catch {
+		return;
+	}
+	if (entries.length === 0) return;
+	let htmlMtimeMs = 0;
+	if (existsSync(confinedHtmlAbs)) try {
+		htmlMtimeMs = (await stat(confinedHtmlAbs)).mtimeMs;
+	} catch {
+		htmlMtimeMs = 0;
+	}
+	let newestSrcMs = 0;
+	try {
+		newestSrcMs = (await stat(slidesDir)).mtimeMs;
+	} catch {}
+	for (const name of entries) try {
+		const m = (await stat(join(slidesDir, name))).mtimeMs;
+		if (m > newestSrcMs) newestSrcMs = m;
+	} catch {}
+	if (existsSync(themePath)) try {
+		const m = (await stat(themePath)).mtimeMs;
+		if (m > newestSrcMs) newestSrcMs = m;
+	} catch {}
+	if (htmlMtimeMs > 0 && newestSrcMs <= htmlMtimeMs) return;
+	const args = [
+		shellScript,
+		"--slides-dir",
+		slidesDir,
+		"--out",
+		confinedHtmlAbs,
+		"--json"
+	];
+	if (existsSync(themePath)) args.push("--theme", themePath);
+	await execFileAsync(options.pythonBin, args, {
+		cwd: options.deckAbs,
+		timeout: 6e4,
+		maxBuffer: 4194304,
+		signal: options.signal
+	});
+}
 function toPosix(p) {
 	return p.split(sep).join("/");
 }
@@ -745,23 +840,13 @@ function trimLog(text, maxChars = 4e3) {
 async function compileDeckToPptx(options) {
 	const started = Date.now();
 	const root = assertAbsoluteWorkspace(options.workspaceRoot);
+	const realRoot = await realpath(root);
 	const normalizedDeckRel = options.deckRelPath.trim() === "" ? "." : options.deckRelPath.trim();
-	const deckAbs = normalizedDeckRel === "." ? root : await resolveConfinedWorkspacePath(root, normalizedDeckRel);
-	const htmlAbs = join(deckAbs, "web", "index.html");
+	const deckAbs = normalizedDeckRel === "." ? realRoot : await resolveConfinedWorkspacePath(realRoot, normalizedDeckRel);
+	const htmlAbs = await resolveConfinedWorkspacePath(realRoot, normalizedDeckRel === "." ? "web/index.html" : `${normalizedDeckRel.replace(/\/+$/, "")}/web/index.html`);
 	const defaultOutRel = normalizedDeckRel === "." ? "dist/deck.pptx" : `${normalizedDeckRel.replace(/\/+$/, "")}/dist/deck.pptx`;
-	const outAbs = await resolveConfinedWorkspacePath(root, options.outRelPath !== void 0 && options.outRelPath.trim() !== "" ? options.outRelPath.trim() : defaultOutRel);
-	const pptxRelPath = toPosix(relative(root, outAbs));
-	if (!existsSync(htmlAbs)) return {
-		ok: false,
-		deckRelPath: normalizedDeckRel,
-		htmlPath: htmlAbs,
-		outPath: outAbs,
-		pptxRelPath,
-		durationMs: Date.now() - started,
-		stdout: "",
-		stderr: "",
-		error: `Missing HTML deck entry: ${htmlAbs}`
-	};
+	const outAbs = await resolveConfinedWorkspacePath(realRoot, options.outRelPath !== void 0 && options.outRelPath.trim() !== "" ? options.outRelPath.trim() : defaultOutRel);
+	const pptxRelPath = toPosix(relative(realRoot, outAbs));
 	const scriptPath = join(options.assets.scriptsDir, "html_to_pptx.py");
 	if (!existsSync(scriptPath)) return {
 		ok: false,
@@ -785,6 +870,40 @@ async function compileDeckToPptx(options) {
 		stdout: "",
 		stderr: "",
 		error: "Python 3.10+ runtime not found. Run oil_slide_doctor for details."
+	};
+	try {
+		await maybeRebuildIndexFromSlides({
+			pythonBin: py.bin,
+			scriptsDir: options.assets.scriptsDir,
+			deckAbs,
+			htmlAbs,
+			workspaceRoot: realRoot,
+			signal: options.signal
+		});
+	} catch (error) {
+		const err = error;
+		return {
+			ok: false,
+			deckRelPath: normalizedDeckRel,
+			htmlPath: htmlAbs,
+			outPath: outAbs,
+			pptxRelPath,
+			durationMs: Date.now() - started,
+			stdout: trimLog(err.stdout ?? ""),
+			stderr: trimLog(err.stderr ?? ""),
+			error: `Failed to rebuild web/index.html from web/slides/: ${err.message}`
+		};
+	}
+	if (!existsSync(htmlAbs)) return {
+		ok: false,
+		deckRelPath: normalizedDeckRel,
+		htmlPath: htmlAbs,
+		outPath: outAbs,
+		pptxRelPath,
+		durationMs: Date.now() - started,
+		stdout: "",
+		stderr: "",
+		error: `Missing HTML deck entry: ${htmlAbs}`
 	};
 	await mkdir(dirname(outAbs), { recursive: true });
 	try {
@@ -1122,7 +1241,7 @@ var OilSlideService = class extends TypertRemoteService {
 };
 // src/host/skillProvider.ts
 const OIL_SLIDE_PROVIDER_NAME = "oil-slide";
-const DEFAULT_DESCRIPTION = "创建有设计感的 16:9 演示文稿，覆盖并行品牌调研、1K 视觉定调生图、像素坐标量测、壳组装交互 HTML 核验与按需原生可编辑 PowerPoint（.pptx）交付。";
+const DEFAULT_DESCRIPTION = "创建有设计感的演示文稿与图文卡片（16:9/3:4/9:16/1:1），覆盖品牌调研、视觉生图、可编辑 HTML 核验、旧 PPT 翻新与按需原生 PPTX 交付。";
 function parseSkillMarkdown(raw) {
 	const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
 	if (match === null) return {

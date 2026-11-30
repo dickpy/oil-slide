@@ -977,6 +977,50 @@ def _apply_fade_edges(rgba: Image.Image, fade_spec: str | None) -> Image.Image:
     return out
 
 
+def _detect_bleed_edges(work: Image.Image, crop_px: _Box, src_w: int, src_h: int) -> list[str]:
+    """Return canvas edges ('top','bottom','left','right') where the crop is flush-clipped at the source border."""
+    x0, y0, x1, y1 = crop_px
+    touched: list[str] = []
+    if y0 <= 2:
+        touched.append("top")
+    if y1 >= src_h - 2:
+        touched.append("bottom")
+    if x0 <= 2:
+        touched.append("left")
+    if x1 >= src_w - 2:
+        touched.append("right")
+    if not touched or work.mode != "RGBA":
+        return touched
+
+    w, h = work.size
+    if w < 8 or h < 8:
+        return []
+    alpha = work.getchannel("A")
+    px = alpha.load()
+    bleed: list[str] = []
+    for side in touched:
+        if side == "top":
+            vals = [int(px[x, 0]) for x in range(w)]
+        elif side == "bottom":
+            vals = [int(px[x, h - 1]) for x in range(w)]
+        elif side == "left":
+            vals = [int(px[0, y]) for y in range(h)]
+        else:
+            vals = [int(px[w - 1, y]) for y in range(h)]
+        max_run = 0
+        cur = 0
+        for a in vals:
+            if a >= 160:
+                cur += 1
+                if cur > max_run:
+                    max_run = cur
+            else:
+                cur = 0
+        if max_run >= 16 and (max_run / float(max(1, len(vals)))) >= 0.08:
+            bleed.append(side)
+    return bleed
+
+
 def crop_asset(
     src_path: Path | str,
     bbox: str | list[float] | tuple[float, ...],
@@ -1068,6 +1112,11 @@ def crop_asset(
         work.save(out_abs, format="PNG", optimize=True)
     else:
         work.save(out_abs, format="PNG", compress_level=1)
+    bleed_edges = (
+        _detect_bleed_edges(work, crop_px, src_w, src_h)
+        if has_alpha and (mask or "rect").strip().lower() == "rect"
+        else []
+    )
     result = {
         "ok": True,
         "path": str(out_abs),
@@ -1077,6 +1126,9 @@ def crop_asset(
         "src_size": [src_w, src_h],
         "crop_px": list(crop_px),
     }
+    if bleed_edges:
+        result["bleed_edges"] = bleed_edges
+        result["anchor_css"] = " ".join(f"{s}: 0;" for s in bleed_edges)
     if bg_mode == "blend":
         result["grown_px"] = dict(zip(_SIDES, (abs(a - b) for a, b in zip(crop_px, original_px))))
         if blend_fallback:

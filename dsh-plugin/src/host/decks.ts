@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type {
@@ -74,14 +74,62 @@ export async function resolveConfinedWorkspacePath(
   if (candidate !== realRoot && !candidate.startsWith(`${realRoot}${sep}`)) {
     throw new Error(`Path escapes workspace: "${relPath}"`);
   }
+  const isInside = (target: string) =>
+    target === realRoot || target.startsWith(`${realRoot}${sep}`);
+
+  const assertNearestExistingAncestorInside = async (target: string): Promise<void> => {
+    let cur = dirname(target);
+    while (true) {
+      if (existsSync(cur)) {
+        const realAnc = await realpath(cur);
+        if (!isInside(realAnc)) {
+          throw new Error(`Symlink escapes workspace: "${relPath}"`);
+        }
+        return;
+      }
+      const parent = dirname(cur);
+      if (parent === cur) return;
+      cur = parent;
+    }
+  };
+
   if (existsSync(candidate)) {
     const realTarget = await realpath(candidate);
-    if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${sep}`)) {
+    if (!isInside(realTarget)) {
       throw new Error(`Symlink escapes workspace: "${relPath}"`);
     }
     return realTarget;
   }
-  return candidate;
+
+  // Handle dangling symlinks (including multi-hop chains) and symlinked parent directories
+  let current = candidate;
+  for (let hop = 0; hop < 16; hop += 1) {
+    let lst;
+    try {
+      lst = await lstat(current);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        await assertNearestExistingAncestorInside(current);
+        return current;
+      }
+      throw err;
+    }
+    if (!lst.isSymbolicLink()) {
+      const realTarget = await realpath(current);
+      if (!isInside(realTarget)) {
+        throw new Error(`Symlink escapes workspace: "${relPath}"`);
+      }
+      return realTarget;
+    }
+    const linkTarget = await readlink(current);
+    const resolvedLink = resolve(dirname(current), linkTarget);
+    if (!isInside(resolvedLink)) {
+      throw new Error(`Symlink escapes workspace: "${relPath}"`);
+    }
+    await assertNearestExistingAncestorInside(resolvedLink);
+    current = resolvedLink;
+  }
+  throw new Error(`Symlink loop or excessive indirection: "${relPath}"`);
 }
 
 function parseSlideNumber(filename: string): number | null {

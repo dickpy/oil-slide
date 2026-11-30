@@ -1,4 +1,8 @@
-import React, { useSyncExternalStore } from "react";
+import React, {
+  Component,
+  Fragment,
+  useSyncExternalStore,
+} from "react";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
@@ -133,6 +137,186 @@ function OilSlideTabTitle() {
   );
 }
 
+interface ErrorBoundaryProps {
+  locale: UiLocale;
+  children: React.ReactNode;
+}
+
+interface ErrorBoundaryState {
+  error: Error | null;
+  retryKey: number;
+}
+
+const reactModule = React as unknown as
+  | { Component?: typeof Component; default?: { Component?: typeof Component } }
+  | undefined;
+
+const ResolvedReactComponent: typeof Component | undefined =
+  typeof Component === "function"
+    ? Component
+    : typeof reactModule?.Component === "function"
+      ? reactModule.Component
+      : typeof reactModule?.default?.Component === "function"
+        ? reactModule.default.Component
+        : undefined;
+
+const BaseComponent = (ResolvedReactComponent ??
+  (class {} as unknown as typeof Component));
+
+class OilSlideErrorBoundary extends BaseComponent<ErrorBoundaryProps, ErrorBoundaryState> {
+  override state: ErrorBoundaryState = { error: null, retryKey: 0 };
+
+  static getDerivedStateFromError(error: unknown): Partial<ErrorBoundaryState> {
+    return {
+      error: error instanceof Error ? error : new Error(String(error)),
+    };
+  }
+
+  override componentDidCatch(error: unknown): void {
+    // Keep error visible in DevTools without letting DSH SlotCore silently abdicate to blank white.
+    if (typeof console !== "undefined" && typeof console.error === "function") {
+      console.error("[dsh-oil-slide] Panel render error:", error);
+    }
+  }
+
+  override render() {
+    if (this.state.error !== null) {
+      const isEn = this.props.locale === "en";
+      return (
+        <div className="os-workspace os-error-stage" data-testid="oil-slide-error-boundary">
+          <div className="os-error-card">
+            <p className="os-error-title">
+              {isEn ? "Oil Slide preview hit a render error" : "Oil Slide 预览遇到渲染异常"}
+            </p>
+            <p className="os-error-detail">
+              {this.state.error.message || String(this.state.error)}
+            </p>
+            <button
+              type="button"
+              className="os-btn-primary os-btn-sm"
+              onClick={() =>
+                this.setState((prev) => ({ error: null, retryKey: prev.retryKey + 1 }))
+              }
+            >
+              {isEn ? "Reload preview" : "重新加载预览"}
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return <Fragment key={this.state.retryKey}>{this.props.children}</Fragment>;
+  }
+}
+
+function OilSlideTabContent({
+  sessionId,
+  cwd,
+  tabInfo,
+  face,
+  locale,
+  remoteReadyTick,
+  previewSignal,
+}: {
+  sessionId?: string;
+  cwd?: string;
+  tabInfo?: ReturnType<NonNullable<SidebarTabBodyProps["useTabInfo"]>>;
+  face: OilSlideClientFace;
+  locale: UiLocale;
+  remoteReadyTick: number;
+  previewSignal: PreviewSignal | null;
+}) {
+  return (
+    <OilSlideTab
+      face={face}
+      locale={locale}
+      remoteReadyTick={remoteReadyTick}
+      previewSignal={previewSignal}
+      sessionId={sessionId}
+      workspaceRoot={cwd}
+      onBindRefresh={
+        tabInfo?.tab?.actions?.bindCommands
+          ? (fn) => tabInfo.tab.actions.bindCommands({ refresh: fn })
+          : undefined
+      }
+      onOpenResource={
+        tabInfo?.tab?.actions?.openResource
+          ? (address) => tabInfo.tab.actions.openResource(address)
+          : undefined
+      }
+    />
+  );
+}
+
+function OilSlideTabWithHooks(
+  props: Omit<SidebarTabBodyProps, "useSessions" | "useTabInfo"> & {
+    useSessions: NonNullable<SidebarTabBodyProps["useSessions"]>;
+    useTabInfo: NonNullable<SidebarTabBodyProps["useTabInfo"]>;
+    locale: UiLocale;
+    remoteReadyTick: number;
+    previewSignal: PreviewSignal | null;
+  },
+) {
+  const tabInfo = props.useTabInfo();
+  const cwd = props.useSessions((sessions) =>
+    props.sessionId !== undefined ? sessions?.byId?.[props.sessionId]?.cwd : undefined,
+  );
+  return (
+    <OilSlideTabContent
+      sessionId={props.sessionId}
+      cwd={cwd}
+      tabInfo={tabInfo}
+      face={props.face}
+      locale={props.locale}
+      remoteReadyTick={props.remoteReadyTick}
+      previewSignal={props.previewSignal}
+    />
+  );
+}
+
+function OilSlideTabWithSessionsOnly(
+  props: Omit<SidebarTabBodyProps, "useSessions" | "useTabInfo"> & {
+    useSessions: NonNullable<SidebarTabBodyProps["useSessions"]>;
+    locale: UiLocale;
+    remoteReadyTick: number;
+    previewSignal: PreviewSignal | null;
+  },
+) {
+  const cwd = props.useSessions((sessions) =>
+    props.sessionId !== undefined ? sessions?.byId?.[props.sessionId]?.cwd : undefined,
+  );
+  return (
+    <OilSlideTabContent
+      sessionId={props.sessionId}
+      cwd={cwd}
+      face={props.face}
+      locale={props.locale}
+      remoteReadyTick={props.remoteReadyTick}
+      previewSignal={props.previewSignal}
+    />
+  );
+}
+
+function OilSlideTabWithTabInfoOnly(
+  props: Omit<SidebarTabBodyProps, "useSessions" | "useTabInfo"> & {
+    useTabInfo: NonNullable<SidebarTabBodyProps["useTabInfo"]>;
+    locale: UiLocale;
+    remoteReadyTick: number;
+    previewSignal: PreviewSignal | null;
+  },
+) {
+  const tabInfo = props.useTabInfo();
+  return (
+    <OilSlideTabContent
+      sessionId={props.sessionId}
+      tabInfo={tabInfo}
+      face={props.face}
+      locale={props.locale}
+      remoteReadyTick={props.remoteReadyTick}
+      previewSignal={props.previewSignal}
+    />
+  );
+}
+
 function OilSlideTabBody({
   sessionId,
   useSessions,
@@ -154,31 +338,71 @@ function OilSlideTabBody({
     previewSignalStore.subscribe,
     previewSignalStore.getSnapshot,
   );
-  const tabInfo = useTabInfo?.();
-  const cwd = useSessions
-    ? useSessions((sessions) =>
-        sessionId !== undefined ? sessions.byId[sessionId]?.cwd : undefined,
-      )
-    : undefined;
 
-  return (
-    <OilSlideTab
-      face={face}
-      locale={locale}
-      remoteReadyTick={remoteReadyTick}
-      previewSignal={previewSignal}
-      sessionId={sessionId}
-      workspaceRoot={cwd}
-      onBindRefresh={
-        tabInfo
-          ? (fn) => tabInfo.tab.actions.bindCommands({ refresh: fn })
-          : undefined
-      }
-      onOpenResource={
-        tabInfo ? (address) => tabInfo.tab.actions.openResource(address) : undefined
-      }
-    />
-  );
+  let content: React.ReactNode;
+  if (useSessions !== undefined && useTabInfo !== undefined) {
+    content = (
+      <OilSlideTabWithHooks
+        sessionId={sessionId}
+        useSessions={useSessions}
+        useTabInfo={useTabInfo}
+        face={face}
+        localeStore={localeStore}
+        remoteReadyStore={remoteReadyStore}
+        previewSignalStore={previewSignalStore}
+        locale={locale}
+        remoteReadyTick={remoteReadyTick}
+        previewSignal={previewSignal}
+      />
+    );
+  } else if (useSessions !== undefined) {
+    content = (
+      <OilSlideTabWithSessionsOnly
+        sessionId={sessionId}
+        useSessions={useSessions}
+        face={face}
+        localeStore={localeStore}
+        remoteReadyStore={remoteReadyStore}
+        previewSignalStore={previewSignalStore}
+        locale={locale}
+        remoteReadyTick={remoteReadyTick}
+        previewSignal={previewSignal}
+      />
+    );
+  } else if (useTabInfo !== undefined) {
+    content = (
+      <OilSlideTabWithTabInfoOnly
+        sessionId={sessionId}
+        useTabInfo={useTabInfo}
+        face={face}
+        localeStore={localeStore}
+        remoteReadyStore={remoteReadyStore}
+        previewSignalStore={previewSignalStore}
+        locale={locale}
+        remoteReadyTick={remoteReadyTick}
+        previewSignal={previewSignal}
+      />
+    );
+  } else {
+    content = (
+      <OilSlideTabContent
+        sessionId={sessionId}
+        face={face}
+        locale={locale}
+        remoteReadyTick={remoteReadyTick}
+        previewSignal={previewSignal}
+      />
+    );
+  }
+
+  if (typeof ResolvedReactComponent === "function") {
+    return (
+      <OilSlideErrorBoundary key={sessionId ?? "default"} locale={locale}>
+        {content}
+      </OilSlideErrorBoundary>
+    );
+  }
+  return content;
 }
 
 export const inject = [

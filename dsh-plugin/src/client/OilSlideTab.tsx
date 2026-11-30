@@ -150,12 +150,15 @@ export function OilSlideTab({
     };
   }, [face, remoteReadyTick]);
 
+  const scanReqIdRef = useRef(0);
   const refreshDecks = useCallback(
     async (bumpCanvas = false): Promise<DeckSummary[] | null> => {
       if (!face.isReady()) return null;
+      const reqId = ++scanReqIdRef.current;
       setLoading(true);
       try {
         const scanned = await face.scanDecks(workspaceRoot);
+        if (reqId !== scanReqIdRef.current) return null;
         setResolvedWorkspace(scanned.workspaceRoot);
         setDecks(scanned.decks);
         if (bumpCanvas) {
@@ -163,10 +166,13 @@ export function OilSlideTab({
         }
         return scanned.decks;
       } catch (error) {
+        if (reqId !== scanReqIdRef.current) return null;
         showToast(error instanceof Error ? error.message : tUi(locale, "toastRefreshFail"));
         return null;
       } finally {
-        setLoading(false);
+        if (reqId === scanReqIdRef.current) {
+          setLoading(false);
+        }
       }
     },
     [face, workspaceRoot, showToast, locale],
@@ -232,10 +238,12 @@ export function OilSlideTab({
     if (activeDeck.id !== selectedDeckId) {
       setSelectedDeckId(activeDeck.id);
     }
+    const slides = activeDeck.slides ?? [];
+    const exploreSlides = activeDeck.exploreSlides ?? [];
     const hasHtml = activeDeck.htmlRelPath !== null;
     const hasRef =
-      activeDeck.slides.length > 0 ||
-      activeDeck.exploreSlides.length > 0 ||
+      slides.length > 0 ||
+      exploreSlides.length > 0 ||
       activeDeck.overview !== null;
     if (activeTab === "canvas" && !hasHtml && hasRef) {
       setActiveTab("reference");
@@ -244,11 +252,13 @@ export function OilSlideTab({
     }
   }, [activeDeck, selectedDeckId, activeTab]);
 
+  const activeSlides = activeDeck?.slides ?? [];
+  const activeExploreSlides = activeDeck?.exploreSlides ?? [];
   const hasHtml = activeDeck?.htmlRelPath !== null && activeDeck?.htmlRelPath !== undefined;
   const hasRef =
     activeDeck !== null &&
-    (activeDeck.slides.length > 0 ||
-      activeDeck.exploreSlides.length > 0 ||
+    (activeSlides.length > 0 ||
+      activeExploreSlides.length > 0 ||
       activeDeck.overview !== null);
   const hasAnyVisual = activeDeck !== null && (hasHtml || hasRef || activeDeck.pptxRelPath !== null);
 
@@ -341,10 +351,10 @@ export function OilSlideTab({
 
   const draftCountBadge =
     activeDeck !== null
-      ? activeDeck.slides.length > 0
-        ? activeDeck.slides.length
-        : activeDeck.exploreSlides.length > 0
-          ? activeDeck.exploreSlides.length
+      ? activeSlides.length > 0
+        ? activeSlides.length
+        : activeExploreSlides.length > 0
+          ? activeExploreSlides.length
           : null
       : null;
   const slideCountBadge = hasHtml && canvasSlideCount > 0 ? canvasSlideCount : null;

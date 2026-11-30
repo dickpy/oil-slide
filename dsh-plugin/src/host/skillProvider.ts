@@ -20,7 +20,7 @@ interface ParsedFrontmatter {
 }
 
 const DEFAULT_DESCRIPTION =
-  "创建有设计感的 16:9 演示文稿，覆盖并行品牌调研、1K 视觉定调生图、像素坐标量测、壳组装交互 HTML 核验与按需原生可编辑 PowerPoint（.pptx）交付。";
+  "创建有设计感的演示文稿与图文卡片（16:9/3:4/9:16/1:1），覆盖品牌调研、视觉生图、可编辑 HTML 核验、旧 PPT 翻新与按需原生 PPTX 交付。";
 
 export function parseSkillMarkdown(raw: string): ParsedFrontmatter {
   const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);

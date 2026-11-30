@@ -169,6 +169,28 @@ interface ThumbTileProps {
   buttonRef: (el: HTMLButtonElement | null) => void;
 }
 
+const SUPPORTS_BLOB_URL =
+  typeof URL !== "undefined" && typeof URL.createObjectURL === "function";
+
+function useHtmlBlobUrl(html: string): string | null {
+  const [entry, setEntry] = useState<{ html: string; url: string } | null>(null);
+
+  useEffect(() => {
+    if (html === "" || !SUPPORTS_BLOB_URL) {
+      setEntry(null);
+      return;
+    }
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const nextUrl = URL.createObjectURL(blob);
+    setEntry({ html, url: nextUrl });
+    return () => {
+      URL.revokeObjectURL(nextUrl);
+    };
+  }, [html]);
+
+  return entry !== null && entry.html === html ? entry.url : null;
+}
+
 function ThumbTile({
   index,
   locale,
@@ -207,13 +229,14 @@ function ThumbTile({
       },
       {
         root: scrollRootRef.current,
-        rootMargin: "220px",
+        rootMargin: "180px",
       },
     );
     observer.observe(el);
     return () => observer.disconnect();
   }, [shouldEagerMount, visible, scrollRootRef]);
 
+  const thumbBlobUrl = useHtmlBlobUrl(visible && thumbDoc !== undefined ? thumbDoc : "");
   const thumbScale = thumbW / canvasW;
 
   return (
@@ -238,13 +261,15 @@ function ThumbTile({
           backgroundColor: bg,
         }}
       >
-        {visible && thumbDoc !== undefined ? (
+        {visible && thumbDoc !== undefined && (!SUPPORTS_BLOB_URL || thumbBlobUrl !== null) ? (
           <iframe
             sandbox="allow-same-origin"
             aria-hidden="true"
             tabIndex={-1}
             title={tUi(locale, "slideThumbAlt", { page: index + 1 })}
-            srcDoc={thumbDoc}
+            {...(SUPPORTS_BLOB_URL && thumbBlobUrl !== null
+              ? { src: thumbBlobUrl }
+              : { srcDoc: thumbDoc })}
             className="os-thumb-iframe"
             style={{
               width: `${canvasW}px`,
@@ -318,6 +343,7 @@ export function CanvasPreview({
   const [splitPct, setSplitPct] = useState<number>(50);
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
   const [refImageMap, setRefImageMap] = useState<Record<string, string>>({});
+  const stageBlobUrl = useHtmlBlobUrl(htmlDoc);
 
   useEffect(() => {
     onSlideCountChange?.(slideCount);
@@ -349,7 +375,7 @@ export function CanvasPreview({
   }, [deck.relPath, workspaceRoot]);
 
   const matchedRefSlide = useMemo(
-    () => matchRefSlideForPage(deck.slides, activeIdx + 1),
+    () => matchRefSlideForPage(deck.slides ?? [], activeIdx + 1),
     [deck.slides, activeIdx],
   );
 
@@ -619,12 +645,14 @@ export function CanvasPreview({
               <span className="os-spinner" />
             </div>
           )}
-          {htmlDoc !== "" && (
+          {htmlDoc !== "" && (!SUPPORTS_BLOB_URL || stageBlobUrl !== null) && (
             <iframe
               ref={iframeRef}
               key={`${deck.id}-${deck.htmlUpdatedAt ?? ""}-${refreshNonce}`}
               sandbox="allow-same-origin"
-              srcDoc={htmlDoc}
+              {...(SUPPORTS_BLOB_URL && stageBlobUrl !== null
+                ? { src: stageBlobUrl }
+                : { srcDoc: htmlDoc })}
               onLoad={handleIframeLoad}
               title={tUi(locale, "canvasIframeTitle")}
               className="os-stage-iframe"
@@ -840,6 +868,19 @@ export function CanvasPreview({
             <div className="os-thumbstrip-bar">
               <button
                 type="button"
+                className="os-btn-ghost os-btn-sm os-strip-action"
+                data-testid="canvas-edit-slide-btn"
+                title={tUi(locale, "editSlideTooltip")}
+                onClick={() => onEditSlidePrompt(activeIdx + 1)}
+              >
+                <PencilIcon size={12} />
+                <span>{tUi(locale, "editSlide")}</span>
+              </button>
+
+              <span className="os-strip-divider" aria-hidden="true" />
+
+              <button
+                type="button"
                 className="os-icon-btn os-btn-ghost"
                 disabled={activeIdx <= 0}
                 aria-label={tUi(locale, "prevSlide")}
@@ -865,7 +906,7 @@ export function CanvasPreview({
                     canvasH={canvasDim.height}
                     thumbW={thumbW}
                     thumbH={thumbH}
-                    shouldEagerMount={i < 10 || Math.abs(i - activeIdx) <= 3}
+                    shouldEagerMount={Math.abs(i - activeIdx) <= 2}
                     scrollRootRef={stripScrollRef}
                     onSelect={() => selectSlide(i)}
                     buttonRef={(el) => {
@@ -883,19 +924,6 @@ export function CanvasPreview({
                 onClick={() => selectSlide(activeIdx + 1)}
               >
                 <ChevronRightIcon size={15} />
-              </button>
-
-              <span className="os-strip-divider" aria-hidden="true" />
-
-              <button
-                type="button"
-                className="os-btn-ghost os-btn-sm os-strip-action"
-                data-testid="canvas-edit-slide-btn"
-                title={tUi(locale, "editSlideTooltip")}
-                onClick={() => onEditSlidePrompt(activeIdx + 1)}
-              >
-                <PencilIcon size={12} />
-                <span>{tUi(locale, "editSlide")}</span>
               </button>
             </div>
           </div>

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { resolvePluginAssets } from "../src/host/assets.ts";
+import { maybeRebuildIndexFromSlides } from "../src/host/compiler.ts";
+import { resolveBestPython } from "../src/host/doctor.ts";
 import {
   IMAGE_TOKEN_REFS,
   inspectImageTokenStatus,
@@ -325,5 +327,96 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
     ]);
     expect(report.checks.find((c) => c.id === "scripts")?.status).toBe("ok");
     expect(report.checks.find((c) => c.id === "token")?.label).toBe("Oil Slide 生图登录");
+  });
+
+  it("auto-rebuilds web/index.html from web/slides/ when missing or stale", async () => {
+    const assets = resolvePluginAssets();
+    const py = await resolveBestPython(assets);
+    expect(py).not.toBeNull();
+
+    const deckDir = await mkdtemp(join(tmpdir(), "dsh-oil-rebuild-"));
+    tempDirs.push(deckDir);
+
+    const slidesDir = join(deckDir, "web", "slides");
+    const themePath = join(deckDir, "web", "theme.json");
+    const htmlAbs = join(deckDir, "web", "index.html");
+    await mkdir(slidesDir, { recursive: true });
+    await writeFile(
+      themePath,
+      JSON.stringify({ title: "Auto Rebuild", ratio: "16:9", bg: "#FFFFFF", ink: "#111111" }),
+    );
+    await writeFile(join(slidesDir, "s01.html"), "<h1>First Version</h1>");
+
+    // 1. Missing web/index.html -> builds it automatically
+    await maybeRebuildIndexFromSlides({
+      pythonBin: py!.bin,
+      scriptsDir: assets.scriptsDir,
+      deckAbs: deckDir,
+      htmlAbs,
+    });
+    const firstHtml = await readFile(htmlAbs, "utf8");
+    expect(firstHtml).toContain("First Version");
+
+    // 2. Updated slide fragment newer than web/index.html -> rebuilds automatically
+    const older = new Date(Date.now() - 10_000);
+    await utimes(htmlAbs, older, older);
+    await writeFile(join(slidesDir, "slide-02.html"), "<h1>Second Slide</h1>");
+
+    await maybeRebuildIndexFromSlides({
+      pythonBin: py!.bin,
+      scriptsDir: assets.scriptsDir,
+      deckAbs: deckDir,
+      htmlAbs,
+    });
+    const updatedHtml = await readFile(htmlAbs, "utf8");
+    expect(updatedHtml).toContain("First Version");
+    expect(updatedHtml).toContain("Second Slide");
+
+    // 3. Deleting a slide fragment updates slidesDir mtime -> rebuilds automatically
+    await utimes(htmlAbs, older, older);
+    await rm(join(slidesDir, "slide-02.html"));
+    await maybeRebuildIndexFromSlides({
+      pythonBin: py!.bin,
+      scriptsDir: assets.scriptsDir,
+      deckAbs: deckDir,
+      htmlAbs,
+    });
+    const afterDeleteHtml = await readFile(htmlAbs, "utf8");
+    expect(afterDeleteHtml).toContain("First Version");
+    expect(afterDeleteHtml).not.toContain("Second Slide");
+
+    // 4. Symlinked workspaceRoot (like macOS /tmp -> /private/tmp) works with realpath'd htmlAbs
+    const linkParent = await mkdtemp(join(tmpdir(), "dsh-oil-wslink-"));
+    tempDirs.push(linkParent);
+    const symlinkedWs = join(linkParent, "ws-link");
+    await symlink(deckDir, symlinkedWs);
+    const resolvedHtmlAbs = await resolveConfinedWorkspacePath(symlinkedWs, "web/index.html");
+    await utimes(resolvedHtmlAbs, older, older);
+    await writeFile(join(slidesDir, "s01.html"), "<h1>Symlink Workspace OK</h1>");
+    await maybeRebuildIndexFromSlides({
+      pythonBin: py!.bin,
+      scriptsDir: assets.scriptsDir,
+      deckAbs: symlinkedWs,
+      htmlAbs: resolvedHtmlAbs,
+      workspaceRoot: symlinkedWs,
+    });
+    expect(await readFile(resolvedHtmlAbs, "utf8")).toContain("Symlink Workspace OK");
+
+    // 5. Direct & 2-hop chained dangling symlink web/index.html escaping workspace is rejected
+    const outside = await mkdtemp(join(tmpdir(), "dsh-oil-outside-html-"));
+    tempDirs.push(outside);
+    await rm(htmlAbs);
+    const hopPath = join(deckDir, "web", "hop.html");
+    await symlink(join(outside, "escape.html"), hopPath);
+    await symlink(hopPath, htmlAbs);
+    await expect(
+      maybeRebuildIndexFromSlides({
+        pythonBin: py!.bin,
+        scriptsDir: assets.scriptsDir,
+        deckAbs: deckDir,
+        htmlAbs,
+        workspaceRoot: deckDir,
+      }),
+    ).rejects.toThrow(/escapes/i);
   });
 });

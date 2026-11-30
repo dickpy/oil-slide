@@ -1,13 +1,6 @@
 # 净板重绘、HTML 还原与原生 PPTX 交付
 
-返回 [主入口](../SKILL.md)。本页规定从定稿设计图到可交互 HTML（支持 `16:9`、`3:4`、`9:16`、`1:1`）、100% 原生可编辑 `.pptx` 及双端并排验收的工程协议。社交图文帖子、手机阅读与小红书图文选 `3:4`：
-
-| Ratio | Canvas px | Image size | PPTX inches |
-| --- | --- | --- | --- |
-| 16:9 | 1920×1080 | 1536x864 or 1536x1024 | 13.33×7.5 in |
-| 3:4 | 1080×1440 | 1104x1472 (true 3:4, stays in the 1K price tier) | 7.5×10 in |
-| 9:16 | 1080×1920 | 864x1536 | 7.5×13.33 in |
-| 1:1 | 1440×1440 | 1024x1024 | 10×10 in |
+返回 [主入口](../SKILL.md)。本页规定从定稿设计图到可交互 HTML、原生可编辑 `.pptx` 及双端并排验收的工程协议（画幅尺寸对照见 [主入口画幅表](../SKILL.md#画幅比例与尺寸速查)）。
 
 ## 一、逐页看清原图 + 四路素材路由（严禁盲写、严禁拿粗糙 CSS 硬搓复杂插画）
 
@@ -35,6 +28,7 @@
 ```
 2. **真透明底前景图生成**：`node scripts/oiloil-image.mjs image --prompt "<isolated 3D glass prism, zero text, centered>" --background transparent --size 1024x1024 --out assets/cutouts/prism.png`（自定义宽高须为 16 的倍数；若返回 WebP，`html_to_pptx.py` 在编译 PPTX 时也会自动转码为透明 PNG）。
 3. **满版净板重绘**：若参考图超过 `2 MiB`，先用 `scripts/prepare_plate.py prepare-ref` 压缩为 JPEG 再作 `--ref`；生成净板后必须亲自看图确认零幽灵残字或 Logo 印记。
+4. **出血贴边硬约束（禁止悬空硬切边）**：原图里触及画布上/下/左/右边缘而被截断的主体素材（或 `crop_asset.py` 返回的 `bleed_edges` / `anchor_css`），在 HTML 中必须用 `top: 0` / `bottom: 0` / `left: 0` / `right: 0` 贴死对应画布边；严禁等比缩小后悬浮在画布内部露出硬平切刀口（`verify_deck.py` 会以 `floating-bleed-cutout` 直接拦截）。
 
 ## 二、先量测像素坐标骨架（`scripts/measure_slide_layout.py`）
 

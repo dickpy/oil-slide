@@ -444,6 +444,25 @@ def capture_html_slides(
                             };
                         })() : null;
 
+                        const maxBorderRadius = (s) => Math.max(
+                            parseFloat(s.borderTopLeftRadius || '0') || 0,
+                            parseFloat(s.borderTopRightRadius || '0') || 0,
+                            parseFloat(s.borderBottomRightRadius || '0') || 0,
+                            parseFloat(s.borderBottomLeftRadius || '0') || 0,
+                        );
+                        const maxBorderWidth = (s) => Math.max(
+                            parseFloat(s.borderTopWidth || '0') || 0,
+                            parseFloat(s.borderRightWidth || '0') || 0,
+                            parseFloat(s.borderBottomWidth || '0') || 0,
+                            parseFloat(s.borderLeftWidth || '0') || 0,
+                        );
+                        const hasVisibleBg = (s) => {
+                            const bg = (s.backgroundColor || '').trim().toLowerCase();
+                            if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)' && !/^rgba\\(\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*0(?:\\.0+)?\\s*\\)$/.test(bg)) {
+                                return true;
+                            }
+                            return Boolean(s.backgroundImage && s.backgroundImage !== 'none');
+                        };
                         const visibleImages = Array.from((activeSlide || document).querySelectorAll('img'))
                             .filter(img => {
                                 const cs = getComputedStyle(img);
@@ -453,12 +472,56 @@ def capture_html_slides(
                             })
                             .map(img => {
                                 const r = img.getBoundingClientRect();
+                                const cs = getComputedStyle(img);
+                                let framed = maxBorderRadius(cs) >= 4 || maxBorderWidth(cs) >= 1 || (cs.clipPath && cs.clipPath !== 'none');
+                                const clippedEdges = { top: false, bottom: false, left: false, right: false };
+                                let flipX = false;
+                                let flipY = false;
+                                const applyFlip = (s) => {
+                                    if (s.transform && s.transform !== 'none' && typeof DOMMatrixReadOnly !== 'undefined') {
+                                        try {
+                                            const m = new DOMMatrixReadOnly(s.transform);
+                                            if (m.a < -0.01) flipX = !flipX;
+                                            if (m.d < -0.01) flipY = !flipY;
+                                        } catch (_) {}
+                                    }
+                                };
+                                applyFlip(cs);
+                                let p = img.parentElement;
+                                while (p && p !== activeSlide && p !== document.body) {
+                                    const pcs = getComputedStyle(p);
+                                    applyFlip(pcs);
+                                    if (!framed) {
+                                        if (pcs.clipPath && pcs.clipPath !== 'none') {
+                                            framed = true;
+                                        } else {
+                                            const pr = p.getBoundingClientRect();
+                                            const clipsX = pcs.overflowX === 'hidden' || pcs.overflowX === 'clip';
+                                            const clipsY = pcs.overflowY === 'hidden' || pcs.overflowY === 'clip';
+                                            if ((clipsX || clipsY) && (pr.width < window.innerWidth - 16 || pr.height < window.innerHeight - 16)) {
+                                                if (maxBorderRadius(pcs) >= 4 || maxBorderWidth(pcs) >= 1 || hasVisibleBg(pcs)) {
+                                                    framed = true;
+                                                } else {
+                                                    if (clipsY && r.top <= pr.top + 6) clippedEdges.top = true;
+                                                    if (clipsY && r.bottom >= pr.bottom - 6) clippedEdges.bottom = true;
+                                                    if (clipsX && r.left <= pr.left + 6) clippedEdges.left = true;
+                                                    if (clipsX && r.right >= pr.right - 6) clippedEdges.right = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    p = p.parentElement;
+                                }
                                 return {
                                     src: img.getAttribute('src') || '',
                                     x: Math.round(r.x),
                                     y: Math.round(r.y),
                                     w: Math.round(r.width),
                                     h: Math.round(r.height),
+                                    framed,
+                                    clippedEdges,
+                                    flipX,
+                                    flipY,
                                 };
                             });
 
@@ -725,19 +788,35 @@ def capture_html_slides(
                         return True
                 return False
 
-            for side_name, is_floating in (
-                ("top", iy > 14),
-                ("bottom", iy + ih < height - 14),
-                ("left", ix > 14),
-                ("right", ix + iw < width - 14),
+            is_framed = bool(im_info.get("framed"))
+            clipped_edges = im_info.get("clippedEdges") if isinstance(im_info.get("clippedEdges"), dict) else {}
+            flip_x = bool(im_info.get("flipX"))
+            flip_y = bool(im_info.get("flipY"))
+            for side_name, is_floating, gap_px in (
+                ("top", iy > 14, iy),
+                ("bottom", iy + ih < height - 14, height - (iy + ih)),
+                ("left", ix > 14, ix),
+                ("right", ix + iw < width - 14, width - (ix + iw)),
             ):
-                if not is_floating or _abuts_sibling(side_name):
+                if not is_floating or _abuts_sibling(side_name) or clipped_edges.get(side_name):
                     continue
-                run_px, run_ratio = edge_stats.get(side_name, (0, 0.0))
-                if run_ratio >= 0.10 and run_px >= 24:
+                src_side = side_name
+                if flip_x and side_name in ("left", "right"):
+                    src_side = "right" if side_name == "left" else "left"
+                elif flip_y and side_name in ("top", "bottom"):
+                    src_side = "bottom" if side_name == "top" else "top"
+                run_px, run_ratio = edge_stats.get(src_side, (0, 0.0))
+                pct = int(round(run_ratio * 100))
+                if not is_framed and run_ratio >= 0.25 and run_px >= 64 and max(iw, ih) >= 160:
+                    issues.append(
+                        f"Slide {item['slide']}: floating-bleed-cutout — transparent <img> {cand_abs.name!r} has a "
+                        f"hard clipped {side_name.upper()} edge ({pct}% opaque flush) floating {gap_px}px from the "
+                        f"slide {side_name} edge; anchor it flush with `{side_name}: 0;` or re-extract unclipped."
+                    )
+                elif run_ratio >= 0.10 and run_px >= 24:
                     warnings.append(
                         f"Slide {item['slide']}: floating transparent <img> {cand_abs.name!r} touches its "
-                        f"{side_name.upper()} edge ({int(round(run_ratio * 100))}% opaque flush) — check visually if subject is clipped."
+                        f"{side_name.upper()} edge ({pct}% opaque flush) — check visually if subject is clipped."
                     )
 
     # Evaluate interactive viewport scaling & aspect-ratio check
@@ -1941,6 +2020,32 @@ def main() -> int:
     pptx_paths: list[Path] = []
     fidelity_issues: list[str] = []
 
+    prior_report: dict[str, Any] = {}
+    prior_report_path = out_dir / "audit-report.json"
+    if target_slides and prior_report_path.is_file():
+        try:
+            loaded_prior = json.loads(prior_report_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_prior, dict) and int(loaded_prior.get("slide_count") or 0) == slide_count:
+                prior_covered: set[int] = set()
+                if isinstance(loaded_prior.get("covered_slides"), list):
+                    prior_covered = {int(n) for n in loaded_prior["covered_slides"] if isinstance(n, int)}
+                else:
+                    prev_html_obj = loaded_prior.get("html") if isinstance(loaded_prior.get("html"), dict) else {}
+                    prior_covered = {
+                        int(s["slide"])
+                        for s in (prev_html_obj.get("slides") or [])
+                        if isinstance(s, dict) and isinstance(s.get("slide"), int)
+                    }
+                untouched = set(range(1, slide_count + 1)) - set(target_slides)
+                if untouched.issubset(prior_covered):
+                    prior_report = loaded_prior
+        except Exception:
+            prior_report = {}
+
+    # Never write a partial false-green audit-report.json when slide_count changed or untouched slides lack prior coverage
+    if target_slides and not prior_report:
+        target_slides = None
+
     if args.html:
         html_rep = capture_html_slides(
             args.html,
@@ -1980,8 +2085,36 @@ def main() -> int:
             html_rep["fidelity_issues"] = []
             html_rep["fidelity_ok"] = True
 
+        # Preserve prior blocking issues on untouched slides during incremental `--slides` verification
+        if target_slides and prior_report:
+            target_set = set(target_slides)
+            prev_html = prior_report.get("html") if isinstance(prior_report.get("html"), dict) else {}
+            carried_issues: list[str] = []
+            for iss in (prev_html.get("issues") or []):
+                if not isinstance(iss, str) or not iss.strip():
+                    continue
+                m_iss = re.match(r"^Slide\s+(\d+)\b", iss.strip())
+                if m_iss and int(m_iss.group(1)) not in target_set:
+                    carried_issues.append(iss)
+            if carried_issues:
+                html_rep["issues"] = carried_issues + list(html_rep.get("issues") or [])
+                html_rep["ok"] = False
+            carried_fid: list[str] = []
+            for ferr in (prior_report.get("fidelity_issues") or []):
+                if not isinstance(ferr, str) or not ferr.strip():
+                    continue
+                m_f = re.match(r"^Slide\s+(\d+)\b", ferr.strip())
+                if m_f and int(m_f.group(1)) not in target_set:
+                    carried_fid.append(ferr)
+            if carried_fid:
+                fidelity_issues = carried_fid + list(fidelity_issues)
+                html_rep["fidelity_issues"] = fidelity_issues
+                html_rep["fidelity_ok"] = False
+                html_rep["ok"] = False
+
         if target_slides:
             report["verified_slides"] = verified_indices
+        report["covered_slides"] = list(range(1, slide_count + 1))
         report["html"] = html_rep
         if not html_rep["ok"]:
             all_ok = False
@@ -2018,12 +2151,13 @@ def main() -> int:
                 if html_paths:
                     pairs_html_pptx = [
                         (
-                            html_paths[i],
-                            f"S{i + 1} · Restored HTML",
-                            pptx_paths[i],
-                            f"S{i + 1} · Rendered PPTX ({render_res['renderer']})",
+                            html_shot_by_num.get(s_idx),
+                            f"S{s_idx} · Restored HTML",
+                            pptx_paths[s_idx - 1],
+                            f"S{s_idx} · Rendered PPTX ({render_res['renderer']})",
                         )
-                        for i in range(slide_count)
+                        for s_idx in verified_indices
+                        if s_idx - 1 < len(pptx_paths)
                     ]
                     sheet_html_pptx = stitch_side_by_side(
                         pairs_html_pptx,
