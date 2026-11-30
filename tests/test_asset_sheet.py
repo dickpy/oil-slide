@@ -74,6 +74,60 @@ class TestAssetSheet(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "fully opaque"):
                     slice_sheet(self.sheet, ["object"], 1, 1, self.out)
 
+    def test_auto_mattes_opaque_sheet_with_uniform_background_and_preserves_interior_white(self):
+        sheet = Image.new("RGB", (240, 120), (255, 255, 255))
+        draw = ImageDraw.Draw(sheet)
+        # Left item: dark blue badge with an enclosed white dot inside (must remain opaque!)
+        draw.rectangle((25, 25, 95, 95), fill=(30, 60, 160))
+        draw.rectangle((50, 50, 70, 70), fill=(255, 255, 255))
+        # Right item: orange circle
+        draw.ellipse((145, 25, 215, 95), fill=(235, 110, 40))
+        sheet.save(self.sheet)
+
+        results = slice_sheet(self.sheet, ["badge", "sun"], 2, 1, self.out)
+        self.assertEqual(len(results), 2)
+        for item in results:
+            self.assertTrue(item.get("auto_matted"))
+            self.assertEqual(item["flags"], [])
+            self.assertTrue(Path(item["path"]).is_file())
+        with Image.open(results[0]["path"]) as badge:
+            self.assertEqual(badge.mode, "RGBA")
+            # Corner is transparent
+            self.assertEqual(badge.getpixel((0, 0))[3], 0)
+            # Center enclosed white highlight stays fully opaque
+            cx, cy = badge.width // 2, badge.height // 2
+            self.assertEqual(badge.getpixel((cx, cy)), (255, 255, 255, 255))
+
+    def test_auto_matte_preserves_light_gray_foreground_and_cross_cell_interior(self):
+        # Regression: soft fringe must NOT propagate BFS into light-gray foreground (#E2E4E8),
+        # and cross-cell object straddling x=120 must NOT be punctured by interior grid seeding.
+        sheet = Image.new("RGB", (240, 120), (255, 255, 255))
+        draw = ImageDraw.Draw(sheet)
+        # Left item: light-gray card (#DCDFE4, RGB dist ~35 from white) inside cell 1
+        draw.rectangle((20, 20, 90, 100), fill=(220, 223, 228))
+        # Right item: dark frame straddling cell divider x=120 with white core right at x=120
+        draw.rectangle((105, 20, 220, 100), fill=(30, 50, 140))
+        draw.rectangle((114, 40, 140, 80), fill=(255, 255, 255))
+        sheet.save(self.sheet)
+
+        results = slice_sheet(self.sheet, ["card", "cross"], 2, 1, self.out)
+        self.assertEqual(len(results), 2)
+        with Image.open(results[0]["path"]) as card:
+            # Interior of light-gray card remains fully opaque (not flooded!)
+            self.assertEqual(card.getpixel((card.width // 2, card.height // 2))[3], 255)
+        with Image.open(results[1]["path"]) as cross:
+            # White core straddling the x=120 gutter stays fully opaque (not punctured!)
+            self.assertEqual(cross.getpixel((cross.width // 4, cross.height // 2)), (255, 255, 255, 255))
+
+    def test_rejects_opaque_sheet_with_busy_non_uniform_border(self):
+        sheet = Image.new("RGB", (120, 120), (255, 255, 255))
+        draw = ImageDraw.Draw(sheet)
+        for x in range(0, 120, 4):
+            draw.rectangle((x, 0, x + 2, 120), fill=(20, 40, 80) if (x // 4) % 2 == 0 else (220, 180, 40))
+        sheet.save(self.sheet)
+        with self.assertRaisesRegex(ValueError, "fully opaque"):
+            slice_sheet(self.sheet, ["object"], 1, 1, self.out)
+
     def test_contact_sheet_displays_both_mats(self):
         Image.new("RGBA", (20, 20), "red").save(self.sheet)
         output = self.directory / "check.png"

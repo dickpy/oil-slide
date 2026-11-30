@@ -8,7 +8,7 @@ Oil Slide 开源仓库：包含通用 Agent Skill（`oil-slide/`）与 DeepSeek 
 | --- | --- | --- |
 | `oil-slide/SKILL.md` | Skill 主入口（保持精简、无平台私有工具名） | `oil-slide/README.md` |
 | `oil-slide/references/` | 品牌与画布、6 段提示词编译、HTML 还原与 PPTX 交付细则 | 对应专题 `.md` |
-| `oil-slide/scripts/` | 9 个确定性本地脚本（品牌卡、色卡、裁切、量测、壳组装、PPTX 编校、可选出图） | `tests/test_oil_slide_skill.py` |
+| `oil-slide/scripts/` | 确定性本地脚本（品牌卡、色卡、裁切、透底素材表、量测、壳组装、PPTX 编校、工作区桥接、可选出图） | `tests/test_oil_slide_skill.py` |
 | `dsh-plugin/` | DeepSeek Harness 插件（`src/host/`、`src/client/`、`assets/`） | `dsh-plugin/README.md` |
 | `tests/` | 独立 Skill 自动化回归测试与最小夹具 `tests/fixtures/` | `tests/test_oil_slide_skill.py` |
 

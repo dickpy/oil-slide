@@ -153,6 +153,180 @@ def _component_runs(mask: Image.Image) -> list[list[tuple[int, int, int]]]:
     return list(components.values())
 
 
+def _auto_matte_opaque_sheet(sheet: Image.Image, cols: int, rows: int) -> Image.Image | None:
+    """Fallback border flood-fill matting when an image backend returns an opaque solid-color sheet.
+
+    Returns a new RGBA image with transparent background (and decontaminated anti-aliased fringe)
+    only when the outer perimeter is clearly a uniform solid backdrop (>=75% within RGB dist <=28).
+    Returns None if the sheet has a busy/textured background that cannot be cleanly keyed.
+    """
+    from collections import deque
+
+    width, height = sheet.size
+    if width < 16 or height < 16:
+        return None
+    rgb = sheet.convert("RGB")
+    raw = rgb.tobytes()
+    total_px = width * height
+
+    # Sample outer 2px perimeter to detect dominant background color
+    samples_r: list[int] = []
+    samples_g: list[int] = []
+    samples_b: list[int] = []
+    step_x = max(1, width // 160)
+    step_y = max(1, height // 160)
+    for x in range(0, width, step_x):
+        for y in (0, 1, height - 2, height - 1):
+            off = (y * width + x) * 3
+            samples_r.append(raw[off])
+            samples_g.append(raw[off + 1])
+            samples_b.append(raw[off + 2])
+    for y in range(0, height, step_y):
+        for x in (0, 1, width - 2, width - 1):
+            off = (y * width + x) * 3
+            samples_r.append(raw[off])
+            samples_g.append(raw[off + 1])
+            samples_b.append(raw[off + 2])
+
+    if not samples_r:
+        return None
+    samples_r.sort()
+    samples_g.sort()
+    samples_b.sort()
+    mid = len(samples_r) // 2
+    br, bg, bb = samples_r[mid], samples_g[mid], samples_b[mid]
+
+    # Verify perimeter is predominantly uniform (solid white/gray/chroma backdrop)
+    uniform_sq = 28 * 28
+    inliers = 0
+    for r, g, b in zip(samples_r, samples_g, samples_b):
+        dr, dg, db = r - br, g - bg, b - bb
+        if dr * dr + dg * dg + db * db <= uniform_sq:
+            inliers += 1
+    if inliers / len(samples_r) < 0.75:
+        return None
+
+    # 4-connected BFS flood-fill from canvas perimeter ONLY through strict core background pixels
+    # (dist <= soft_lo) so light-gray foreground elements and cross-cell objects are never punctured.
+    # A separate 1-pixel fringe pass afterwards softens and decontaminates immediate border neighbors.
+    soft_lo = 22.0
+    soft_hi = 44.0
+    soft_lo_sq = int(soft_lo * soft_lo)
+    soft_hi_sq = int(soft_hi * soft_hi)
+    visited = bytearray(total_px)  # 1 = flooded core background
+    q: deque[int] = deque()
+
+    def _try_seed(idx: int) -> None:
+        if visited[idx]:
+            return
+        off = idx * 3
+        dr = raw[off] - br
+        dg = raw[off + 1] - bg
+        db = raw[off + 2] - bb
+        if dr * dr + dg * dg + db * db <= soft_lo_sq:
+            visited[idx] = 1
+            q.append(idx)
+
+    for x in range(width):
+        _try_seed(x)
+        _try_seed((height - 1) * width + x)
+    for y in range(height):
+        _try_seed(y * width)
+        _try_seed(y * width + (width - 1))
+
+    while q:
+        idx = q.popleft()
+        x = idx % width
+        y = idx // width
+        if x > 0:
+            n = idx - 1
+            if not visited[n]:
+                off = n * 3
+                dr, dg, db = raw[off] - br, raw[off + 1] - bg, raw[off + 2] - bb
+                if dr * dr + dg * dg + db * db <= soft_lo_sq:
+                    visited[n] = 1
+                    q.append(n)
+        if x + 1 < width:
+            n = idx + 1
+            if not visited[n]:
+                off = n * 3
+                dr, dg, db = raw[off] - br, raw[off + 1] - bg, raw[off + 2] - bb
+                if dr * dr + dg * dg + db * db <= soft_lo_sq:
+                    visited[n] = 1
+                    q.append(n)
+        if y > 0:
+            n = idx - width
+            if not visited[n]:
+                off = n * 3
+                dr, dg, db = raw[off] - br, raw[off + 1] - bg, raw[off + 2] - bb
+                if dr * dr + dg * dg + db * db <= soft_lo_sq:
+                    visited[n] = 1
+                    q.append(n)
+        if y + 1 < height:
+            n = idx + width
+            if not visited[n]:
+                off = n * 3
+                dr, dg, db = raw[off] - br, raw[off + 1] - bg, raw[off + 2] - bb
+                if dr * dr + dg * dg + db * db <= soft_lo_sq:
+                    visited[n] = 1
+                    q.append(n)
+
+    # Single 1-pixel fringe pass: soften only immediate 4-neighbors of flooded background pixels
+    # without propagating further into light foreground regions.
+    fringe = bytearray(total_px)
+    for idx in range(total_px):
+        if visited[idx]:
+            continue
+        x = idx % width
+        y = idx // width
+        if (
+            (x > 0 and visited[idx - 1])
+            or (x + 1 < width and visited[idx + 1])
+            or (y > 0 and visited[idx - width])
+            or (y + 1 < height and visited[idx + width])
+        ):
+            off = idx * 3
+            dr, dg, db = raw[off] - br, raw[off + 1] - bg, raw[off + 2] - bb
+            if dr * dr + dg * dg + db * db <= soft_hi_sq:
+                fringe[idx] = 1
+
+    bg_count = 0
+    out_rgba = bytearray(total_px * 4)
+    span = soft_hi - soft_lo
+    for idx in range(total_px):
+        off3 = idx * 3
+        off4 = idx * 4
+        if visited[idx]:
+            out_rgba[off4 + 3] = 0
+            bg_count += 1
+            continue
+        r, g, b = raw[off3], raw[off3 + 1], raw[off3 + 2]
+        if not fringe[idx]:
+            out_rgba[off4] = r
+            out_rgba[off4 + 1] = g
+            out_rgba[off4 + 2] = b
+            out_rgba[off4 + 3] = 255
+            continue
+        dr, dg, db = r - br, g - bg, b - bb
+        dist = (dr * dr + dg * dg + db * db) ** 0.5
+        a_f = min(1.0, max(0.0, (dist - soft_lo) / span))
+        alpha_byte = int(round(a_f * 255))
+        if alpha_byte <= 16:
+            out_rgba[off4 + 3] = 0
+            bg_count += 1
+        else:
+            denom = max(0.25, a_f)
+            out_rgba[off4] = min(255, max(0, int(round((r - (1.0 - a_f) * br) / denom))))
+            out_rgba[off4 + 1] = min(255, max(0, int(round((g - (1.0 - a_f) * bg) / denom))))
+            out_rgba[off4 + 2] = min(255, max(0, int(round((b - (1.0 - a_f) * bb) / denom))))
+            out_rgba[off4 + 3] = alpha_byte
+
+    bg_ratio = bg_count / float(total_px)
+    if bg_ratio < 0.15 or bg_ratio > 0.995:
+        return None
+    return Image.frombytes("RGBA", (width, height), bytes(out_rgba))
+
+
 def slice_sheet(sheet_path, names, cols, rows, out_dir, pad=24) -> list[dict]:
     if (cols, rows) not in _valid_grids_for(len(names)):
         raise ValueError("Grid dimensions do not match the number of items.")
@@ -163,8 +337,14 @@ def slice_sheet(sheet_path, names, cols, rows, out_dir, pad=24) -> list[dict]:
         sheet = source.convert("RGBA")
     width, height = sheet.size
     alpha = sheet.getchannel("A")
+    auto_matted = False
     if alpha.getextrema()[0] == 255:
-        raise ValueError("Asset sheet is fully opaque. The image backend did not return transparency.")
+        matted = _auto_matte_opaque_sheet(sheet, cols, rows)
+        if matted is None:
+            raise ValueError("Asset sheet is fully opaque. The image backend did not return transparency.")
+        sheet = matted
+        alpha = sheet.getchannel("A")
+        auto_matted = True
 
     solid = alpha.point(lambda value: 255 if value > 16 else 0)
     solid_pixels = solid.tobytes()
@@ -211,7 +391,10 @@ def slice_sheet(sheet_path, names, cols, rows, out_dir, pad=24) -> list[dict]:
         asset.putalpha(ImageChops.multiply(asset.getchannel("A"), mask.crop(box)))
         path = out_dir / f"{name}.png"
         asset.save(path)
-        results.append({"name": name, "path": str(path), "size": list(asset.size), "flags": flags})
+        item_res = {"name": name, "path": str(path), "size": list(asset.size), "flags": flags}
+        if auto_matted:
+            item_res["auto_matted"] = True
+        results.append(item_res)
     return results
 
 

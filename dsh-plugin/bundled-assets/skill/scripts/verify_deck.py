@@ -1756,12 +1756,15 @@ def _infer_slide_count(spec_path: Path | None, html_path: Path | None, pptx_path
             return n
     if html_path and html_path.is_file():
         html_txt = html_path.read_text(encoding="utf-8", errors="ignore")
-        by_data = re.findall(r'data-slide\s*=\s*["\']\d+["\']', html_txt)
-        if by_data:
-            return len(by_data)
-        by_sec = re.findall(r'<section\b[^>]*class=["\'][^"\']*\bslide\b', html_txt)
+        by_sec_data = re.findall(r'<section\b[^>]*\bdata-slide\s*=\s*["\'](\d+)["\']', html_txt, flags=re.IGNORECASE)
+        if by_sec_data:
+            return len(by_sec_data)
+        by_sec = re.findall(r'<section\b[^>]*class=["\'][^"\']*\bslide\b', html_txt, flags=re.IGNORECASE)
         if by_sec:
             return len(by_sec)
+        by_data = set(re.findall(r'data-slide\s*=\s*["\'](\d+)["\']', html_txt))
+        if by_data:
+            return len(by_data)
     if pptx_path and pptx_path.is_file():
         try:
             from pptx import Presentation
