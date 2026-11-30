@@ -189,6 +189,80 @@ def _detect_verify_canvas_size(
     return 1920, 1080
 
 
+_BLOCKED_EXTERNAL_FONT_HOSTS = (
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "use.typekit.net",
+    "p.typekit.net",
+    "fonts.bunny.net",
+    "fast.fonts.net",
+    "fonts.loli.net",
+    "fonts.font.im",
+    "fonts.cat.net",
+)
+
+
+def _attach_local_font_route_guard(context: Any) -> None:
+    """Abort slow/blocked external webfont requests during headless capture; local CJK/Latin fonts are bundled."""
+    def _route_handler(route: Any) -> None:
+        req = route.request
+        req_url = str(getattr(req, "url", "") or "").lower()
+        is_local = req_url.startswith(
+            ("http://127.0.0.1", "http://localhost", "data:", "blob:", "file:")
+        )
+        res_type = str(getattr(req, "resource_type", "") or "").lower()
+        if not is_local and (
+            res_type == "font"
+            or any(host in req_url for host in _BLOCKED_EXTERNAL_FONT_HOSTS)
+        ):
+            route.abort("blockedbyclient")
+            return
+        route.continue_()
+
+    try:
+        context.route("**/*", _route_handler)
+    except Exception:
+        pass
+
+
+def _safe_page_screenshot(page: Any, out_path: Path, *, timeout_ms: int = 15000) -> None:
+    """Capture viewport screenshot with animations disabled and CDP fallback if Playwright font-wait times out."""
+    try:
+        try:
+            page.screenshot(path=str(out_path), full_page=False, animations="disabled", timeout=timeout_ms)
+        except TypeError:
+            page.screenshot(path=str(out_path), full_page=False)
+        return
+    except Exception as exc:
+        if "timeout" not in str(exc).lower() and "timeout" not in type(exc).__name__.lower():
+            raise
+    # Fallback: CDP Page.captureScreenshot grabs the rendered frame directly without blocking on hung webfont promises.
+    import base64
+
+    cdp = page.context.new_cdp_session(page)
+    try:
+        cdp_params: dict[str, Any] = {"format": "png", "fromSurface": True}
+        vp = getattr(page, "viewport_size", None)
+        if isinstance(vp, dict) and vp.get("width") and vp.get("height"):
+            cdp_params["clip"] = {
+                "x": 0,
+                "y": 0,
+                "width": int(vp["width"]),
+                "height": int(vp["height"]),
+                "scale": 1,
+            }
+        res = cdp.send("Page.captureScreenshot", cdp_params)
+        data_b64 = res.get("data") if isinstance(res, dict) else None
+        if not data_b64:
+            raise RuntimeError("CDP Page.captureScreenshot returned empty data")
+        out_path.write_bytes(base64.b64decode(data_b64))
+    finally:
+        try:
+            cdp.detach()
+        except Exception:
+            pass
+
+
 def capture_html_slides(
     html_path: Path,
     slide_count: int,
@@ -230,6 +304,7 @@ def capture_html_slides(
                 "args": [
                     "--no-sandbox",
                     "--disable-gpu-sandbox",
+                    "--disable-dev-shm-usage",
                     "--headless=new",
                     "--hide-scrollbars",
                 ],
@@ -242,6 +317,7 @@ def capture_html_slides(
                 device_scale_factor=1,
             )
             context.set_default_timeout(20000)
+            _attach_local_font_route_guard(context)
             page = context.new_page()
             loaded_once = False
             can_fast_switch = False
@@ -301,17 +377,22 @@ def capture_html_slides(
                 page.evaluate(
                     """async () => {
                         if (document.fonts && document.fonts.ready) {
-                            await document.fonts.ready;
+                            await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]);
                         }
                         const imgs = Array.from(document.images || []);
                         await Promise.all(imgs.map(img => {
                             if (img.complete) return Promise.resolve();
                             return new Promise(res => {
-                                img.addEventListener('load', res, { once: true });
-                                img.addEventListener('error', res, { once: true });
+                                const done = () => res();
+                                img.addEventListener('load', done, { once: true });
+                                img.addEventListener('error', done, { once: true });
+                                setTimeout(done, 4000);
                             });
                         }));
-                        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                        await Promise.race([
+                            new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+                            new Promise(r => setTimeout(r, 500)),
+                        ]);
                     }"""
                 )
 
@@ -412,7 +493,7 @@ def capture_html_slides(
                 )
 
                 shot_path = out_dir / f"html-s{idx}.png"
-                page.screenshot(path=str(shot_path), full_page=False)
+                _safe_page_screenshot(page, shot_path, timeout_ms=15000)
 
                 page.remove_listener("console", on_console)
                 page.remove_listener("pageerror", on_pageerror)
@@ -440,6 +521,8 @@ def capture_html_slides(
                 viewport={"width": vp_w, "height": vp_h},
                 device_scale_factor=1,
             )
+            vp_context.set_default_timeout(15000)
+            _attach_local_font_route_guard(vp_context)
             vp_page = vp_context.new_page()
             vp_console_errors: list[str] = []
             vp_page_errors: list[str] = []
@@ -451,16 +534,19 @@ def capture_html_slides(
             )
             vp_page.on("pageerror", lambda err: vp_page_errors.append(str(err)))
             vp_url = f"http://127.0.0.1:{port}/{rel_url}"
-            vp_page.goto(vp_url, wait_until="networkidle", timeout=30000)
+            vp_page.goto(vp_url, wait_until="domcontentloaded", timeout=20000)
             vp_page.evaluate(
                 """async () => {
                     if (document.fonts && document.fonts.ready) {
-                        await document.fonts.ready;
+                        await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]);
                     }
-                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    await Promise.race([
+                        new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+                        new Promise(r => setTimeout(r, 500)),
+                    ]);
                 }"""
             )
-            vp_page.wait_for_timeout(300)
+            vp_page.wait_for_timeout(200)
             interactive_check = vp_page.evaluate(
                 """() => {
                     const selectors = ['.deck-stage', '[data-stage]', '#deck-stage', '.stage', 'main'];
@@ -520,7 +606,7 @@ def capture_html_slides(
                 }"""
             )
             vp_shot = out_dir / f"interactive-{vp_w}x{vp_h}.png"
-            vp_page.screenshot(path=str(vp_shot), full_page=False)
+            _safe_page_screenshot(vp_page, vp_shot, timeout_ms=15000)
             interactive_check["screenshot"] = str(vp_shot)
             interactive_check["console_errors"] = vp_console_errors
             interactive_check["page_errors"] = vp_page_errors
@@ -1072,6 +1158,7 @@ def stitch_side_by_side(
     cell_width: int = 960,
     canvas_width: int | None = None,
     canvas_height: int | None = None,
+    diff_pcts: list[float | None] | None = None,
 ) -> Path:
     from PIL import Image, ImageDraw
 
@@ -1111,11 +1198,14 @@ def stitch_side_by_side(
 
     for row_idx, (left_path, left_label, right_path, right_label) in enumerate(pairs):
         y0 = header_h + pad + row_idx * row_h
-        diff_pct = (
-            mean_pixel_diff_pct(left_path, right_path)
-            if (left_path and right_path)
-            else None
-        )
+        if diff_pcts is not None and row_idx < len(diff_pcts):
+            diff_pct = diff_pcts[row_idx]
+        else:
+            diff_pct = (
+                mean_pixel_diff_pct(left_path, right_path)
+                if (left_path and right_path)
+                else None
+            )
         diff_note = f"  [diff >12: {diff_pct}%]" if diff_pct is not None else ""
 
         for col_idx, (img_path, label) in enumerate([(left_path, left_label), (right_path, right_label + diff_note)]):

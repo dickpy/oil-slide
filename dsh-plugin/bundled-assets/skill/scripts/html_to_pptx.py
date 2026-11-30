@@ -989,7 +989,7 @@ def _capture_element_png(page: Any, slide_idx: int, capture_id: str, out_png: Pa
         [slide_idx, sel, hide_children],
     )
     try:
-        loc.screenshot(path=str(out_png), omit_background=True)
+        loc.screenshot(path=str(out_png), omit_background=True, animations="disabled", timeout=15000)
         ok = out_png.is_file() and out_png.stat().st_size > 0
     except Exception:
         ok = False
@@ -1050,7 +1050,7 @@ def _capture_slide_bg_with_bottom_img(page: Any, slide_idx: int, capture_id: str
         [slide_idx, sel],
     )
     try:
-        page.screenshot(path=str(out_png), full_page=False)
+        page.screenshot(path=str(out_png), full_page=False, animations="disabled", timeout=15000)
         ok = out_png.is_file() and out_png.stat().st_size > 0
     except Exception:
         ok = False
@@ -2149,7 +2149,7 @@ def _build_slide_from_extracted(
                     s_idx,
                 )
                 try:
-                    page.screenshot(path=str(cand_bg), full_page=False)
+                    page.screenshot(path=str(cand_bg), full_page=False, animations="disabled", timeout=15000)
                 finally:
                     page.evaluate(
                         """(idx) => {
@@ -2505,6 +2505,42 @@ def build_pptx_from_manifest(
     return result
 
 
+_BLOCKED_EXTERNAL_FONT_HOSTS = (
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "use.typekit.net",
+    "p.typekit.net",
+    "fonts.bunny.net",
+    "fast.fonts.net",
+    "fonts.loli.net",
+    "fonts.font.im",
+    "fonts.cat.net",
+)
+
+
+def _attach_external_font_guard(context: Any) -> None:
+    """Abort slow/blocked external webfont requests during local Chromium capture."""
+    def _block_ext_fonts(route: Any) -> None:
+        req = route.request
+        req_url = str(getattr(req, "url", "") or "").lower()
+        is_local = req_url.startswith(
+            ("http://127.0.0.1", "http://localhost", "data:", "blob:", "file:")
+        )
+        res_type = str(getattr(req, "resource_type", "") or "").lower()
+        if not is_local and (
+            res_type == "font"
+            or any(h in req_url for h in _BLOCKED_EXTERNAL_FONT_HOSTS)
+        ):
+            route.abort("blockedbyclient")
+            return
+        route.continue_()
+
+    try:
+        context.route("**/*", _block_ext_fonts)
+    except Exception:
+        pass
+
+
 def extract_manifest_from_html(
     html_path: Path,
     *,
@@ -2537,7 +2573,7 @@ def extract_manifest_from_html(
     try:
         with sync_playwright() as p:
             disable_sandbox = (os.environ.get("OIL_CHROMIUM_NO_SANDBOX") or "").strip().lower() == "true"
-            chrome_args = ["--disable-gpu-sandbox", "--headless=new", "--hide-scrollbars"]
+            chrome_args = ["--disable-gpu-sandbox", "--disable-dev-shm-usage", "--headless=new", "--hide-scrollbars"]
             launch_kwargs: dict[str, Any] = {
                 "headless": True,
                 "chromium_sandbox": not disable_sandbox,
@@ -2549,6 +2585,7 @@ def extract_manifest_from_html(
             context_kwargs: dict[str, Any] = {
                 "viewport": {"width": canvas_w, "height": canvas_h},
                 "device_scale_factor": 2,
+                "reduced_motion": "reduce",
             }
             if block_external_network:
                 context_kwargs["service_workers"] = "block"
@@ -2570,10 +2607,12 @@ def extract_manifest_from_html(
                 context.route("**/*", _restrict_route)
                 if hasattr(context, "route_web_socket"):
                     context.route_web_socket("**/*", lambda ws: ws.close())
+            else:
+                _attach_external_font_guard(context)
             page = context.new_page()
 
             base_url = f"http://127.0.0.1:{port}/{rel_url}"
-            page.goto(f"{base_url}?slide=1", wait_until="networkidle", timeout=30000)
+            page.goto(f"{base_url}?slide=1", wait_until="domcontentloaded", timeout=20000)
             slide_count = int(
                 page.evaluate(
                     """() => {
@@ -2586,24 +2625,35 @@ def extract_manifest_from_html(
             )
 
             for s_idx in range(1, slide_count + 1):
-                page.goto(f"{base_url}?slide={s_idx}", wait_until="networkidle", timeout=30000)
+                if s_idx > 1:
+                    page.goto(f"{base_url}?slide={s_idx}", wait_until="domcontentloaded", timeout=20000)
                 page.evaluate(
                     """async () => {
                         if (document.fonts && document.fonts.ready) {
-                            await document.fonts.ready;
+                            await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]);
                         }
                         const imgs = Array.from(document.images || []);
                         await Promise.all(imgs.map(img => {
                             if (img.complete) return Promise.resolve();
                             return new Promise(res => {
-                                img.addEventListener('load', res, { once: true });
-                                img.addEventListener('error', res, { once: true });
+                                const done = () => res();
+                                img.addEventListener('load', done, { once: true });
+                                img.addEventListener('error', done, { once: true });
+                                setTimeout(done, 4000);
                             });
                         }));
-                        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                        await Promise.race([
+                            new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+                            new Promise(r => setTimeout(r, 500)),
+                        ]);
+                        if (typeof document.getAnimations === 'function') {
+                            for (const anim of document.getAnimations()) {
+                                try { anim.finish(); } catch (_) {}
+                            }
+                        }
                     }"""
                 )
-                page.wait_for_timeout(250)
+                page.wait_for_timeout(150)
                 extracted = page.evaluate(EXTRACT_SLIDE_DOM_JS, [s_idx, canvas_w, canvas_h])
                 slides_out.append(extracted)
 
@@ -2675,7 +2725,7 @@ def compile_html_to_pptx(
             )
             with sync_playwright() as p:
                 disable_sandbox = (os.environ.get("OIL_CHROMIUM_NO_SANDBOX") or "").strip().lower() == "true"
-                chrome_args = ["--disable-gpu-sandbox", "--headless=new", "--hide-scrollbars"]
+                chrome_args = ["--disable-gpu-sandbox", "--disable-dev-shm-usage", "--headless=new", "--hide-scrollbars"]
                 launch_kwargs: dict[str, Any] = {
                     "headless": True,
                     "chromium_sandbox": not disable_sandbox,
@@ -2687,6 +2737,7 @@ def compile_html_to_pptx(
                 context_kwargs: dict[str, Any] = {
                     "viewport": {"width": canvas_w, "height": canvas_h},
                     "device_scale_factor": 2,
+                    "reduced_motion": "reduce",
                 }
                 if block_external_network:
                     context_kwargs["service_workers"] = "block"
@@ -2708,10 +2759,12 @@ def compile_html_to_pptx(
                     context.route("**/*", _restrict_route)
                     if hasattr(context, "route_web_socket"):
                         context.route_web_socket("**/*", lambda ws: ws.close())
+                else:
+                    _attach_external_font_guard(context)
                 page = context.new_page()
 
                 base_url = f"http://127.0.0.1:{port}/{rel_url}"
-                page.goto(f"{base_url}?slide=1", wait_until="networkidle", timeout=30000)
+                page.goto(f"{base_url}?slide=1", wait_until="domcontentloaded", timeout=20000)
                 slide_count = int(
                     page.evaluate(
                         """() => {
@@ -2726,24 +2779,35 @@ def compile_html_to_pptx(
                 prev_morph_ids: set[str] = set()
 
                 for s_idx in range(1, slide_count + 1):
-                    page.goto(f"{base_url}?slide={s_idx}", wait_until="networkidle", timeout=30000)
+                    if s_idx > 1:
+                        page.goto(f"{base_url}?slide={s_idx}", wait_until="domcontentloaded", timeout=20000)
                     page.evaluate(
                         """async () => {
                             if (document.fonts && document.fonts.ready) {
-                                await document.fonts.ready;
+                                await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]);
                             }
                             const imgs = Array.from(document.images || []);
                             await Promise.all(imgs.map(img => {
                                 if (img.complete) return Promise.resolve();
                                 return new Promise(res => {
-                                    img.addEventListener('load', res, { once: true });
-                                    img.addEventListener('error', res, { once: true });
+                                    const done = () => res();
+                                    img.addEventListener('load', done, { once: true });
+                                    img.addEventListener('error', done, { once: true });
+                                    setTimeout(done, 4000);
                                 });
                             }));
-                            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                            await Promise.race([
+                                new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+                                new Promise(r => setTimeout(r, 500)),
+                            ]);
+                            if (typeof document.getAnimations === 'function') {
+                                for (const anim of document.getAnimations()) {
+                                    try { anim.finish(); } catch (_) {}
+                                }
+                            }
                         }"""
                     )
-                    page.wait_for_timeout(250)
+                    page.wait_for_timeout(150)
 
                     extracted = page.evaluate(EXTRACT_SLIDE_DOM_JS, [s_idx, canvas_w, canvas_h])
                     stats, prev_morph_ids = _build_slide_from_extracted(

@@ -2547,5 +2547,36 @@ class TestSlideManifestSplitAndFidelity(unittest.TestCase):
                 assert_pptx_identical(c_out, m_out, f"synth-{ratio}")
 
 
+class TestCropBackgroundPlaneExactness(unittest.TestCase):
+    def test_render_background_plane_exact_at_borders_and_corners(self) -> None:
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import crop_asset as ca
+
+        cases = [
+            ((180.0, 190.0, 200.0), (0.04, 0.03, 0.02), (0.05, 0.04, 0.06), (0, 0, 1536, 864)),
+            ((20.0, 240.0, 100.0), (0.15, -0.14, 0.08), (0.14, -0.10, -0.09), (12, 18, 524, 338)),
+            ((-10.0, 260.0, 128.0), (0.05, -0.05, 0.0), (0.05, -0.05, 0.0), (0, 0, 400, 300)),
+        ]
+        for origin, dx, dy, box in cases:
+            def _bg(x: int, y: int, _o=origin, _dx=dx, _dy=dy):
+                return tuple(
+                    max(0, min(255, round(v + sx * x + sy * y)))
+                    for v, sx, sy in zip(_o, _dx, _dy)
+                )
+
+            _bg._plane = (origin, dx, dy)  # type: ignore[attr-defined]
+            rendered = ca._render_background_plane(_bg, box)
+            x0, y0, x1, y1 = box
+            w, h = x1 - x0, y1 - y0
+            self.assertEqual(rendered.size, (w, h))
+            for py in (0, 1, 2, h // 2, h - 2, h - 1):
+                for px in (0, 1, 2, w // 2, w - 2, w - 1):
+                    got = rendered.getpixel((px, py))
+                    exp = _bg(x0 + px, y0 + py)
+                    err = max(abs(a - b) for a, b in zip(got, exp))
+                    self.assertLessEqual(err, 1, f"pixel ({px},{py}) got={got} exp={exp}")
+
+
 if __name__ == "__main__":
     unittest.main()

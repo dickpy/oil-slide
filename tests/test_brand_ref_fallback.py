@@ -134,6 +134,21 @@ class TestBrandRefBrowserDiscoveryAndFallback(unittest.TestCase):
             self.assertIn("rsvg-convert not installed", msg)
             self.assertNotIn(": ;", msg)
 
+    def test_parse_colors_arg_preserves_commas_inside_parentheses(self):
+        parsed = brand_ref.parse_colors_arg(
+            "#1677E8:中国移动蓝(目测,待核),#F4F8FD:冷白底，#0F1B2D:墨色"
+        )
+        self.assertEqual(
+            parsed,
+            [
+                ("#1677E8", "中国移动蓝(目测,待核)"),
+                ("#F4F8FD", "冷白底"),
+                ("#0F1B2D", "墨色"),
+            ],
+        )
+        # Wrapped parenthetical label still unwraps cleanly
+        self.assertEqual(brand_ref.parse_colors_arg("#3A83EF (Cobalt)"), [("#3A83EF", "Cobalt")])
+
 
 if __name__ == "__main__":
     unittest.main()

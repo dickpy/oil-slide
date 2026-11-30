@@ -367,6 +367,7 @@ def _blend_background(rgb: Image.Image, box: _Box, limits: list[int]) -> _Backgr
     def background(x: int, y: int) -> _Color:
         return tuple(max(0, min(255, round(v + sx * x + sy * y))) for v, sx, sy in zip(origin, dx, dy))
 
+    background._plane = (origin, dx, dy)  # type: ignore[attr-defined]
     return background
 
 
@@ -432,6 +433,7 @@ def _has_blend_background(rgb: Image.Image, box: _Box, limits: list[int], backgr
 def _blend_exterior(rgb: Image.Image, background: Image.Image) -> tuple[bytearray, bytes]:
     """Flood through smoothly varying background, shadow and glow pixels."""
     width, height = rgb.size
+    total = width * height
     differences = ImageChops.difference(rgb, background)
     r, g, b = differences.split()
     distance = ImageChops.lighter(ImageChops.lighter(r, g), b).tobytes()
@@ -439,54 +441,129 @@ def _blend_exterior(rgb: Image.Image, background: Image.Image) -> tuple[bytearra
     paper = background.tobytes()
     r, g, b = rgb.split()
     white_core = ImageChops.darker(ImageChops.darker(r, g), b).filter(ImageFilter.MinFilter(3)).tobytes()
-    exterior = bytearray(width * height)
-    queue = deque()
+    exterior = bytearray(total)
+    queue: deque[int] = deque()
+    q_append = queue.append
+    q_popleft = queue.popleft
+    noise = _BLEND_NOISE
 
-    def enqueue(index: int, previous: int | None) -> None:
+    def _seed(index: int) -> None:
         if exterior[index] or distance[index] > 80:
             return
-        current = index * 3
-        if white_core[index] >= 253 and all(
-            a - b >= 2 for a, b in zip(source[current:current + 3], paper[current:current + 3])
-        ):
+        cur = index * 3
+        s0 = source[cur]
+        s1 = source[cur + 1]
+        s2 = source[cur + 2]
+        p0 = paper[cur]
+        p1 = paper[cur + 1]
+        p2 = paper[cur + 2]
+        if white_core[index] >= 253 and s0 - p0 >= 2 and s1 - p1 >= 2 and s2 - p2 >= 2:
             return
-        if distance[index] > _BLEND_NOISE or (previous is not None and distance[previous // 3] > _BLEND_NOISE):
-            actual = source[current:current + 3]
-            base = paper[current:current + 3]
-            # Preserve white details on light paper even across low-contrast edges.
-            if min(actual) >= 250 and sum(actual) - sum(base) >= 12:
+        if distance[index] > noise:
+            if (s0 if s0 < s1 else s1) >= 250 and s2 >= 250 and (s0 + s1 + s2) - (p0 + p1 + p2) >= 12:
                 return
-            if previous is not None:
-                change = [abs(a - b) for a, b in zip(actual, source[previous:previous + 3])]
-                if max(change) > 9 or sum(change) > 17:
-                    return
         exterior[index] = 255
-        queue.append(index)
+        q_append(index)
 
     for side in range(4):
         for x, y in _blend_boundary((0, 0, width, height), side):
             index = y * width + x
             if distance[index] <= 10:
-                enqueue(index, None)
+                _seed(index)
+
+    last_row_start = total - width
+    w_minus_1 = width - 1
     while queue:
-        index = queue.popleft()
+        index = q_popleft()
         x = index % width
-        previous = index * 3
-        if x:
-            enqueue(index - 1, previous)
-        if x < width - 1:
-            enqueue(index + 1, previous)
-        if index >= width:
-            enqueue(index - width, previous)
-        if index < width * (height - 1):
-            enqueue(index + width, previous)
-    if exterior.count(255) > 0.75 * len(exterior):
+        prev_dist = distance[index]
+        prev_off = index * 3
+        pr = source[prev_off]
+        pg = source[prev_off + 1]
+        pb = source[prev_off + 2]
+
+        # Inline 4-connected neighbors to avoid per-neighbor function-call/slice overhead.
+        n0 = index - 1 if x else -1
+        n1 = index + 1 if x < w_minus_1 else -1
+        n2 = index - width if index >= width else -1
+        n3 = index + width if index < last_row_start else -1
+        for nb in (n0, n1, n2, n3):
+            if nb < 0 or exterior[nb]:
+                continue
+            d_nb = distance[nb]
+            if d_nb > 80:
+                continue
+            cur = nb * 3
+            s0 = source[cur]
+            s1 = source[cur + 1]
+            s2 = source[cur + 2]
+            if white_core[nb] >= 253:
+                if s0 - paper[cur] >= 2 and s1 - paper[cur + 1] >= 2 and s2 - paper[cur + 2] >= 2:
+                    continue
+            if d_nb > noise or prev_dist > noise:
+                if s0 >= 250 and s1 >= 250 and s2 >= 250:
+                    if (s0 + s1 + s2) - (paper[cur] + paper[cur + 1] + paper[cur + 2]) >= 12:
+                        continue
+                dr = s0 - pr
+                if dr < 0:
+                    dr = -dr
+                dg = s1 - pg
+                if dg < 0:
+                    dg = -dg
+                db = s2 - pb
+                if db < 0:
+                    db = -db
+                if dr > 9 or dg > 9 or db > 9 or (dr + dg + db) > 17:
+                    continue
+            exterior[nb] = 255
+            q_append(nb)
+
+    if exterior.count(255) > 0.75 * total:
         # Low-contrast subjects can leak at a short gap in their outline.
         # Keep interiors enclosed once those gaps are closed, without using
         # the outlines themselves as part of the opaque subject.
         closed = _enclosed_blend_interior(rgb)
         exterior = bytearray(ImageChops.subtract(Image.frombytes("L", rgb.size, bytes(exterior)), closed).tobytes())
     return exterior, distance
+
+
+def _floodfill_l_seeds(
+    img: Image.Image,
+    seeds: list[tuple[int, int]],
+    target: int,
+    fill: int,
+) -> Image.Image:
+    """Fast flat-bytearray 4-connected floodfill on an 'L' image (10-100x faster than PIL.ImageDraw.floodfill)."""
+    w, h = img.size
+    buf = bytearray(img.tobytes())
+    q: deque[int] = deque()
+    q_append = q.append
+    q_popleft = q.popleft
+    for sx, sy in seeds:
+        if 0 <= sx < w and 0 <= sy < h:
+            idx = sy * w + sx
+            if buf[idx] == target:
+                buf[idx] = fill
+                q_append(idx)
+    total = w * h
+    last_row = total - w
+    w_minus_1 = w - 1
+    while q:
+        idx = q_popleft()
+        x = idx % w
+        if x and buf[idx - 1] == target:
+            buf[idx - 1] = fill
+            q_append(idx - 1)
+        if x < w_minus_1 and buf[idx + 1] == target:
+            buf[idx + 1] = fill
+            q_append(idx + 1)
+        if idx >= w and buf[idx - w] == target:
+            buf[idx - w] = fill
+            q_append(idx - w)
+        if idx < last_row and buf[idx + w] == target:
+            buf[idx + w] = fill
+            q_append(idx + w)
+    return Image.frombytes("L", (w, h), bytes(buf))
 
 
 def _enclosed_blend_interior(rgb: Image.Image) -> Image.Image:
@@ -509,7 +586,7 @@ def _enclosed_blend_interior(rgb: Image.Image) -> Image.Image:
         edges.append(contour)
     contour = ImageChops.lighter(*edges).filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.MinFilter(7))
     padded = ImageOps.expand(contour, border=1, fill=0)
-    ImageDraw.floodfill(padded, (0, 0), 128)
+    padded = _floodfill_l_seeds(padded, [(0, 0)], 0, 128)
     inside = padded.crop((1, 1, width + 1, height + 1)).point(lambda value: 255 if value == 0 else 0)
     return inside.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.MaxFilter(9))
 
@@ -560,21 +637,90 @@ def _grow_blend_box(rgb: Image.Image, original: _Box, limits: list[int], backgro
     return tuple(grown)
 
 
-def _blend_margin_fill(rgb: Image.Image, known: Image.Image, x: int, y: int, background: _Color) -> _Color:
+def _blend_margin_fill(
+    src_bytes: bytes,
+    known_bytes: bytes,
+    width: int,
+    height: int,
+    x: int,
+    y: int,
+    background: _Color,
+) -> _Color:
     """Interpolate nearby exterior colors across a removed mark in the margin."""
-    samples = []
+    w_sum = 0.0
+    r_sum = 0.0
+    g_sum = 0.0
+    b_sum = 0.0
     for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
         for distance in range(1, 49):
-            nx, ny = x + dx * distance, y + dy * distance
-            if not (0 <= nx < rgb.width and 0 <= ny < rgb.height):
+            nx = x + dx * distance
+            ny = y + dy * distance
+            if nx < 0 or nx >= width or ny < 0 or ny >= height:
                 break
-            if known.getpixel((nx, ny)):
-                samples.append((rgb.getpixel((nx, ny)), 1 / distance))
+            n_idx = ny * width + nx
+            if known_bytes[n_idx]:
+                inv = 1.0 / distance
+                off = n_idx * 3
+                r_sum += src_bytes[off] * inv
+                g_sum += src_bytes[off + 1] * inv
+                b_sum += src_bytes[off + 2] * inv
+                w_sum += inv
                 break
-    if not samples:
+    if w_sum <= 0.0:
         return background
-    total = sum(weight for _, weight in samples)
-    return tuple(round(sum(color[i] * weight for color, weight in samples) / total) for i in range(3))
+    return (round(r_sum / w_sum), round(g_sum / w_sum), round(b_sum / w_sum))
+
+
+def _render_background_plane(background: _Background, box: _Box) -> Image.Image:
+    """Render linear RGB plane over `box` in C via exact float bilinear resize (<=1 LSB everywhere incl. borders)."""
+    x0, y0, x1, y1 = box
+    width, height = x1 - x0, y1 - y0
+    plane = getattr(background, "_plane", None)
+    if plane is not None:
+        origin, dx, dy = plane
+        o0, o1, o2 = origin
+        dx0, dx1, dx2 = dx
+        dy0, dy1, dy2 = dy
+        if dx0 == 0.0 and dx1 == 0.0 and dx2 == 0.0 and dy0 == 0.0 and dy1 == 0.0 and dy2 == 0.0:
+            c0 = max(0, min(255, round(o0)))
+            c1 = max(0, min(255, round(o1)))
+            c2 = max(0, min(255, round(o2)))
+            return Image.new("RGB", (width, height), (c0, c1, c2))
+        if width >= 2 and height >= 2:
+            # Map output pixel centers x=0..width-1 strictly onto input centers 0.5..1.5 so edges never clamp.
+            bx0 = 0.5 - 0.5 / (width - 1)
+            bx1 = 1.5 + 0.5 / (width - 1)
+            by0 = 0.5 - 0.5 / (height - 1)
+            by1 = 1.5 + 0.5 / (height - 1)
+            xa, xb = float(x0), float(x1 - 1)
+            ya, yb = float(y0), float(y1 - 1)
+            bands: list[Image.Image] = []
+            for o_c, sx_c, sy_c in ((o0, dx0, dy0), (o1, dx1, dy1), (o2, dx2, dy2)):
+                if sx_c == 0.0 and sy_c == 0.0:
+                    bands.append(Image.new("L", (width, height), max(0, min(255, round(o_c)))))
+                    continue
+                im_f = Image.new("F", (2, 2))
+                im_f.putdata(
+                    [
+                        o_c + sx_c * xa + sy_c * ya,
+                        o_c + sx_c * xb + sy_c * ya,
+                        o_c + sx_c * xa + sy_c * yb,
+                        o_c + sx_c * xb + sy_c * yb,
+                    ]
+                )
+                resized = im_f.resize((width, height), Image.Resampling.BILINEAR, box=(bx0, by0, bx1, by1))
+                bands.append(resized.point(lambda v: v + 0.5).convert("L"))
+            return Image.merge("RGB", bands)
+    background_bytes = bytearray(width * height * 3)
+    pos = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            c0, c1, c2 = background(x, y)
+            background_bytes[pos] = c0
+            background_bytes[pos + 1] = c1
+            background_bytes[pos + 2] = c2
+            pos += 3
+    return Image.frombytes("RGB", (width, height), bytes(background_bytes))
 
 
 def _blend_crop_with_meta(raw: Image.Image, original: _Box) -> tuple[Image.Image, _Box, str | None]:
@@ -597,24 +743,33 @@ def _blend_crop_with_meta(raw: Image.Image, original: _Box) -> tuple[Image.Image
 
     final = _grow_blend_box(rgb, original, limits, background)
     local = rgb.crop(final)
-    background_bytes = bytearray()
-    for y in range(final[1], final[3]):
-        for x in range(final[0], final[2]):
-            background_bytes.extend(background(x, y))
-    paper = Image.frombytes("RGB", local.size, bytes(background_bytes))
+    paper = _render_background_plane(background, final)
     exterior, distances = _blend_exterior(local, paper)
     if not any(exterior):
         return crop, original, "non_uniform_bg"
 
     width, height = local.size
     detached = None
+    known_bytes: bytes = b""
     if final != original:
         # Discard unrelated marks that enter the grown margin without touching
         # the requested box (for example, neighboring slide text).
         solids = ImageChops.invert(Image.frombytes("L", local.size, bytes(exterior)))
-        requested = (left - final[0], top - final[1], right - final[0], bottom - final[1])
-        solids.paste(255, requested)
-        ImageDraw.floodfill(solids, requested[:2], 128)
+        rx0, ry0, rx1, ry1 = left - final[0], top - final[1], right - final[0], bottom - final[1]
+        requested = (rx0, ry0, rx1, ry1)
+        solids.paste(128, requested)
+        # Seed only the 1px exterior ring bordering `requested` so we never re-flood the interior.
+        margin_seeds: list[tuple[int, int]] = []
+        if ry0 > 0:
+            margin_seeds.extend((x, ry0 - 1) for x in range(rx0, rx1))
+        if ry1 < height:
+            margin_seeds.extend((x, ry1) for x in range(rx0, rx1))
+        if rx0 > 0:
+            margin_seeds.extend((rx0 - 1, y) for y in range(ry0, ry1))
+        if rx1 < width:
+            margin_seeds.extend((rx1, y) for y in range(ry0, ry1))
+        if margin_seeds:
+            solids = _floodfill_l_seeds(solids, margin_seeds, 255, 128)
         detached = solids.point(lambda value: 255 if value == 255 else 0).filter(ImageFilter.MaxFilter(7))
         detached.paste(0, requested)
         if detached.getbbox():
@@ -623,18 +778,69 @@ def _blend_crop_with_meta(raw: Image.Image, original: _Box) -> tuple[Image.Image
             known = ImageChops.multiply(
                 Image.frombytes("L", local.size, bytes(exterior)), ImageChops.invert(detached)
             )
+            known_bytes = known.tobytes()
 
     out = local.convert("RGBA")
+    rgba_buf = bytearray(out.tobytes())
+    src_bytes = local.tobytes()
+    base_bytes = paper.tobytes()
+    has_excluded = bool(known_bytes and detached is not None)
+    excluded = detached.tobytes() if has_excluded else b""
+    noise = _BLEND_NOISE
+
+    if has_excluded:
+        for index in range(width * height):
+            if excluded[index]:
+                y, x = divmod(index, width)
+                off3 = index * 3
+                b_col = (base_bytes[off3], base_bytes[off3 + 1], base_bytes[off3 + 2])
+                fill = _blend_margin_fill(src_bytes, known_bytes, width, height, x, y, b_col)
+                r, g, b, a = _blend_color(fill, b_col)
+                off4 = index * 4
+                rgba_buf[off4] = r
+                rgba_buf[off4 + 1] = g
+                rgba_buf[off4 + 2] = b
+                rgba_buf[off4 + 3] = a
+            elif exterior[index]:
+                off4 = index * 4
+                if distances[index] <= noise:
+                    rgba_buf[off4] = 0
+                    rgba_buf[off4 + 1] = 0
+                    rgba_buf[off4 + 2] = 0
+                    rgba_buf[off4 + 3] = 0
+                else:
+                    off3 = index * 3
+                    r, g, b, a = _blend_color(
+                        (src_bytes[off3], src_bytes[off3 + 1], src_bytes[off3 + 2]),
+                        (base_bytes[off3], base_bytes[off3 + 1], base_bytes[off3 + 2]),
+                    )
+                    rgba_buf[off4] = r
+                    rgba_buf[off4 + 1] = g
+                    rgba_buf[off4 + 2] = b
+                    rgba_buf[off4 + 3] = a
+    else:
+        for index in range(width * height):
+            if not exterior[index]:
+                continue
+            off4 = index * 4
+            if distances[index] <= noise:
+                rgba_buf[off4] = 0
+                rgba_buf[off4 + 1] = 0
+                rgba_buf[off4 + 2] = 0
+                rgba_buf[off4 + 3] = 0
+            else:
+                off3 = index * 3
+                r, g, b, a = _blend_color(
+                    (src_bytes[off3], src_bytes[off3 + 1], src_bytes[off3 + 2]),
+                    (base_bytes[off3], base_bytes[off3 + 1], base_bytes[off3 + 2]),
+                )
+                rgba_buf[off4] = r
+                rgba_buf[off4 + 1] = g
+                rgba_buf[off4 + 2] = b
+                rgba_buf[off4 + 3] = a
+
+    out = Image.frombytes("RGBA", (width, height), bytes(rgba_buf))
     pixels = out.load()
-    base = paper.load()
-    excluded = detached.tobytes() if detached else bytes(width * height)
-    for index, outside in enumerate(exterior):
-        y, x = divmod(index, width)
-        if excluded[index]:
-            fill = _blend_margin_fill(local, known, x, y, base[x, y])
-            pixels[x, y] = _blend_color(fill, base[x, y])
-        elif outside:
-            pixels[x, y] = (0, 0, 0, 0) if distances[index] <= _BLEND_NOISE else _blend_color(pixels[x, y][:3], base[x, y])
 
     for side, edge in enumerate(final):
         if edge == (0, 0, rgb.width, rgb.height)[side]:
@@ -649,7 +855,8 @@ def _blend_crop_with_meta(raw: Image.Image, original: _Box) -> tuple[Image.Image
             strip[side] += direction * offset
             for x, y in _blend_boundary(strip, side):
                 r, g, b, a = pixels[x, y]
-                if exterior[y * width + x] or excluded[y * width + x]:
+                idx_xy = y * width + x
+                if exterior[idx_xy] or (has_excluded and excluded[idx_xy]):
                     factor = offset / soft_span
                     factor = factor * factor * (3 - 2 * factor)
                 else:
@@ -757,23 +964,14 @@ def _apply_fade_edges(rgba: Image.Image, fade_spec: str | None) -> Image.Image:
                 col_mult[x] *= f
 
     alpha = rgba.getchannel("A")
-    alpha_bytes = bytearray(alpha.tobytes())
-    for y in range(h):
-        rm = row_mult[y]
-        row_off = y * w
-        if rm <= 0.0:
-            for x in range(w):
-                alpha_bytes[row_off + x] = 0
-        elif rm < 0.9999:
-            for x in range(w):
-                alpha_bytes[row_off + x] = int(round(alpha_bytes[row_off + x] * rm * col_mult[x]))
-        else:
-            for x in range(w):
-                cm = col_mult[x]
-                if cm < 0.9999:
-                    alpha_bytes[row_off + x] = int(round(alpha_bytes[row_off + x] * cm))
-
-    new_alpha = Image.frombytes("L", (w, h), bytes(alpha_bytes))
+    row_img = Image.frombytes("L", (1, h), bytes(int(round(m * 255)) for m in row_mult)).resize(
+        (w, h), Image.Resampling.NEAREST
+    )
+    col_img = Image.frombytes("L", (w, 1), bytes(int(round(m * 255)) for m in col_mult)).resize(
+        (w, h), Image.Resampling.NEAREST
+    )
+    fade_mask = ImageChops.multiply(row_img, col_img)
+    new_alpha = ImageChops.multiply(alpha, fade_mask)
     out = rgba.copy()
     out.putalpha(new_alpha)
     return out
@@ -866,7 +1064,10 @@ def crop_asset(
                 blend_fallback = "fade_edge"
                 applied_fade_edge = auto_fade
 
-    work.save(out_abs, format="PNG", compress_level=1)
+    if bg_mode == "none" and not needs_alpha and (work.width * work.height) <= 250_000:
+        work.save(out_abs, format="PNG", optimize=True)
+    else:
+        work.save(out_abs, format="PNG", compress_level=1)
     result = {
         "ok": True,
         "path": str(out_abs),

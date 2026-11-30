@@ -472,9 +472,31 @@ def _recolor_mono_logo(rgba: Image.Image, rgb: tuple[int, int, int]) -> Image.Im
     return out
 
 
+def _split_top_level_commas(raw: str) -> list[str]:
+    """Split on ASCII/CJK commas outside parentheses so labels like '蓝(目测,待核)' stay intact."""
+    chunks: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in raw or "":
+        if ch in "（(":
+            depth += 1
+            buf.append(ch)
+        elif ch in "）)":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch in ",，" and depth == 0:
+            chunks.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if buf:
+        chunks.append("".join(buf))
+    return chunks
+
+
 def parse_colors_arg(raw: str) -> list[tuple[str, str]]:
     items: list[tuple[str, str]] = []
-    for chunk in (raw or "").split(","):
+    for chunk in _split_top_level_commas(raw or ""):
         part = chunk.strip()
         if not part:
             continue
@@ -488,7 +510,13 @@ def parse_colors_arg(raw: str) -> list[tuple[str, str]]:
         if len(raw_hex) == 3:
             raw_hex = "".join(ch * 2 for ch in raw_hex)
         hex_val = f"#{raw_hex.upper()}"
-        remainder = (part[: m.start()] + part[m.end() :]).strip(" :|-()（）\t")
+        remainder = (part[: m.start()] + part[m.end() :]).strip(" :|-\t")
+        if (remainder.startswith("(") and remainder.endswith(")")) or (
+            remainder.startswith("（") and remainder.endswith("）")
+        ):
+            inner = remainder[1:-1].strip()
+            if inner and "(" not in inner and ")" not in inner and "（" not in inner and "）" not in inner:
+                remainder = inner
         label = remainder if remainder else hex_val
         items.append((hex_val, label))
     if not items:
