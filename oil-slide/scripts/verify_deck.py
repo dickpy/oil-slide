@@ -32,6 +32,7 @@ from PIL import Image, ImageChops, ImageStat
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
+import crop_asset as ca
 import measure_slide_layout as msl
 
 
@@ -1137,6 +1138,155 @@ def capture_html_slides(
                             tNode = walker.nextNode();
                         }
 
+                        const expensiveSvgFilters = [];
+                        const seenSvgFilters = new Set();
+                        const canonicalSvgPrim = {
+                            feturbulence: 'feTurbulence',
+                            fedisplacementmap: 'feDisplacementMap',
+                            feconvolvematrix: 'feConvolveMatrix',
+                        };
+                        const recordExpensiveFilter = (source, primKey, selector) => {
+                            const prim = canonicalSvgPrim[primKey] || primKey;
+                            const key = `${source}|${prim}|${selector}`;
+                            if (seenSvgFilters.has(key) || expensiveSvgFilters.length >= 12) return;
+                            seenSvgFilters.add(key);
+                            expensiveSvgFilters.push({ source, primitive: prim, selector });
+                        };
+                        const describeNode = (el, pseudo) => {
+                            if (!el || el.nodeType !== 1) return pseudo ? `slide${pseudo}` : 'slide';
+                            const tag = (el.localName || el.tagName || 'el').toLowerCase();
+                            const idPart = el.id ? `#${el.id}` : '';
+                            const clsRaw = typeof el.className === 'string'
+                                ? el.className
+                                : (el.className && typeof el.className.baseVal === 'string' ? el.className.baseVal : '');
+                            const clsFirst = clsRaw.trim().split(/\\s+/).filter(Boolean).slice(0, 2).map(c => `.${c}`).join('');
+                            return `${tag}${idPart}${clsFirst}${pseudo || ''}`;
+                        };
+                        const decodeSvgDataUris = (rawStr) => {
+                            if (!rawStr || rawStr === 'none') return '';
+                            const lower = rawStr.toLowerCase();
+                            if (!lower.includes('data:image/svg+xml')) return '';
+                            const chunks = [];
+                            let pos = 0;
+                            while (pos < rawStr.length) {
+                                const start = lower.indexOf('data:image/svg+xml', pos);
+                                if (start < 0) break;
+                                const quote = start > 0 && (rawStr[start - 1] === '"' || rawStr[start - 1] === "'") ? rawStr[start - 1] : '';
+                                let end = rawStr.length;
+                                if (quote) {
+                                    let idxQ = start;
+                                    while (idxQ < rawStr.length) {
+                                        const nxt = rawStr.indexOf(quote, idxQ);
+                                        if (nxt < 0) break;
+                                        if (rawStr[nxt - 1] !== '\\\\') {
+                                            end = nxt;
+                                            break;
+                                        }
+                                        idxQ = nxt + 1;
+                                    }
+                                } else if (start > 0 && rawStr.slice(Math.max(0, start - 6), start).toLowerCase().includes('url(')) {
+                                    let depth = 1;
+                                    let idxP = start;
+                                    while (idxP < rawStr.length) {
+                                        const ch = rawStr[idxP];
+                                        if (ch === '(') depth += 1;
+                                        else if (ch === ')') {
+                                            depth -= 1;
+                                            if (depth === 0) {
+                                                end = idxP;
+                                                break;
+                                            }
+                                        }
+                                        idxP += 1;
+                                    }
+                                }
+                                const uri = rawStr.slice(start, end);
+                                pos = Math.max(end, start + 18);
+                                const comma = uri.indexOf(',');
+                                if (comma < 0) continue;
+                                const meta = uri.slice(0, comma).toLowerCase();
+                                const body = uri.slice(comma + 1);
+                                if (meta.includes(';base64')) {
+                                    const b64Raw = body.split('#')[0];
+                                    try {
+                                        chunks.push(atob(b64Raw.replace(/\\s+/g, '')));
+                                    } catch (_) {
+                                        try { chunks.push(atob(decodeURIComponent(b64Raw).replace(/\\s+/g, ''))); } catch (_) {}
+                                    }
+                                } else {
+                                    try {
+                                        chunks.push(decodeURIComponent(body));
+                                    } catch (_) {
+                                        chunks.push(body.replace(/%([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))));
+                                    }
+                                }
+                            }
+                            return chunks.join('\\n');
+                        };
+                        const checkCssSvgFilterValue = (rawVal, source, selector) => {
+                            if (!rawVal || rawVal === 'none') return;
+                            const decoded = decodeSvgDataUris(rawVal);
+                            if (decoded) {
+                                const matches = decoded.match(/(?:feturbulence|fedisplacementmap|feconvolvematrix)/gi);
+                                if (matches) {
+                                    for (const m of matches) {
+                                        recordExpensiveFilter(source, m.toLowerCase(), selector);
+                                    }
+                                }
+                            }
+                            if (source === 'css-filter' && rawVal.includes('#')) {
+                                const refRe = /url\\(\\s*["']?[^)"']*#([^)"'\\s]+)["']?\\s*\\)/gi;
+                                let rm;
+                                while ((rm = refRe.exec(rawVal)) !== null) {
+                                    const target = document.getElementById(rm[1]);
+                                    if (target && !rootNode.contains(target)) {
+                                        for (const desc of [target, ...Array.from(target.querySelectorAll('*'))]) {
+                                            const dln = (desc.localName || desc.tagName || '').toLowerCase();
+                                            if (canonicalSvgPrim[dln]) {
+                                                recordExpensiveFilter('referenced-svg-filter', dln, selector);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        };
+                        const ancestorNodes = [];
+                        let anc = rootNode ? rootNode.parentElement : null;
+                        while (anc && anc.nodeType === 1) {
+                            ancestorNodes.push(anc);
+                            anc = anc.parentElement;
+                        }
+                        const svgScanNodes = [...ancestorNodes, rootNode, ...allEls];
+                        for (const el of svgScanNodes) {
+                            if (!el || el.nodeType !== 1) continue;
+                            const ln = (el.localName || el.tagName || '').toLowerCase();
+                            const sel = describeNode(el, '');
+                            if (canonicalSvgPrim[ln]) {
+                                recordExpensiveFilter('inline-svg', ln, sel);
+                            }
+                            if (ln === 'img') {
+                                const imgSrc = el.getAttribute('src') || '';
+                                if (imgSrc.toLowerCase().includes('data:image/svg+xml')) {
+                                    checkCssSvgFilterValue(imgSrc, 'img-data-svg', sel);
+                                }
+                            }
+                            const attrFilter = el.getAttribute('filter') || '';
+                            if (attrFilter && attrFilter.includes('#')) {
+                                checkCssSvgFilterValue(attrFilter, 'css-filter', sel);
+                            }
+                            const cs = getComputedStyle(el);
+                            checkCssSvgFilterValue(cs.backgroundImage, 'css-background-image', sel);
+                            checkCssSvgFilterValue(cs.filter, 'css-filter', sel);
+                            for (const pseudo of ['::before', '::after']) {
+                                const pcs = getComputedStyle(el, pseudo);
+                                if (pcs && pcs.content && pcs.content !== 'none') {
+                                    const psel = describeNode(el, pseudo);
+                                    checkCssSvgFilterValue(pcs.backgroundImage, 'css-background-image', psel);
+                                    checkCssSvgFilterValue(pcs.filter, 'css-filter', psel);
+                                }
+                            }
+                        }
+
                         return {
                             innerWidth: window.innerWidth,
                             innerHeight: window.innerHeight,
@@ -1149,6 +1299,7 @@ def capture_html_slides(
                             visibleImages,
                             visibleTextBoxes,
                             visualCards,
+                            expensiveSvgFilters,
                             allImgSrcs,
                             domTextLen,
                             svgCount: svgs,
@@ -1323,6 +1474,8 @@ def capture_html_slides(
         r"assets/reference/(?:s\d+|deck-2x2|overview[^\s\"'()]*)\.(?:png|jpe?g|webp)",
         re.IGNORECASE,
     )
+    crop_cutout_re = re.compile(r"(?:^|/)assets/(?:crops|cutouts)/", re.IGNORECASE)
+    residual_text_cache: dict[Path, dict[str, Any]] = {}
     slide_area = float(max(1, width * height))
     issues: list[str] = []
     warnings: list[str] = []
@@ -1334,6 +1487,17 @@ def capture_html_slides(
             issues.append(f"Slide {item['slide']}: {len(m['brokenImages'])} broken images")
         if item["page_errors"]:
             issues.append(f"Slide {item['slide']}: page errors {item['page_errors']}")
+
+        expensive_filters = m.get("expensiveSvgFilters") or []
+        if expensive_filters:
+            summary = ", ".join(
+                f"{f.get('primitive', 'svg-filter')} ({f.get('source', 'dom')} on {f.get('selector', 'slide')})"
+                for f in expensive_filters[:4]
+            )
+            issues.append(
+                f"Slide {item['slide']}: expensive-svg-filter — detected expensive SVG filter(s): {summary}; "
+                "remove feTurbulence/feDisplacementMap/feConvolveMatrix and use lightweight CSS gradients or assets/plates/."
+            )
 
         baked_hits = sorted(
             {
@@ -1360,15 +1524,41 @@ def capture_html_slides(
                 f"Slide {item['slide']}: image-only-slide — full-bleed <img> covers >=70% of canvas with "
                 f"near-zero editable HTML text (domTextLen={dom_text_len}); rebuild text and labels as native HTML."
             )
+        checked_residual_paths: set[Path] = set()
         for im_info in vis_imgs:
             src_raw = str(im_info.get("src") or "").split("?", 1)[0].split("#", 1)[0]
             if not src_raw or src_raw.startswith(("http://", "https://", "data:")):
                 continue
-            ix, iy, iw, ih = int(im_info["x"]), int(im_info["y"]), int(im_info["w"]), int(im_info["h"])
-            if ix <= 4 and iy <= 4 and iw >= width - 8 and ih >= height - 8:
-                continue
             cand_abs = (html_path.parent / src_raw).resolve()
             if not cand_abs.is_file():
+                continue
+            src_norm = src_raw.replace("\\", "/")
+            if (
+                cand_abs not in checked_residual_paths
+                and (crop_cutout_re.search(src_norm) or crop_cutout_re.search(cand_abs.as_posix()))
+            ):
+                checked_residual_paths.add(cand_abs)
+                res_txt = residual_text_cache.get(cand_abs)
+                if res_txt is None:
+                    try:
+                        with Image.open(cand_abs) as crop_im:
+                            res_txt = ca.detect_residual_crop_text(crop_im)
+                    except Exception:
+                        res_txt = {"has_residual_text": False, "edges": [], "bands": []}
+                    residual_text_cache[cand_abs] = res_txt
+                if res_txt.get("has_residual_text"):
+                    edges_lbl = "/".join(res_txt.get("edges") or [])
+                    band_desc = ", ".join(
+                        f"{b['edge']}({b['glyph_count']} glyphs, h={b['band_height']}px, gap={b['gap_px']}px)"
+                        for b in (res_txt.get("bands") or [])
+                    )
+                    issues.append(
+                        f"Slide {item['slide']}: residual-crop-text — transparent <img> {cand_abs.name!r} "
+                        f"contains a detached glyph-like text band near the {edges_lbl.upper()} edge ({band_desc}); "
+                        "tighten the crop bbox away from slide text or re-extract a clean cutout."
+                    )
+            ix, iy, iw, ih = int(im_info["x"]), int(im_info["y"]), int(im_info["w"]), int(im_info["h"])
+            if ix <= 4 and iy <= 4 and iw >= width - 8 and ih >= height - 8:
                 continue
             edge_stats = _detect_transparent_edge_clip(cand_abs)
             if not edge_stats:

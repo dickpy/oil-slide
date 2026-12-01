@@ -8,7 +8,7 @@
 
 | 路径 | 视觉素材类型 | 标准实现方式 | 严禁动作 |
 | --- | --- | --- | --- |
-| **路径 1：满版氛围底图（`clean_backdrop_plate` 强门禁）** | 星云/极光、流光油膜、斜向舞台光束、边角辉光、纸纹/胶片颗粒、满版戏剧插画，或 `backdrop_recommendation == "clean_backdrop_plate"` | 以参考图 `sN.png` 作 `--ref` 并发生成去字净板（`assets/plates/sN-bg.png`；封面强光带**不可**满亮度硬套到密集文字内页，内页须用与原图一致的边缘微光净板），通过 `slide.bg_image` 注入；`html_to_pptx.py` 自动写为锁定原生 `<p:bg><p:bgPr><a:blipFill>`（按 SHA-1 去重） | **严禁用纯黑底或极淡 CSS `radial-gradient`（如 10% 透明度）假造复杂光影、油膜辉光或纸纹（`verify_deck` 会直接拦截）** |
+| **路径 1：满版氛围底图与整幅场景净板（`clean_backdrop_plate` 强门禁）** | 星云/极光、流光油膜、斜向舞台光束、边角辉光、纸纹/胶片颗粒、文字叠在连续天空/光影上的满版实景或连贯插画，或 `backdrop_recommendation == "clean_backdrop_plate"` | 以参考图 `sN.png` 作 `--ref` 并发生成去字净板（`assets/plates/sN-bg.png`；满版连续场景/插画直接走本路径，把需要透明底的独立前景物件/角色留给路径 2；封面强光带**不可**满亮度硬套到密集文字内页，内页须用与原图一致的边缘微光净板），通过 `slide.bg_image` 注入；`html_to_pptx.py` 自动写为锁定原生 `<p:bg><p:bgPr><a:blipFill>`（按 SHA-1 去重） | **严禁用纯黑底或极淡 CSS `radial-gradient`（如 10% 透明度）假造复杂光影、油膜辉光或纸纹（`verify_deck` 会直接拦截）** |
 | **路径 2（默认）：图生图重画透明素材** | 设计稿里画出来的物件：角色/吉祥物、插画、图标、立体物件、贴纸、微缩浏览器/文档/纸张物件 | 每页一次：`python3 scripts/asset_sheet.py prompt --items items.json` 得到提示词与尺寸，以 `assets/reference/sN.png` 为 `--ref`、`--background transparent` 生成网格图（每张最多 6 个物件），再 `python3 scripts/asset_sheet.py slice --sheet <网格图> --items items.json --out-dir assets/cutouts` 切成单个透明 PNG；把每个素材放在浅底和深底上看一遍，空格子或碰到格子边的只重做那一个。设计稿里被画面边缘切掉的物件会被补全 | **严禁从设计稿上直接裁这类物件**（会带着原稿的光晕、底色和切边），也不要用粗糙 CSS 矩形或简陋 SVG 硬搓 |
 | **路径 3：参考图本地精准裁切（照片与截图，禁裁可读文字卡）** | `assets/reference/sN.png` 里必须保持原样像素的照片、肖像、产品实拍、截图、地图或实景局部 | 调用本地脚本 `scripts/crop_asset.py`（`< 0.2s`）做**单次干净裁切**（避开原图页眉/页码/主标题）；支持 `pill`、`circle`、`rounded:R`、`--remove-bg white|black|auto` 与 `--fade-edge bottom:30` | **严禁把带清晰多行中文正文的斜贴纸卡/文档卡整块裁成静态 PNG（须用原生 HTML+CSS 旋转还原可编辑文字），也不要切无用临时检查图** |
 | **路径 4：纯平涂底色、可编辑文字与简洁矢量图表** | 纯平涂单色底（`flat_solid`）、轻单色微渐变（`css_micro_gradient`）、柱图/折线/点阵/表格/干净卡片与箭头连线 | 原生 HTML / CSS / 内联 SVG；`html_to_pptx.py` 直接编译为原生形状、细线与文本框 | 严禁把包含文字的整页截图塞进 `<img>`，也不要用它硬扛复杂插画 |
@@ -86,6 +86,7 @@
 > - **CSS 作用域隔离**：`deck_shell.py` 会自动把每页 `<style>` 里的选择器加上 `.slide[data-slide="N"]` 前缀。若把通用类（如 `.abs`）只写在第 1 页 `<style>` 里，第 2–N 页会完全失效——跨页类一律写进 `web/theme.json` 的 `global_css`。
 > - **单页微调不翻编译产物**：需要改某页时，直接读写对应的 `web/slides/s0K.html`（通常 30–60 行）再重跑 `deck_shell.py`，严禁在 1,200 行的编译产物 `web/index.html` 里盲翻源码。
 > - **`bg_image` 规则**：`theme.bg_image` 作为整套默认底图；单页设置 `"bg_image": ""` 可显式关闭默认底图；`data-bg` 始终只输出纯色 Hex（绝不混入 `url(...)`），确保 16:9 视口外边缘留白永不拉伸背景画作。
+> - **禁高开销 SVG 滤镜**：HTML/CSS 严禁使用 `<feTurbulence>`、`<feDisplacementMap>`、`<feConvolveMatrix>`（含内联 `<filter>` 与 `data:image/svg+xml` 噪点纹理），改用轻量 CSS 渐变或 `assets/plates/` 去字净板（`verify_deck.py` 会以 `expensive-svg-filter` 拦截）。
 
 ### `deck_shell.py` 自动内建的工程护栏
 
@@ -118,10 +119,12 @@
 <python> scripts/verify_deck.py --html web/index.html --ref-dir assets/reference --out-dir verify --skip-pptx --slides 4 --json
 ```
 
-**只要 `verification_ok` 为 `false`（含 `fidelity_issues` 阻断项），还原任务即未完成，严禁直接结束交付**。碰到以下三类阻断项时按对应方式一次修好并重跑 `--skip-pptx`：
+**只要 `verification_ok` 为 `false`（含 `fidelity_issues` 阻断项），还原任务即未完成，严禁直接结束交付**。碰到以下阻断项时按对应方式一次修好并重跑 `--skip-pptx`：
 - **背景不一致（`background-mismatch`）**：设计稿底色偏离（ΔE > 12）或原稿带纸纹/肌理而 HTML 退化为平涂时，必须复用 `bg-plate.png` 或为该页生成去字净板写入 `bg_image`。
 - **标题缩水或字重过轻（`headline-scale`）**：HTML 标题高度低于设计稿的 80% 或标题框内墨量密度低于设计稿的 70% 时，按 `measure_slide_layout.py` 量出的 `headline_est_font_px`（`headline_px`）和 `800–900` 粗字重拉足标题体量。
 - **多出原稿没有的文字（`extra-text`）**：HTML 可见字数超出 `prompts/sN.txt` 逐字清单 30% 以上时，只保留设计稿上已有的文字，删掉自行添加的段落、解说或页脚。
+- **高开销 SVG 滤镜（`expensive-svg-filter`）**：移除内联或 `data:image/svg+xml` 中的 `feTurbulence` / `feDisplacementMap` / `feConvolveMatrix`，改用轻量 CSS 渐变或 `assets/plates/` 净板。
+- **裁切残字（`residual-crop-text`）**：`assets/crops/` 或 `assets/cutouts/` 上下边缘残留切碎文字带时，收紧 `--bbox` 重裁或走路径 2 重抽干净透明素材。
 
 亲自用看图能力检查 `verify/compare-ref-vs-html.png`，确认标题文案、字重、超级数字比例与版式拓扑完全忠实参考图；若有偏差集中一次修改后重跑 `--skip-pptx`。若交付模式为「仅网页演示」，通过此处即可交付结束。
 
