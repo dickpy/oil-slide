@@ -346,10 +346,10 @@ class TestOilArtPptSkill(unittest.TestCase):
             good_html = tmp_dir / "good.html"
             good_html.write_text(
                 """<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-                html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #111; }
+                html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #111; color: #fff; }
                 main { position: relative; width: 100vw; height: 100vh; overflow: hidden; }
                 .deck-stage { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; transform-origin: center center; }
-                .slide { position: absolute; inset: 0; width: 1920px; height: 1080px; }
+                .slide { position: absolute; inset: 0; width: 1920px; height: 1080px; color: #fff; }
                 </style></head><body><main><div class="deck-stage" id="stage"><section class="slide is-active" data-slide="1">Good Stage</section></div></main>
                 <script>
                 function fit(){
