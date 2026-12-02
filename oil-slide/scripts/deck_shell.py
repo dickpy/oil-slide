@@ -135,11 +135,13 @@ def _build_font_faces(font_style: str) -> tuple[str, str, str, str, str]:
     """Emit full 400–900 @font-face rules using curated free-commercial CJK + Latin fonts.
 
     Supported `font_style` presets:
-      - 'sans'      : Alibaba PuHuiTi 3.0 (400–900) + Plus Jakarta Sans + JetBrains Mono
-      - 'tech'      : Alibaba PuHuiTi 3.0 (400–900) + Space Grotesk + JetBrains Mono
-      - 'serif'     : Noto Serif SC / Source Han Serif SC (400–900) + Fraunces + IBM Plex Mono
+      - 'sans'      : MiSans / Alibaba PuHuiTi 3.0 (400–900) + Plus Jakarta Sans + JetBrains Mono
+      - 'tech'      : MiSans / Alibaba PuHuiTi 3.0 (400–900) + Space Grotesk + JetBrains Mono
+      - 'serif'     : Source Han Serif CN / Noto Serif SC (400–900) + Fraunces + IBM Plex Mono
       - 'editorial' : Zhuque Fangsong + Instrument Serif + IBM Plex Mono
-      - 'poster'    : Alimama ShuHeiTi + Alibaba PuHuiTi 3.0 + Space Grotesk / Syne
+      - 'poster'    : Alimama ShuHeiTi + MiSans / Alibaba PuHuiTi 3.0 + Syne / Space Grotesk
+      - 'kinetic'   : Smiley Sans (得意黑, OFL) + Space Grotesk + MiSans
+      - 'wenkai'    : LXGW WenKai (霞鹜文楷, OFL) + Plus Jakarta Sans + IBM Plex Mono
 
     CRITICAL: In macOS fallback chains, local('HiraginoSansGB-W6') MUST precede
     local('PingFangSC-Semibold') so hosts without custom fonts still render heavy strokes.
@@ -220,6 +222,22 @@ def _build_font_faces(font_style: str) -> tuple[str, str, str, str, str]:
       font-family: 'AlimamaShuHei';
       src: local('AlimamaShuHeiTi'), local('Alimama ShuHeiTi Bold'), local('AlibabaPuHuiTi_3_115_Black'), local('Alibaba PuHuiTi 3.0 115 Black'), local('AlibabaPuHuiTi_3_105_Heavy'), local('Alibaba PuHuiTi 3.0 105 Heavy'), local('Source Han Sans SC Heavy'), local('SourceHanSansSC-Heavy'), local('Source Han Sans CN Heavy'), local('Noto Sans CJK SC Black'), local('NotoSansCJKsc-Black'), local('Lantinghei SC Heavy'), local('FZLanTingHeiS-H-GB'), local('AlibabaPuHuiTi_3_95_ExtraBold'), local('Alibaba PuHuiTi 3.0 95 ExtraBold'), local('AlibabaPuHuiTi_3_85_Bold'), local('Alibaba PuHuiTi 3.0 85 Bold'), local('HiraginoSansGB-W6'), local('PingFangSC-Semibold'), local('Microsoft YaHei Bold');
       font-weight: 600 900;
+      font-style: normal;
+    }}
+
+    /* Smiley Sans (得意黑) — narrow kinetic oblique display (OFL 1.1) */
+    @font-face {{
+      font-family: 'SmileySans';
+      src: local('Smiley Sans Oblique'), local('SmileySans-Oblique'), local('Smiley Sans'), local('AlimamaShuHeiTi'), local('HiraginoSansGB-W6'), local('Noto Sans CJK SC Bold');
+      font-weight: 400 900;
+      font-style: normal;
+    }}
+
+    /* LXGW WenKai (霞鹜文楷) — refined humanist literary Kai (OFL 1.1) */
+    @font-face {{
+      font-family: 'LXGWWenKai';
+      src: local('LXGW WenKai'), local('LXGW WenKai Lite'), local('LXGWWenKai-Regular'), local('LXGWWenKai-Medium'), local('Kaiti SC'), local('STKaiti'), local('Noto Serif CJK SC');
+      font-weight: 400 700;
       font-style: normal;
     }}
 
@@ -306,29 +324,39 @@ def _build_font_faces(font_style: str) -> tuple[str, str, str, str, str]:
     }}"""
 
     if style == "tech":
-        display_stack = "'Space Grotesk', 'AlibabaPuHuiTi3', 'BrandDisplay', 'Hiragino Sans GB', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
-        body_stack = "'Plus Jakarta Sans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
-        num_stack = "'Space Grotesk', 'AlibabaPuHuiTi3', 'BrandNumeric', 'Microsoft YaHei', sans-serif"
+        display_stack = "'Space Grotesk', 'MiSans', 'AlibabaPuHuiTi3', 'BrandDisplay', 'Hiragino Sans GB', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
+        body_stack = "'Plus Jakarta Sans', 'MiSans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
+        num_stack = "'Space Grotesk', 'MiSans', 'AlibabaPuHuiTi3', 'BrandNumeric', 'Microsoft YaHei', sans-serif"
         mono_stack = "'JetBrains Mono', 'IBM Plex Mono', 'SFMono-Regular', Menlo, Consolas, monospace"
     elif style == "serif":
-        display_stack = "'Fraunces', 'Noto Serif SC', 'Noto Serif CJK SC', 'BrandSerif', 'STSongti-SC-Bold', 'Songti SC', 'SimSun', Georgia, serif"
-        body_stack = "'Plus Jakarta Sans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
-        num_stack = "'Fraunces', 'Noto Serif SC', 'Noto Serif CJK SC', 'BrandNumeric', Georgia, serif"
+        display_stack = "'Fraunces', 'Source Han Serif CN VF', 'Noto Serif SC', 'Noto Serif CJK SC', 'BrandSerif', 'STSongti-SC-Bold', 'Songti SC', 'SimSun', Georgia, serif"
+        body_stack = "'Plus Jakarta Sans', 'MiSans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
+        num_stack = "'Fraunces', 'Source Han Serif CN VF', 'Noto Serif SC', 'Noto Serif CJK SC', 'BrandNumeric', Georgia, serif"
         mono_stack = "'IBM Plex Mono', 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace"
     elif style == "editorial":
-        display_stack = "'Instrument Serif', 'ZhuqueFangsong', 'Noto Serif SC', 'Noto Serif CJK SC', 'BrandSerif', 'STSongti-SC-Regular', 'FangSong', Georgia, serif"
-        body_stack = "'Plus Jakarta Sans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
-        num_stack = "'Instrument Serif', 'Fraunces', 'Noto Serif SC', 'Noto Serif CJK SC', Georgia, serif"
+        display_stack = "'Instrument Serif', 'Zhuque Fangsong (technical preview)', 'ZhuqueFangsong', 'Source Han Serif CN VF', 'Noto Serif SC', 'Noto Serif CJK SC', 'BrandSerif', 'STSongti-SC-Regular', 'FangSong', Georgia, serif"
+        body_stack = "'Plus Jakarta Sans', 'MiSans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
+        num_stack = "'Instrument Serif', 'Fraunces', 'Source Han Serif CN VF', 'Noto Serif SC', 'Noto Serif CJK SC', Georgia, serif"
         mono_stack = "'IBM Plex Mono', 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace"
     elif style == "poster":
-        display_stack = "'Space Grotesk', 'Syne', 'AlimamaShuHei', 'AlibabaPuHuiTi3', 'BrandDisplay', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
-        body_stack = "'Plus Jakarta Sans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
-        num_stack = "'Space Grotesk', 'AlimamaShuHei', 'AlibabaPuHuiTi3', 'Microsoft YaHei', sans-serif"
+        display_stack = "'Syne', 'Space Grotesk', 'Alimama ShuHeiTi', 'AlimamaShuHei', 'MiSans', 'AlibabaPuHuiTi3', 'BrandDisplay', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
+        body_stack = "'Plus Jakarta Sans', 'MiSans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
+        num_stack = "'Space Grotesk', 'Alimama ShuHeiTi', 'AlimamaShuHei', 'MiSans', 'AlibabaPuHuiTi3', 'Microsoft YaHei', sans-serif"
         mono_stack = "'JetBrains Mono', 'IBM Plex Mono', 'SFMono-Regular', Menlo, Consolas, monospace"
+    elif style == "kinetic":
+        display_stack = "'Space Grotesk', 'Smiley Sans', 'SmileySans', 'Alimama ShuHeiTi', 'AlimamaShuHei', 'MiSans', 'Hiragino Sans GB', 'Noto Sans CJK SC', sans-serif"
+        body_stack = "'Plus Jakarta Sans', 'MiSans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
+        num_stack = "'Space Grotesk', 'Smiley Sans', 'SmileySans', 'MiSans', sans-serif"
+        mono_stack = "'JetBrains Mono', 'IBM Plex Mono', 'SFMono-Regular', Menlo, Consolas, monospace"
+    elif style == "wenkai":
+        display_stack = "'Fraunces', 'LXGW WenKai Lite', 'LXGWWenKai', 'LXGW WenKai', 'Source Han Serif CN VF', 'Noto Serif SC', Georgia, serif"
+        body_stack = "'Plus Jakarta Sans', 'LXGW WenKai Lite', 'LXGWWenKai', 'MiSans', 'PingFang SC', 'Noto Sans CJK SC', sans-serif"
+        num_stack = "'Plus Jakarta Sans', 'LXGW WenKai Lite', 'LXGWWenKai', sans-serif"
+        mono_stack = "'IBM Plex Mono', 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace"
     else:  # 'sans' (default modern display + body)
-        display_stack = "'Plus Jakarta Sans', 'AlibabaPuHuiTi3', 'BrandDisplay', 'Hiragino Sans GB', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
-        body_stack = "'Plus Jakarta Sans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
-        num_stack = "'Plus Jakarta Sans', 'AlibabaPuHuiTi3', 'BrandNumeric', 'Microsoft YaHei', sans-serif"
+        display_stack = "'Plus Jakarta Sans', 'MiSans', 'AlibabaPuHuiTi3', 'BrandDisplay', 'Hiragino Sans GB', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
+        body_stack = "'Plus Jakarta Sans', 'MiSans', 'AlibabaPuHuiTi3', 'BrandSans', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif"
+        num_stack = "'Plus Jakarta Sans', 'MiSans', 'AlibabaPuHuiTi3', 'BrandNumeric', 'Microsoft YaHei', sans-serif"
         mono_stack = "'JetBrains Mono', 'IBM Plex Mono', 'SFMono-Regular', Menlo, Consolas, monospace"
 
     return shared_faces, display_stack, body_stack, num_stack, mono_stack

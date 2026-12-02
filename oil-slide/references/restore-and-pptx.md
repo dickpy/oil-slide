@@ -92,7 +92,7 @@
 
 1. **零构建兼容 `file://` 与图标零 404**：内联全部 CSS/JS，内置 `<link rel="icon" href="data:,">`，禁止 `fetch()` 本地 JSON。
 2. **免费商用中英文字体库与 400–900 真实字重阶梯**：
-   - `deck_shell.py` 内置 5 套免费商用中英搭配（`theme.font_style`）：`"sans"`（阿里巴巴普惠体 3.0 + Plus Jakarta Sans）、`"tech"`（普惠体 3.0 + Space Grotesk + JetBrains Mono）、`"serif"`（思源宋体 Noto Serif SC 200–900 + Fraunces + IBM Plex Mono）、`"editorial"`（朱雀仿宋 + Instrument Serif + IBM Plex Mono）、`"poster"`（阿里妈妈数黑体 + 普惠体 3.0 + Space Grotesk/Syne）；
+   - `deck_shell.py` 内置 7 套免费商用开源中英搭配（`theme.font_style`）：`"sans"`（MiSans / 普惠体 3.0 + Plus Jakarta Sans）、`"tech"`（MiSans / 普惠体 3.0 + Space Grotesk + JetBrains Mono）、`"serif"`（思源宋体 Source Han Serif CN + Fraunces + IBM Plex Mono）、`"editorial"`（朱雀仿宋 + Instrument Serif + IBM Plex Mono）、`"poster"`（阿里妈妈数黑体 + MiSans + Syne / Space Grotesk）、`"kinetic"`（得意黑 Smiley Sans + Space Grotesk + MiSans）、`"wenkai"`（霞鹜文楷 LXGW WenKai + Plus Jakarta Sans）；
    - 页面 CSS 统一使用 `var(--font-display)` / `var(--font-sans)` / `var(--font-num)` / `var(--font-mono)`，大标题按原稿厚重度直接使用 `font-weight: 800` 或 `900`（不再受限于 macOS W6 半粗天花板），未装字体宿主回退时仍保证 `HiraginoSansGB-W6` 排在 `PingFangSC-Semibold` 之前；
    - 字体尺度与零漂移铁律（`1920×1080`）：**阶段二是忠实还原 `s1..sN.png`，不是重新设计**。优先对齐 `measure_slide_layout.py` 实测的 `headline_est_font_px`（±15%）、`hero_kpi_est_px`（±15%）与外边距，并按表达模式与参考图等比拉足字号与墨量：
      - **现场演讲 / 展示型**：页眉/页码 `22–28px`，二级标题与序号 `36–64px` 粗体，正文/列表/说明 `26–36px`（绝不写网页式 `14–18px` 小字），表头/图注 `22–28px`，大 KPI 数字 `140–260px`（`tabular-nums`）；无参考值时兜底：封面主标 `104–140px`、内容主标 `84–116px`、正文 `26–34px`；
