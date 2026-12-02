@@ -15,20 +15,23 @@
 
 ### 裁切与净板检查点
 
-1. **本地裁切常用命令（`scripts/crop_asset.py`，仅用于照片/截图/地图，默认 `--remove-bg blend` 自动溶入底色，渐变底色自动回退柔边羽化）**：
+1. **本地裁切常用命令（`scripts/crop_asset.py`，仅用于照片/截图/地图）**：
+   - **纯色统一底面优先用不透明底色融合**：画布是均匀单色时，优先 `--remove-bg none`（必要时配 `--fade-edge ... --matte-bg "#HEX"` 将羽化边缘合成到精确画布色，输出无透明通道 RGB 图），避免 Keynote / PowerPoint 合成半透明柔和阴影时出现锯齿色边；仅在渐变/肌理底图或跨元素叠加时保留透明 PNG/WebP（`--remove-bg blend` 或路径 2 透底素材）。
 ```text
-# 例 1：从 s4.png 裁出暗底人像并做底部 30% 渐隐融入 #0A0A0A
-<python> scripts/crop_asset.py --src assets/reference/s4.png --bbox 1160,120,620,860 --coord-space 1920x1080 --remove-bg none --fade-edge bottom:30 --out assets/crops/portrait.png --json
+# 例 1：纯色暗底人像底部 30% 柔边并合成到精确画布色 #0A0A0A（无 alpha 锯齿风险）
+<python> scripts/crop_asset.py --src assets/reference/s4.png --bbox 1160,120,620,860 --coord-space 1920x1080 --remove-bg none --fade-edge bottom:30 --matte-bg "#0A0A0A" --out assets/crops/portrait.jpg --json
 
 # 例 2：裁出对称胶囊形照片（上下等半径 stadium pill）
 <python> scripts/crop_asset.py --src assets/reference/s2.png --bbox 1080,180,540,720 --coord-space 1920x1080 --remove-bg none --mask pill --out assets/crops/hero-pill.png --json
 
-# 例 3：裁出独立物件照片并自动融合周围底色（默认 blend）
-<python> scripts/crop_asset.py --src assets/reference/s3.png --bbox 980,220,760,640 --coord-space 1920x1080 --remove-bg blend --out assets/crops/product.png --json
+# 例 3：渐变/肌理底上的独立物件照片（自动溶入周围底色保留透明通道）
+<python> scripts/crop_asset.py --src assets/reference/s3.png --bbox 980,220,760,640 --coord-space 1920x1080 --remove-bg blend --out assets/crops/product.webp --json
 ```
-2. **真透明底前景图生成**：`node scripts/oiloil-image.mjs image --prompt "<isolated 3D glass prism, zero text, centered>" --background transparent --size 1024x1024 --out assets/cutouts/prism.webp`（自定义宽高须为 16 的倍数；`--out *.webp`、`crop_asset.py --out *.webp` 与 `asset_sheet.py slice --format webp` 均原生支持透明 WebP，体积约为 PNG 的 1/10，且 `html_to_pptx.py` 编译 PPTX 时会自动转码为透明 PNG）。
+2. **真透明底前景图生成**：`node scripts/oiloil-image.mjs image --prompt "<isolated 3D glass prism, zero text, centered>" --background transparent --size 1024x1024 --out assets/cutouts/prism.webp`（自定义宽高须为 16 的倍数；`--out *.webp`、`crop_asset.py --out *.webp` 与 `asset_sheet.py slice --format webp` 均原生支持透明 WebP，体积约为 PNG 的 1/10，`html_to_pptx.py` 编译时保留透明图并自动将大体积不透明位图压为高质量 JPEG 以控制 `.pptx` 体积）。
 3. **满版净板重绘**：若参考图超过 `2 MiB`，先用 `scripts/prepare_plate.py prepare-ref` 压缩为 JPEG 再作 `--ref`；生成净板后必须亲自看图确认零幽灵残字或 Logo 印记。
-4. **出血贴边硬约束（禁止悬空硬切边）**：原图里触及画布上/下/左/右边缘而被截断的主体素材（或 `crop_asset.py` 返回的 `bleed_edges` / `anchor_css`），在 HTML 中必须用 `top: 0` / `bottom: 0` / `left: 0` / `right: 0` 贴死对应画布边；严禁等比缩小后悬浮在画布内部露出硬平切刀口（`verify_deck.py` 会以 `floating-bleed-cutout` 直接拦截）。
+4. **裁切边界与出血贴边纪律**：
+   - **清理裁切杂边**：每张裁切图入画前检查四边，确认未带入原参考图的页眉/页脚细线、邻列留白边条或残留字屑；若存在，向内收紧 `--bbox` 重裁或以 `object-fit: cover` 铺满相框。
+   - **禁止悬空硬切边**：被截断的主体边缘必须三选一——贴死对应画布边缘（`top/bottom/left/right: 0`，`verify_deck.py` 以 `floating-bleed-cutout` 拦截悬空刀口）、收进显式 CSS 边框/相框（`html_to_pptx.py` 自动保留 `<img>` 的原生 PPTX 边框），或用 `--fade-edge`（纯色底加 `--matte-bg`）自然溶出。
 
 ## 二、先量测像素坐标骨架（`scripts/measure_slide_layout.py`）
 
@@ -99,7 +102,10 @@
      - **脱手传阅 / 管理咨询 / 数据报告型**：Action Title `42–58px` 粗体、单行副标 `22–26px`、模块小标 `24–30px`、正文/要点/数据表格 `17–24px`、坐标轴与底部来源 `13–16px`；
      - **通用锁定**：**逐字锁死文案**（不凭空加删行），**锁死色值与分隔线粗细**（不把黑字改橙或把实线淡化成浅灰），**锁死图表包围盒高度与点/柱密度**（视觉非背景墨量比 `ink_parity.nonbg_ratio` 保持在 `0.80–1.20`）。
 3. **无黑边无缝视口缩放、分页打印与触屏翻页**：`html, body` 动态同步当前页 `data-bg`（零黑边、零阴影）；`.deck-stage` 锁定 `position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px;` 并用 JS `fitStage()` 做 `translate(-50%, -50%) scale(Math.min(innerWidth/1920, innerHeight/1080))`；`?slide=1..N` 自动激活 `body.capture-mode` 隐藏控件与触屏热区；内置 `@media print`（`@page { size: 1920px 1080px; margin: 0; }`，自动展开全页、解除缩放并按页分页，浏览器直接打印/另存 PDF 即为标准 16:9 演示稿）以及触屏设备的左右隐形点击翻页热区与左右滑动翻页（桌面精细指针下自动隐藏热区）。
-4. **PPTX 友好 DOM 约定**：全部文字保持真实 HTML 文本（不栅格化），卡片、细线、强调竖条使用清晰 CSS `background` / `border` / `border-left` / `border-radius`，确保 `html_to_pptx.py` 1:1 转为原生对象。
+4. **跨端字体、字距与数据一致性纪律**：
+   - **PPTX 友好 DOM**：全部文字保持真实 HTML 文本（不栅格化），卡片、细线、强调竖条与 `<img>` 边框使用清晰 CSS `background` / `border` / `border-left` / `border-radius`，由 `html_to_pptx.py` 1:1 转为原生对象与图片边框。
+   - **粗体字宽与字距克制**：导出 `.pptx` 时，无衬线 `font-weight >= 800` 会映射为更宽的跨平台粗体（`Arial Black`），`600–700` 映射为 `Helvetica Neue` / `Microsoft YaHei`。大标题与宽数字容器需预留字宽余量，**粗体英文大标与 KPI 数字默认 `letter-spacing: 0`**（避免负字距在跨渲染器下引起相邻字母或货币符号粘连）。
+   - **图表几何与文案口径一致**：柱长、时间轴跨度、热力色阶与网格列宽必须由所标数值按统一比例算出；标题断言、指标口径、分母和单位须与同页图表/表格一致，避免同页混用矛盾来源措辞（如标题写「权威实测」而页脚注「示例数据」）；若页内放置二维码等可扫描交互图形，须生成真实可解码图形而非装饰网格。
 5. **克制动效与一镜到底双端协议（HTML + 原生 PPTX 同源）**：
    - `theme.motion` 默认 `"none"`（纯静态，不加任何入场与转场）；用户明确要动画时才设 `"refined"`（克制）或 `"cinematic"`（发布会节奏）；单页片段可选 `transition`（`"auto"|"none"|"fade"|"push"|"morph"`）与 `transition_dur`（ms）。
    - **一镜到底（Morph）**：整套 10–15 页只在 **1–3 处核心转折**使用；在前后相邻两页的 **1–3 个锚点元素**（主视觉图、大号 KPI、核心卡片/短标题）上标记相同 `data-morph-id="hero-card"`，HTML 端执行零克隆 3 层 FLIP 平滑插值，PPTX 端自动生成 `!!hero-card` 命名配对与 `<p159:morph option="byObject"/>`（附 `<mc:Fallback><p:fade/></mc:Fallback>`）。**严禁**对长段正文段落加 `data-morph-id`。
@@ -130,14 +136,14 @@
 
 ### 2. 按需编译 100% 原生 `.pptx` 与单次终审
 
-仅当用户需要 `.pptx` 文件时，才调用通用 DOM 编译器 `scripts/html_to_pptx.py`（直接解析任意自由布局 `web/index.html` 的真实 DOM 几何、层级与行内 run，按 `0.5 pt/px` 与 `6350 EMU/px` 写入 `<a:latin>` + `<a:ea>` 原生文本框与单边细线矩形；自动将 `.slide` 单张背景图、复合渐变底与底层满版 `<img>` 写入锁定原生 `<p:bg><p:bgPr><a:blipFill>` 并自动按 SHA-1 去重；自动将 WEBP/AVIF 等非常规位图转码为带透明通道 PNG 防止 `python-pptx` 报错；自动以 2× DPR 透明 PNG 高保真保留旋转/斜切装饰图形），再执行**单次**双端并排核验：
+仅当用户需要 `.pptx` 文件时，才调用通用 DOM 编译器 `scripts/html_to_pptx.py`（直接解析任意自由布局 `web/index.html` 的真实 DOM 几何、层级与行内 run，按 `0.5 pt/px` 与 `6350 EMU/px` 写入 `<a:latin>` + `<a:ea>` 原生文本框、单边细线矩形与 `<img>` 原生边框；导出前强制所有 `<img>` 急加载并解码，防止 `<p:pic>` 遗漏；自动将 `.slide` 单张背景图、复合渐变底与底层满版 `<img>` 写入锁定原生 `<p:bg><p:bgPr><a:blipFill>` 并按 SHA-1 去重；透明图保留无损 PNG，大体积不透明图自动压为高质量 JPEG 控制文件体积；自动以 2× DPR 透明 PNG 保留旋转/斜切装饰图形），再执行**单次**双端并排核验：
 
 ```text
 <python> scripts/html_to_pptx.py --html web/index.html --out dist/deck.pptx --audit
 <python> scripts/verify_deck.py --html web/index.html --pptx dist/deck.pptx --ref-dir assets/reference --out-dir verify --json
 ```
 
-用看图能力核对 `verify/compare-html-vs-pptx.png`，确认无意外折行、无字重退化、无图形错位。
+`verify_deck.py` 同时校验 HTML 可见 `<img>` 与 PPTX `<p:pic>` 数量一致（缺失图片以 `pptx-missing-image` 直接阻断），并对 `Arial Black` 字宽漂移风险、非常规字体回退及 `> 15 MB` 过大 `.pptx` 输出预警。用看图能力核对 `verify/compare-html-vs-pptx.png`，确认无意外折行、无字距粘连、无阴影色边、无图形错位。
 
 ## 五、高频还原踩坑对照表
 
@@ -147,5 +153,7 @@
 | 中间微调阶段每次等 15–30 秒 | 每轮 HTML 修改都触发 LibreOffice `.pptx` 渲染 | HTML 精修全程传 `--skip-pptx`，仅终稿按需跑一次 `html_to_pptx.py` + 终审 |
 | macOS 无头浏览器中文标题字重异常 | `PingFangSC-Semibold` 排在 `HiraginoSansGB-W6` 前，或宋体字重绑定缺失 | 使用 `deck_shell.py` 内置 `@font-face` 顺序（无衬线 `HiraginoSansGB-W6` 在先，衬线按 `400–600` 常规/中等字重渲染） |
 | 还原后坐标、配色或字高偏离参考图 | 凭肉眼估测 1K 原图像素 | 先跑 `scripts/measure_slide_layout.py` 读取 `1920×1080` 实测骨架与色值 |
+| PPTX 中软阴影边缘发灰或出现锯齿色边 | 纯色画布上使用了半透明 alpha 抠图 | 改用 `crop_asset.py --remove-bg none --fade-edge ... --matte-bg "#HEX"` 输出精确匹配底色的不透明图 |
+| PPTX 大标或大数字出现字距粘连/意外换行 | 粗体设了负 `letter-spacing` 或 `>= 800` 映射 `Arial Black` 变宽 | 粗体大标与 KPI 设 `letter-spacing: 0`，或改用 `font-weight: 700` 并预留行宽 |
 | PPTX 字号或坐标整体放大 1.5 倍 | 误用 96 DPI 的 `0.75 pt/px` | 统一使用 `0.5 pt/px` 与 `6350 EMU/px`（`html_to_pptx.py` 已内建） |
 | Keynote/PowerPoint 中文换行跑偏 | 仅写 `<a:latin>` 缺 `<a:ea>` | 同步写入 `<a:ea>` 并设 `margin=0` |

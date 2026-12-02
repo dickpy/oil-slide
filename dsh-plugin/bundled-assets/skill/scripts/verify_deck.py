@@ -748,25 +748,47 @@ def capture_html_slides(
                         can_fast_switch = False
 
                 page.evaluate(
-                    """async () => {
+                    """async (targetIdx) => {
                         if (document.fonts && document.fonts.ready) {
                             await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]);
                         }
-                        const imgs = Array.from(document.images || []);
-                        await Promise.all(imgs.map(img => {
-                            if (img.complete) return Promise.resolve();
-                            return new Promise(res => {
-                                const done = () => res();
-                                img.addEventListener('load', done, { once: true });
-                                img.addEventListener('error', done, { once: true });
-                                setTimeout(done, 4000);
-                            });
+                        const activeSlide =
+                            document.querySelector(`.slide[data-slide="${targetIdx}"]`) ||
+                            document.querySelector(`[data-slide="${targetIdx}"]`) ||
+                            document.querySelector('.slide.is-active, .slide.active');
+                        const slideImgs = activeSlide ? Array.from(activeSlide.querySelectorAll('img')) : [];
+                        const docImgs = Array.from(document.images || []);
+                        const imgs = Array.from(new Set([...slideImgs, ...docImgs]));
+                        await Promise.all(imgs.map(async (img) => {
+                            try {
+                                if (img.loading === 'lazy' || img.getAttribute('loading') === 'lazy') {
+                                    img.loading = 'eager';
+                                    img.setAttribute('loading', 'eager');
+                                }
+                                img.decoding = 'sync';
+                                const rawSrc = img.getAttribute('src') || '';
+                                if (img.complete && img.naturalWidth === 0 && rawSrc) {
+                                    img.src = img.currentSrc || rawSrc;
+                                }
+                                if (!img.complete || img.naturalWidth === 0) {
+                                    await new Promise(res => {
+                                        const done = () => res();
+                                        img.addEventListener('load', done, { once: true });
+                                        img.addEventListener('error', done, { once: true });
+                                        setTimeout(done, 5000);
+                                    });
+                                }
+                                if (img.complete && img.naturalWidth > 0 && typeof img.decode === 'function') {
+                                    await Promise.race([img.decode().catch(() => {}), new Promise(r => setTimeout(r, 2500))]);
+                                }
+                            } catch (_) {}
                         }));
                         await Promise.race([
                             new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
                             new Promise(r => setTimeout(r, 500)),
                         ]);
-                    }"""
+                    }""",
+                    idx,
                 )
 
                 metrics = page.evaluate(
@@ -935,6 +957,32 @@ def capture_html_slides(
                         const allImgSrcs = Array.from(rootNode.querySelectorAll('img')).map(
                             img => img.getAttribute('src') || ''
                         );
+                        let allVisibleImgCount = 0;
+                        let fullBleedImgCount = 0;
+                        const isHiddenImgTree = (el) => {
+                            let cur = el;
+                            while (cur && cur !== rootNode.parentElement) {
+                                const ccs = getComputedStyle(cur);
+                                if (ccs.display === 'none' || ccs.visibility === 'hidden' || parseFloat(ccs.opacity || '1') <= 0.01) {
+                                    return true;
+                                }
+                                if (cur === rootNode) break;
+                                cur = cur.parentElement;
+                            }
+                            return false;
+                        };
+                        for (const img of Array.from(rootNode.querySelectorAll('img'))) {
+                            if (img.hasAttribute('data-export-ignore')) continue;
+                            if (isHiddenImgTree(img)) continue;
+                            if (!img.complete || img.naturalWidth <= 0) continue;
+                            const ir = img.getBoundingClientRect();
+                            if (ir.width <= 1 || ir.height <= 1) continue;
+                            if (ir.right <= 0.5 || ir.left >= window.innerWidth - 0.5 || ir.bottom <= 0.5 || ir.top >= window.innerHeight - 0.5) continue;
+                            allVisibleImgCount++;
+                            if (ir.left <= 2 && ir.top <= 2 && ir.width >= window.innerWidth - 4 && ir.height >= window.innerHeight - 4) {
+                                fullBleedImgCount++;
+                            }
+                        }
                         const domTextLen = (() => {
                             const clone = rootNode.cloneNode(true);
                             clone.querySelectorAll('script, style, #nav, .deck-nav, .slide-nav, .nav-controls, .controls, .nav-pill, .page-num, .slide-num, .slide-index').forEach(el => el.remove());
@@ -1296,6 +1344,8 @@ def capture_html_slides(
                             overflowY: docEl.scrollHeight > window.innerHeight,
                             brokenImages: imgs.filter(i => !i.complete || i.naturalWidth === 0),
                             imageCount: imgs.length,
+                            allVisibleImgCount,
+                            fullBleedImgCount,
                             visibleImages,
                             visibleTextBoxes,
                             visualCards,
@@ -1837,6 +1887,42 @@ def _rgb_hex(fill: Any) -> str | None:
     return None
 
 
+PPTX_SIZE_WARNING_BYTES = 15 * 1024 * 1024
+
+_CROSS_PLATFORM_SAFE_FONTS = {
+    "arial",
+    "arial black",
+    "calibri",
+    "cambria",
+    "consolas",
+    "courier new",
+    "dejavu sans",
+    "dejavu serif",
+    "georgia",
+    "helvetica",
+    "helvetica neue",
+    "hiragino sans gb",
+    "liberation sans",
+    "liberation serif",
+    "menlo",
+    "microsoft yahei",
+    "noto sans",
+    "noto serif",
+    "pingfang sc",
+    "segoe ui",
+    "simhei",
+    "simsun",
+    "songti sc",
+    "source han sans",
+    "source han serif",
+    "stsongti-sc-black",
+    "tahoma",
+    "times new roman",
+    "trebuchet ms",
+    "verdana",
+}
+
+
 def audit_pptx(
     pptx_path: Path,
     spec_path: Path | None = None,
@@ -1845,13 +1931,17 @@ def audit_pptx(
 ) -> dict[str, Any]:
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from pptx.oxml.ns import qn
 
     if not pptx_path.is_file():
-        return {"ok": False, "error": f"Missing PPTX file: {pptx_path}", "issues": [f"Missing {pptx_path}"]}
+        return {"ok": False, "error": f"Missing PPTX file: {pptx_path}", "issues": [f"Missing {pptx_path}"], "warnings": []}
 
     spec: dict[str, Any] = {}
     if spec_path and spec_path.is_file():
         spec = json.loads(spec_path.read_text(encoding="utf-8"))
+
+    pptx_bytes = pptx_path.stat().st_size
+    pptx_size_mb = round(pptx_bytes / (1024.0 * 1024.0), 2)
 
     prs = Presentation(str(pptx_path))
     width_in = prs.slide_width.inches
@@ -1873,6 +1963,12 @@ def audit_pptx(
     ratio_ok = any(abs(actual_ratio - tr) < 0.02 for tr, _ in target_ratios)
 
     issues: list[str] = []
+    warnings: list[str] = []
+    if pptx_bytes > PPTX_SIZE_WARNING_BYTES:
+        warnings.append(
+            f"pptx-file-size — PPTX is {pptx_size_mb:.2f} MB (> 15 MB); "
+            "compress large opaque images to JPEG or inspect embedded PNG assets."
+        )
     if not ratio_ok:
         expected_lbl = target_ratios[0][1] if len(target_ratios) == 1 else "16:9 / 3:4 / 9:16 / 1:1"
         issues.append(f"Slide ratio {width_in:.3f}x{height_in:.3f} in is not {expected_lbl}")
@@ -1884,6 +1980,8 @@ def audit_pptx(
         issues.append("PPTX contains 0 slides")
 
     slides_report: list[dict[str, Any]] = []
+    arial_black_slides: list[int] = []
+    nonstandard_fonts: set[str] = set()
     for s_idx, slide in enumerate(prs.slides, start=1):
         slide_spec = spec_slides[s_idx - 1] if s_idx <= len(spec_slides) else {}
         tier = str(slide_spec.get("tier", "")).upper()
@@ -1897,18 +1995,37 @@ def audit_pptx(
         fill_counts: dict[str, int] = {}
         tile_candidates: list[tuple[float, float, str]] = []
 
+        bg_el = slide._element.cSld.find(qn("p:bg"))
+        has_picture_bg = bool(bg_el is not None and bg_el.find(".//" + qn("a:blip")) is not None)
+
+        def _collect_tf_fonts(tf: Any) -> None:
+            for para in tf.paragraphs:
+                if para.font and para.font.name:
+                    fonts.add(para.font.name)
+                for run in para.runs:
+                    if run.font and run.font.name:
+                        fonts.add(run.font.name)
+                    r_pr = run._r.find(qn("a:rPr"))
+                    if r_pr is not None:
+                        latin_el = r_pr.find(qn("a:latin"))
+                        if latin_el is not None and latin_el.get("typeface"):
+                            fonts.add(str(latin_el.get("typeface")))
+
         for shape in slide.shapes:
-            if shape.has_text_frame:
+            if shape.has_table:
+                for row in shape.table.rows:
+                    for cell in row.cells:
+                        ctxt = cell.text_frame.text.strip()
+                        if ctxt:
+                            text_shapes += 1
+                            non_empty_texts.append(ctxt[:60])
+                        _collect_tf_fonts(cell.text_frame)
+            elif shape.has_text_frame:
                 txt = shape.text_frame.text.strip()
                 if txt:
                     text_shapes += 1
                     non_empty_texts.append(txt[:60])
-                for para in shape.text_frame.paragraphs:
-                    if para.font and para.font.name:
-                        fonts.add(para.font.name)
-                    for run in para.runs:
-                        if run.font and run.font.name:
-                            fonts.add(run.font.name)
+                _collect_tf_fonts(shape.text_frame)
 
             if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
                 blob = shape.image.blob
@@ -1935,6 +2052,14 @@ def audit_pptx(
                     if 0.25 <= w_in <= 2.5 and 0.25 <= h_in <= 2.5:
                         tile_candidates.append((round(shape.top.inches, 3), round(shape.left.inches, 3), hex_c))
 
+        for fname in fonts:
+            fl = fname.strip().lower()
+            if fl == "arial black":
+                if s_idx not in arial_black_slides:
+                    arial_black_slides.append(s_idx)
+            elif fl and fl not in _CROSS_PLATFORM_SAFE_FONTS and not fl.startswith("+"):
+                nonstandard_fonts.add(fname)
+
         if text_shapes == 0:
             issues.append(f"Slide {s_idx}: no editable non-empty text frames")
 
@@ -1942,7 +2067,9 @@ def audit_pptx(
         if tier == "T1" or slide_type == "cover_t1" or (
             isinstance(slide_spec.get("background"), dict) and slide_spec["background"].get("plate")
         ):
-            if not any(p["width_in"] >= width_in * 0.75 and p["height_in"] >= height_in * 0.73 for p in pictures):
+            if not has_picture_bg and not any(
+                p["width_in"] >= width_in * 0.75 and p["height_in"] >= height_in * 0.73 for p in pictures
+            ):
                 issues.append(f"Slide {s_idx} (T1): missing full-bleed background plate image")
 
         # T3 proportion grid check when spec defines a grid
@@ -2006,20 +2133,92 @@ def audit_pptx(
                 "editable_text_frames": text_shapes,
                 "auto_shapes": auto_shapes,
                 "fill_counts": fill_counts,
+                "has_picture_bg": has_picture_bg,
+                "pictures_count": len(pictures),
                 "pictures": pictures,
                 "fonts": sorted(fonts),
                 "sample_texts": non_empty_texts[:6],
             }
         )
 
+    if arial_black_slides:
+        sl_lbl = ", ".join(f"s{n}" for n in arial_black_slides)
+        warnings.append(
+            f"pptx-heavy-font-widening — Slide(s) {sl_lbl} use 'Arial Black' (mapped from font-weight >= 800), "
+            "which renders wider than web sans fonts in Keynote/PowerPoint; verify headline wraps or use weight 700."
+        )
+    if nonstandard_fonts:
+        f_lbl = ", ".join(sorted(nonstandard_fonts)[:6])
+        warnings.append(
+            f"pptx-nonstandard-font — Font(s) [{f_lbl}] may fall back on systems without local installation; "
+            "verify Keynote/PowerPoint line wraps."
+        )
+
     return {
         "ok": len(issues) == 0,
         "pptx_path": str(pptx_path),
+        "pptx_bytes": pptx_bytes,
+        "pptx_size_mb": pptx_size_mb,
         "dimensions_in": [round(width_in, 4), round(height_in, 4)],
         "slide_count": len(prs.slides),
         "issues": issues,
+        "warnings": warnings,
         "slides": slides_report,
     }
+
+
+def check_html_pptx_image_parity(
+    html_rep: dict[str, Any] | None,
+    pptx_audit: dict[str, Any] | None,
+) -> list[str]:
+    """Fail if any PPTX slide drops a visible HTML <img> element during export."""
+    if not isinstance(html_rep, dict) or not isinstance(pptx_audit, dict):
+        return []
+    pptx_by_slide = {
+        int(s["slide"]): s
+        for s in (pptx_audit.get("slides") or [])
+        if isinstance(s, dict) and isinstance(s.get("slide"), int)
+    }
+    parity_issues: list[str] = []
+    for h_slide in (html_rep.get("slides") or []):
+        if not isinstance(h_slide, dict) or not isinstance(h_slide.get("slide"), int):
+            continue
+        s_idx = int(h_slide["slide"])
+        p_slide = pptx_by_slide.get(s_idx)
+        if p_slide is None:
+            continue
+        metrics = h_slide.get("metrics") or {}
+        if "allVisibleImgCount" in metrics:
+            html_img_count = int(metrics.get("allVisibleImgCount") or 0)
+            full_bleed_count = int(metrics.get("fullBleedImgCount") or 0)
+        else:
+            vis_imgs = metrics.get("visibleImages") or []
+            html_img_count = len(vis_imgs)
+            cw = int(html_rep.get("width") or 1920)
+            ch = int(html_rep.get("height") or 1080)
+            full_bleed_count = sum(
+                1
+                for im in vis_imgs
+                if int(im.get("x") or 0) <= 2
+                and int(im.get("y") or 0) <= 2
+                and int(im.get("w") or 0) >= cw - 4
+                and int(im.get("h") or 0) >= ch - 4
+            )
+        has_pic_bg = bool(p_slide.get("has_picture_bg"))
+        pptx_pic_count = int(
+            p_slide["pictures_count"]
+            if "pictures_count" in p_slide
+            else len(p_slide.get("pictures") or [])
+        )
+        promoted_bg_imgs = min(1, full_bleed_count) if has_pic_bg else 0
+        expected_min_pics = max(0, html_img_count - promoted_bg_imgs)
+        if pptx_pic_count < expected_min_pics:
+            parity_issues.append(
+                f"Slide {s_idx}: pptx-missing-image — HTML renders {html_img_count} visible <img> element(s) "
+                f"(expected >= {expected_min_pics} native PPTX <p:pic> shape(s)), "
+                f"but PPTX slide contains only {pptx_pic_count}."
+            )
+    return parity_issues
 
 
 def _load_font(size: int) -> Any:
@@ -2321,23 +2520,38 @@ def _get_zone_bg_and_masks(
 
 
 def _split_merged_bands(rc: list[int], raw_bands: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    out: list[tuple[int, int]] = []
-    for s, e in raw_bands:
-        span = e - s
-        if 42 < span <= 115:
-            mid0 = s + int(span * 0.25)
-            mid1 = s + int(span * 0.75)
-            if mid1 > mid0:
-                min_idx = min(range(mid0, mid1), key=lambda k: rc[k])
-                peak = max(rc[s:e])
-                if rc[min_idx] <= peak * 0.38:
-                    if min_idx - s >= 4:
-                        out.append((s, min_idx))
-                    if e - (min_idx + 1) >= 4:
-                        out.append((min_idx + 1, e))
-                    continue
-        out.append((s, e))
-    return out
+    queue = list(raw_bands)
+    for _ in range(3):
+        next_bands: list[tuple[int, int]] = []
+        changed = False
+        for s, e in queue:
+            span = e - s
+            if 26 <= span <= 130:
+                mid0 = s + max(6, int(span * 0.25))
+                mid1 = e - max(6, int(span * 0.25))
+                if mid1 > mid0:
+                    min_idx = min(range(mid0, mid1), key=lambda k: rc[k])
+                    peak = max(rc[s:e])
+                    left_peak = max(rc[s:min_idx]) if min_idx > s else 0
+                    right_peak = max(rc[min_idx + 1 : e]) if min_idx + 1 < e else 0
+                    valley_cap = 0.38 if span > 42 else 0.26
+                    if (
+                        peak > 0
+                        and rc[min_idx] <= peak * valley_cap
+                        and left_peak >= peak * 0.45
+                        and right_peak >= peak * 0.45
+                        and (min_idx - s) >= 6
+                        and (e - (min_idx + 1)) >= 6
+                    ):
+                        next_bands.append((s, min_idx))
+                        next_bands.append((min_idx + 1, e))
+                        changed = True
+                        continue
+            next_bands.append((s, e))
+        queue = next_bands
+        if not changed:
+            break
+    return queue
 
 
 def _measure_window_headline(
@@ -2411,6 +2625,8 @@ def _measure_window_headline(
     return {
         "med_h": med_h,
         "max_h": tallest_h,
+        "line_count": len(cluster),
+        "box_h": (cy1 - cy0) * msl.SCALE,
         "line_den": line_den,
         "box_den": box_den,
         "bimodal": bimodal_avg,
@@ -2631,9 +2847,20 @@ def evaluate_slide_fidelity(
             hr = hh["med_h"] / max(1, rh["med_h"])
             mhr = hh["max_h"] / max(1, rh["max_h"])
             h_ratio = round(min(hr, mhr), 3)
+            r_lines = int(rh.get("line_count") or 1)
+            h_lines = int(hh.get("line_count") or 1)
+            r_box_h = max(1, int(rh.get("box_h") or rh["max_h"]))
+            h_box_h = max(1, int(hh.get("box_h") or hh["max_h"]))
+            box_h_ratio = round(h_box_h / float(r_box_h), 3)
+            # When the reference raster merges a multi-line headline into fewer detected bands than
+            # cleanly separated HTML lines of the same total block height, evaluate against total block height
+            # rather than falsely comparing 1 HTML line against 2 merged reference lines.
+            if h_lines > r_lines and box_h_ratio >= HEADLINE_HEIGHT_RATIO_MIN and h_ratio < HEADLINE_HEIGHT_RATIO_MIN:
+                h_ratio = round(min(1.0, box_h_ratio), 3)
             r_box = (rh["x0"], rh["y0"], rh["x1"], rh["y1"])
+            h_box = (hh["x0"], hh["y0"], hh["x1"], hh["y1"])
             r_nd = _native_headline_ink_density(r_rgb, rh["bg_rgb"], rh["pol"], r_box, canvas_w=canvas_w, canvas_h=canvas_h)
-            h_nd = _native_headline_ink_density(h_rgb, hh["bg_rgb"], hh["pol"], r_box, canvas_w=canvas_w, canvas_h=canvas_h)
+            h_nd = _native_headline_ink_density(h_rgb, hh["bg_rgb"], hh["pol"], h_box, canvas_w=canvas_w, canvas_h=canvas_h)
             den_ratio = round(h_nd / max(1e-6, r_nd), 3) if r_nd > 0 else 1.0
             est_px = int(min(180, max(32, round(rh["max_h"] * 1.12))))
             metrics["headline"] = {
@@ -2642,6 +2869,9 @@ def evaluate_slide_fidelity(
                 "html_height_px": hh["max_h"],
                 "ref_med_height_px": rh["med_h"],
                 "html_med_height_px": hh["med_h"],
+                "ref_line_count": r_lines,
+                "html_line_count": h_lines,
+                "box_height_ratio": box_h_ratio,
                 "height_ratio": h_ratio,
                 "ref_ink_density": round(r_nd, 4),
                 "html_ink_density": round(h_nd, 4),
@@ -2968,6 +3198,11 @@ def main() -> int:
 
     if args.pptx and not args.skip_pptx:
         audit = audit_pptx(args.pptx, args.spec, expected_width=cap_w, expected_height=cap_h)
+        if "html" in report:
+            parity_issues = check_html_pptx_image_parity(report.get("html"), audit)
+            if parity_issues:
+                audit.setdefault("issues", []).extend(parity_issues)
+                audit["ok"] = False
         report["pptx_audit"] = audit
         if not audit.get("ok"):
             all_ok = False
@@ -3031,6 +3266,9 @@ def main() -> int:
                     print(f"  ISSUE: {err}", file=sys.stderr)
             for ferr in fidelity_issues:
                 print(f"  FIDELITY_ISSUE: {ferr}", file=sys.stderr)
+        for src_key in ("html", "pptx_audit"):
+            for warn in report.get(src_key, {}).get("warnings", []):
+                print(f"  WARNING: {warn}", file=sys.stderr)
     return 0 if all_ok else 1
 
 

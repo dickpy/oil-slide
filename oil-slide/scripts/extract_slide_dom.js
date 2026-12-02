@@ -232,6 +232,7 @@
     };
 
     const items = [];
+    const droppedImages = [];
     let domOrder = 0;
     let fullBleedImgCount = 0;
 
@@ -372,42 +373,83 @@
         }
 
         if (tag === 'IMG') {
-          if (isVisibleRect(r) && el.complete && el.naturalWidth > 0) {
-            const tf = parseTransformInfo(cs);
-            const radiusPx = parseRadiusPx(cs, r.w, r.h);
-            const natRatio = el.naturalWidth / Math.max(1, el.naturalHeight);
-            const boxRatio = r.w / Math.max(1, r.h);
-            const ratioMismatch = Math.abs(natRatio - boxRatio) / Math.max(natRatio, boxRatio) > 0.025;
-            const hasFilter = cs.filter && cs.filter !== 'none';
-            const hasClip = (cs.clipPath && cs.clipPath !== 'none') || isClippedByAncestor(el, r);
-            const needsCapture = Boolean(
-              tf.hasTransform ||
-              radiusPx >= 1.5 ||
-              ratioMismatch ||
-              hasFilter ||
-              hasClip ||
-              effOpacity < 0.99 ||
-              (cs.objectFit === 'cover' && ratioMismatch) ||
-              (r.x < -1 || r.y < -1 || r.x + r.w > canvasW + 1 || r.y + r.h > canvasH + 1)
-            );
-            const isFullBleedImg = (
-              r.x <= 2 && r.y <= 2 && r.w >= canvasW - 4 && r.h >= canvasH - 4
-            );
-            if (isFullBleedImg) fullBleedImgCount++;
-            const cid = (needsCapture || isFullBleedImg) ? tagForCapture(el) : null;
-            items.push({
-              kind: 'img',
-              captureId: cid,
-              src: el.currentSrc || el.getAttribute('src') || '',
-              naturalWidth: el.naturalWidth,
-              naturalHeight: el.naturalHeight,
-              opacity: effOpacity,
-              rect: r,
-              needsCapture,
-              stackPath,
-              domOrder: ++domOrder,
-              motion,
-            });
+          if (isVisibleRect(r)) {
+            if (el.complete && el.naturalWidth > 0) {
+              const tf = parseTransformInfo(cs);
+              const radiusPx = parseRadiusPx(cs, r.w, r.h);
+              const bt = cs.borderTopStyle !== 'none' ? (parseFloat(cs.borderTopWidth) || 0) : 0;
+              const br = cs.borderRightStyle !== 'none' ? (parseFloat(cs.borderRightWidth) || 0) : 0;
+              const bb = cs.borderBottomStyle !== 'none' ? (parseFloat(cs.borderBottomWidth) || 0) : 0;
+              const bl = cs.borderLeftStyle !== 'none' ? (parseFloat(cs.borderLeftWidth) || 0) : 0;
+              const btc = cs.borderTopColor;
+              const brc = cs.borderRightColor;
+              const bbc = cs.borderBottomColor;
+              const blc = cs.borderLeftColor;
+              const hasAnyBorder = (
+                (bt > 0.1 && parseAlpha(btc) * effOpacity > 0.01) ||
+                (br > 0.1 && parseAlpha(brc) * effOpacity > 0.01) ||
+                (bb > 0.1 && parseAlpha(bbc) * effOpacity > 0.01) ||
+                (bl > 0.1 && parseAlpha(blc) * effOpacity > 0.01)
+              );
+              const contentW = Math.max(1, r.w - bl - br);
+              const contentH = Math.max(1, r.h - bt - bb);
+              const natRatio = el.naturalWidth / Math.max(1, el.naturalHeight);
+              const boxRatio = contentW / contentH;
+              const ratioMismatch = Math.abs(natRatio - boxRatio) / Math.max(natRatio, boxRatio) > 0.025;
+              const hasFilter = cs.filter && cs.filter !== 'none';
+              const hasClip = (cs.clipPath && cs.clipPath !== 'none') || isClippedByAncestor(el, r);
+              const needsCapture = Boolean(
+                tf.hasTransform ||
+                radiusPx >= 1.5 ||
+                ratioMismatch ||
+                hasFilter ||
+                hasClip ||
+                effOpacity < 0.99 ||
+                (cs.objectFit === 'cover' && ratioMismatch) ||
+                (r.x < -1 || r.y < -1 || r.x + r.w > canvasW + 1 || r.y + r.h > canvasH + 1)
+              );
+              const isFullBleedImg = (
+                r.x <= 2 && r.y <= 2 && r.w >= canvasW - 4 && r.h >= canvasH - 4
+              );
+              if (isFullBleedImg) fullBleedImgCount++;
+              const cid = (needsCapture || isFullBleedImg) ? tagForCapture(el) : null;
+              const imgItem = {
+                kind: 'img',
+                captureId: cid,
+                src: el.currentSrc || el.getAttribute('src') || '',
+                naturalWidth: el.naturalWidth,
+                naturalHeight: el.naturalHeight,
+                opacity: effOpacity,
+                rect: r,
+                needsCapture,
+                stackPath,
+                domOrder: ++domOrder,
+                motion,
+              };
+              if (hasAnyBorder) {
+                imgItem.borders = {
+                  top: [bt, btc],
+                  right: [br, brc],
+                  bottom: [bb, bbc],
+                  left: [bl, blc],
+                };
+                imgItem.borderStyles = {
+                  top: cs.borderTopStyle || 'solid',
+                  right: cs.borderRightStyle || 'solid',
+                  bottom: cs.borderBottomStyle || 'solid',
+                  left: cs.borderLeftStyle || 'solid',
+                };
+              }
+              items.push(imgItem);
+            } else {
+              droppedImages.push({
+                src: el.currentSrc || el.getAttribute('src') || '',
+                complete: Boolean(el.complete),
+                naturalWidth: Number(el.naturalWidth || 0),
+                naturalHeight: Number(el.naturalHeight || 0),
+                rect: r,
+              });
+            }
           }
           continue;
         }
@@ -955,6 +997,7 @@
       hasVisibleText,
       items,
       captureRequests,
+      droppedImages,
     };
   }
 

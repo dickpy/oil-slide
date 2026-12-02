@@ -1422,6 +1422,16 @@ def detect_residual_crop_text(img: Image.Image) -> dict[str, Any]:
     }
 
 
+def _parse_hex_rgb(raw: str) -> tuple[int, int, int]:
+    """Parse '#RGB' or '#RRGGBB' (with or without leading '#') into an (R, G, B) tuple."""
+    s = str(raw or "").strip().lstrip("#")
+    if len(s) == 3 and all(c in "0123456789abcdefABCDEF" for c in s):
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6 or not all(c in "0123456789abcdefABCDEF" for c in s):
+        raise ValueError(f"Invalid --matte-bg hex color {raw!r}; expected '#RRGGBB' or '#RGB'")
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+
+
 def crop_asset(
     src_path: Path | str,
     bbox: str | list[float] | tuple[float, ...],
@@ -1432,10 +1442,11 @@ def crop_asset(
     mask: str = "rect",
     remove_bg: str = "none",
     fade_edge: str | None = None,
+    matte_bg: str | None = None,
     output_format: str = "auto",
     quality: int = 88,
 ) -> dict[str, Any]:
-    """Crop a region from a reference image and save as PNG or WebP with optional mask/bg-removal/edge-fade."""
+    """Crop a region from a reference image and save as PNG, WebP, or opaque JPEG with optional mask/bg-removal/edge-fade/matte."""
     src_abs = Path(src_path).resolve()
     if not src_abs.is_file():
         raise FileNotFoundError(f"Source image not found: {src_abs}")
@@ -1443,12 +1454,21 @@ def crop_asset(
     bbox_tuple = parse_bbox(bbox)
     out_abs = Path(out_path).resolve()
     fmt_tok = (output_format or "auto").strip().lower()
-    if fmt_tok not in ("auto", "png", "webp"):
-        raise ValueError(f"Unsupported output format: {output_format!r} (expected auto|png|webp)")
-    use_webp = fmt_tok == "webp" or (fmt_tok == "auto" and out_abs.suffix.lower() == ".webp")
-    if use_webp and out_abs.suffix.lower() != ".webp":
+    if fmt_tok == "jpeg":
+        fmt_tok = "jpg"
+    if fmt_tok not in ("auto", "png", "webp", "jpg"):
+        raise ValueError(f"Unsupported output format: {output_format!r} (expected auto|png|webp|jpg)")
+    ext_low = out_abs.suffix.lower()
+    use_webp = fmt_tok == "webp" or (fmt_tok == "auto" and ext_low == ".webp")
+    use_jpg = fmt_tok == "jpg" or (fmt_tok == "auto" and ext_low in (".jpg", ".jpeg"))
+    if use_webp and ext_low != ".webp":
         out_abs = out_abs.with_suffix(".webp")
+    elif use_jpg and ext_low not in (".jpg", ".jpeg"):
+        out_abs = out_abs.with_suffix(".jpg")
     out_abs.parent.mkdir(parents=True, exist_ok=True)
+
+    matte_rgb = _parse_hex_rgb(matte_bg) if (matte_bg and str(matte_bg).strip()) else None
+    matte_hex = f"#{matte_rgb[0]:02X}{matte_rgb[1]:02X}{matte_rgb[2]:02X}" if matte_rgb is not None else None
 
     bg_mode = (remove_bg or "none").strip().lower()
     needs_alpha = (
@@ -1517,7 +1537,23 @@ def crop_asset(
                 blend_fallback = "fade_edge"
                 applied_fade_edge = auto_fade
 
-    if use_webp:
+    # Optional solid canvas matte flatten (eliminates alpha halos on uniform solid slide backgrounds)
+    if matte_rgb is not None:
+        if work.mode == "RGBA":
+            bg_canvas = Image.new("RGBA", work.size, (*matte_rgb, 255))
+            work = Image.alpha_composite(bg_canvas, work).convert("RGB")
+        else:
+            work = work.convert("RGB")
+        has_alpha = False
+
+    if use_jpg:
+        if has_alpha:
+            raise ValueError(
+                "JPEG output does not support alpha transparency; pass --matte-bg '#RRGGBB' to flatten onto a canvas color, or use .png/.webp."
+            )
+        q = max(40, min(100, int(quality)))
+        work.convert("RGB").save(out_abs, format="JPEG", quality=q, optimize=True)
+    elif use_webp:
         q = max(40, min(100, int(quality)))
         work.save(out_abs, format="WEBP", quality=q, method=4)
     elif bg_mode == "none" and not needs_alpha and (work.width * work.height) <= 250_000:
@@ -1543,6 +1579,10 @@ def crop_asset(
         "src_size": [src_w, src_h],
         "crop_px": list(crop_px),
     }
+    if matte_hex is not None:
+        result["matte_bg"] = matte_hex
+    if applied_fade_edge and bg_mode != "blend":
+        result["applied_fade_edge"] = applied_fade_edge
     if bleed_edges:
         result["bleed_edges"] = bleed_edges
         result["anchor_css"] = " ".join(f"{s}: 0;" for s in bleed_edges)
@@ -1602,17 +1642,23 @@ def main() -> int:
         help="Optional comma-separated edge alpha fade, e.g. 'bottom:30' or 'bottom:28,left:15'",
     )
     parser.add_argument(
+        "--matte-bg",
+        default=None,
+        type=str,
+        help="Optional solid canvas hex color (e.g. '#F5F7FA') to composite alpha onto, producing an opaque RGB image without Keynote/PowerPoint alpha halos",
+    )
+    parser.add_argument(
         "--format",
         dest="output_format",
         default="auto",
-        choices=["auto", "png", "webp"],
-        help="Output image format: auto (follows --out extension), png, or webp (default: auto)",
+        choices=["auto", "png", "webp", "jpg", "jpeg"],
+        help="Output image format: auto (follows --out extension), png, webp, or jpg (default: auto)",
     )
     parser.add_argument(
         "--quality",
         default=88,
         type=int,
-        help="WebP encoding quality 40-100 when saving .webp (default: 88)",
+        help="Encoding quality 40-100 when saving .webp or .jpg (default: 88)",
     )
     parser.add_argument("--json", action="store_true", help="Print JSON result to stdout")
     args = parser.parse_args()
@@ -1627,6 +1673,7 @@ def main() -> int:
             mask=args.mask,
             remove_bg=args.remove_bg,
             fade_edge=args.fade_edge,
+            matte_bg=args.matte_bg,
             output_format=args.output_format,
             quality=args.quality,
         )

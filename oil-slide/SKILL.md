@@ -109,7 +109,7 @@ metadata:
 | 路径 3 | 照片、截图、地图等须保持原样像素的图像 | `crop_asset.py` 本地裁切（禁裁带多行可读正文的卡片） |
 | 路径 4 | 可编辑文字、表格与清晰几何图表/流程框 | 原生 HTML / CSS / SVG（不整页截图） |
 
-- **出血贴边硬约束**：原图触及画布上/下/左/右边缘被截断的主体素材（或 `crop_asset.py` 返回 `bleed_edges` / `anchor_css`），HTML 必须用 `top:0`/`bottom:0`/`left:0`/`right:0` 贴死对应画布边，禁止缩放后悬浮在画布中间露出硬平切刀口。
+- **裁切边界与出血贴边硬约束**：纯色画布优先用不透明裁切（`crop_asset.py --remove-bg none`，需柔边时加 `--fade-edge ... --matte-bg "#HEX"` 防 PPTX 阴影色边），裁切前去净参考线与残字；原图触及画布边缘被截断的主体素材，必须用 `top:0`/`bottom:0`/`left:0`/`right:0` 贴死对应画布边或收进显式相框，禁止悬浮露出硬切刀口。
 
 ### 5–6. 多文件分片组装 HTML、核验与按需原生 `.pptx`
 **推荐先按页拆分为多文件，再由 `deck_shell.py` 确定性合并为 `web/index.html`**（避免长输出截断，并自动做 `.slide[data-slide="N"]` CSS 作用域隔离）：
@@ -134,6 +134,7 @@ metadata:
 - **出血插画悬空（`floating-bleed-cutout`）**：按报错提示用 `top:0`/`bottom:0`/`left:0`/`right:0` 将硬切边贴死画布对应边缘，或重抽完整无裁断素材。
 - **标题偏小或过细（`headline-scale`）**：按 `measure_slide_layout.py` 实测字号与 `800–900` 粗字重还原。
 - **多出原稿没有的文字（`extra-text`）**：严格只保留设计稿与 `prompts/sN.txt` 中的文案。
+- **PPTX 丢图（`pptx-missing-image`）**：检查对应页 `<img>` 路径与尺寸，重跑 `html_to_pptx.py` 并核验 `<p:pic>` 数量一致；大标与 KPI 避免负字距粘连，图表比例与文案口径须一致（细则见 [HTML 还原与原生 PPTX 交付](references/restore-and-pptx.md)）。
 
 ## 随附脚本入口
 

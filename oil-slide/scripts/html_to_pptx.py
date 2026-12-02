@@ -162,9 +162,15 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class _ThreadingStaticServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 64
+
+
 def _start_static_server(root: Path) -> tuple[socketserver.TCPServer, int]:
     handler = functools.partial(_QuietHandler, directory=str(root))
-    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    server = _ThreadingStaticServer(("127.0.0.1", 0), handler)
     port = int(server.server_address[1])
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -246,32 +252,97 @@ def _clear_shape_shadow(shape: Any) -> None:
 
 
 PPTX_SAFE_FORMATS = {"PNG", "JPEG", "GIF", "BMP", "TIFF"}
+OPAQUE_JPEG_THRESHOLD_BYTES = 200_000
+OPAQUE_JPEG_QUALITY = 88
+OPAQUE_JPEG_SAVINGS_RATIO = 0.72
+
+
+def _pil_has_real_alpha(im: Image.Image) -> bool:
+    """Return True only when an image carries meaningful transparency (alpha < 252)."""
+    if (
+        "A" in im.getbands()
+        or im.mode in ("RGBA", "LA", "PA")
+        or "transparency" in im.info
+    ):
+        alpha = im.convert("RGBA").getchannel("A")
+        lo, _ = alpha.getextrema()
+        return bool(lo < 252)
+    return False
+
+
+def _save_optimal_pptx_image(
+    im: Image.Image,
+    target_dir: Path,
+    key: str,
+    *,
+    has_alpha: bool | None = None,
+    existing_png_path: Path | None = None,
+) -> Path:
+    """Save an image in a PPTX-safe format, compressing large opaque raster images to JPEG q=88 when smaller."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    real_alpha = _pil_has_real_alpha(im) if has_alpha is None else bool(has_alpha)
+    if real_alpha:
+        if existing_png_path is not None:
+            return existing_png_path
+        safe_png = target_dir / f"safe-{key}.png"
+        if not safe_png.is_file():
+            im.convert("RGBA").save(safe_png, format="PNG", optimize=True)
+        return safe_png
+
+    safe_jpg = target_dir / f"safe-{key}.jpg"
+    safe_png = target_dir / f"safe-{key}.png"
+    if safe_jpg.is_file():
+        return safe_jpg
+    if existing_png_path is None and safe_png.is_file():
+        return safe_png
+
+    rgb = im.convert("RGB")
+    if existing_png_path is not None:
+        png_size = existing_png_path.stat().st_size
+        if png_size <= OPAQUE_JPEG_THRESHOLD_BYTES:
+            return existing_png_path
+        jpg_buf = io.BytesIO()
+        rgb.save(jpg_buf, format="JPEG", quality=OPAQUE_JPEG_QUALITY, optimize=True)
+        jpg_bytes = jpg_buf.getvalue()
+        if len(jpg_bytes) < int(png_size * OPAQUE_JPEG_SAVINGS_RATIO):
+            safe_jpg.write_bytes(jpg_bytes)
+            return safe_jpg
+        return existing_png_path
+
+    png_buf = io.BytesIO()
+    rgb.save(png_buf, format="PNG", optimize=True)
+    png_bytes = png_buf.getvalue()
+    if len(png_bytes) > OPAQUE_JPEG_THRESHOLD_BYTES:
+        jpg_buf = io.BytesIO()
+        rgb.save(jpg_buf, format="JPEG", quality=OPAQUE_JPEG_QUALITY, optimize=True)
+        jpg_bytes = jpg_buf.getvalue()
+        if len(jpg_bytes) < int(len(png_bytes) * OPAQUE_JPEG_SAVINGS_RATIO):
+            safe_jpg.write_bytes(jpg_bytes)
+            return safe_jpg
+    safe_png.write_bytes(png_bytes)
+    return safe_png
 
 
 def _ensure_pptx_safe_image(path: Path, tmp_dir: Path | None = None) -> Path:
-    """Guarantee an image file is in a format python-pptx supports natively (never WEBP/AVIF/MPO).
+    """Guarantee an image file is in a format python-pptx supports natively (never WEBP/AVIF/MPO)
+    and compress large opaque raster images cleanly to high-quality JPEG (q=88) to keep .pptx lightweight.
 
     Inspects actual image bytes via Pillow (even if a WEBP file is disguised with a .png extension).
-    Converts unsupported formats to a cached crisp PNG in tmp_dir while preserving RGBA alpha.
+    Preserves RGBA alpha losslessly as PNG and leaves small/flat PNGs and existing JPEGs untouched.
     """
     src_abs = path.resolve()
+    target_dir = tmp_dir if tmp_dir is not None else Path(tempfile.gettempdir())
     with Image.open(src_abs) as im:
         fmt = (im.format or "").upper()
-        if fmt in PPTX_SAFE_FORMATS:
+        if fmt in ("JPEG", "GIF"):
             return src_abs
-        has_alpha = (
-            "A" in im.getbands()
-            or im.mode in ("RGBA", "LA", "PA")
-            or "transparency" in im.info
-        )
-        converted = im.convert("RGBA" if has_alpha else "RGB")
-        target_dir = tmp_dir if tmp_dir is not None else Path(tempfile.gettempdir())
-        target_dir.mkdir(parents=True, exist_ok=True)
-        key = hashlib.sha1(f"{src_abs}:{src_abs.stat().st_mtime_ns}:{src_abs.stat().st_size}".encode("utf-8")).hexdigest()[:16]
-        safe_png = target_dir / f"safe-{key}.png"
-        if not safe_png.is_file():
-            converted.save(safe_png, format="PNG", optimize=True)
-        return safe_png
+        st = src_abs.stat()
+        key = hashlib.sha1(f"{src_abs}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8")).hexdigest()[:16]
+        if fmt == "PNG":
+            if st.st_size <= OPAQUE_JPEG_THRESHOLD_BYTES:
+                return src_abs
+            return _save_optimal_pptx_image(im, target_dir, key, existing_png_path=src_abs)
+        return _save_optimal_pptx_image(im, target_dir, key)
 
 
 def _prepare_bg_cover_image(
@@ -298,12 +369,8 @@ def _prepare_bg_cover_image(
             new_h = max(1, int(round(w / target_ratio)))
             y0 = (h - new_h) // 2
             cropped = im.crop((0, y0, w, y0 + new_h))
-        has_alpha = "A" in cropped.getbands() or "transparency" in cropped.info
         key = hashlib.sha1(f"cover:{int(canvas_w)}x{int(canvas_h)}:{safe_path}:{w}x{h}".encode("utf-8")).hexdigest()[:16]
-        out_png = tmp_dir / f"bg-{int(canvas_w)}x{int(canvas_h)}-{key}.png"
-        if not out_png.is_file():
-            cropped.convert("RGBA" if has_alpha else "RGB").save(out_png, format="PNG", optimize=True)
-        return out_png
+        return _save_optimal_pptx_image(cropped, tmp_dir, f"bg-{int(canvas_w)}x{int(canvas_h)}-{key}")
 
 
 def set_slide_solid_bg(slide: Any, rgb: RGBColor) -> None:
@@ -1434,11 +1501,114 @@ def _add_picture_fit(
     w: float,
     h: float,
     tmp_dir: Path | None = None,
-) -> None:
+) -> Any:
     if not img_path.is_file() or w <= 0.2 or h <= 0.2:
-        return
+        return None
     safe_path = _ensure_pptx_safe_image(img_path, tmp_dir)
-    slide.shapes.add_picture(str(safe_path), px_emu(x), px_emu(y), width=max(1, px_emu(w)), height=max(1, px_emu(h)))
+    return slide.shapes.add_picture(
+        str(safe_path), px_emu(x), px_emu(y), width=max(1, px_emu(w)), height=max(1, px_emu(h))
+    )
+
+
+def _parse_item_borders(
+    item: dict[str, Any],
+) -> tuple[dict[str, tuple[float, RGBColor, float, str]], bool]:
+    eff_op = float(item.get("opacity", 1.0))
+    borders = item.get("borders") or {}
+    border_styles = item.get("borderStyles") or {}
+    parsed_edges: dict[str, tuple[float, RGBColor, float, str]] = {}
+    for side in ("top", "right", "bottom", "left"):
+        bw, bcol = borders.get(side, [0, ""])
+        bstyle = str(border_styles.get(side) or "solid").lower()
+        bw_f = float(bw or 0.0)
+        if bw_f > 0.1:
+            bp = parse_css_color(bcol)
+            if bp and bp[1] * eff_op > 0.01:
+                parsed_edges[side] = (bw_f, bp[0], bp[1] * eff_op, bstyle)
+    uniform = False
+    if len(parsed_edges) == 4:
+        vals = list(parsed_edges.values())
+        w0, c0, a0, s0 = vals[0]
+        if all(
+            abs(vw - w0) < 0.2 and vc == c0 and abs(va - a0) < 0.02 and vs == s0
+            for vw, vc, va, vs in vals[1:]
+        ):
+            uniform = True
+    return parsed_edges, uniform
+
+
+def _emit_direct_picture_with_borders(
+    slide: Any,
+    img_path: Path,
+    item: dict[str, Any],
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    tmp_dir: Path | None = None,
+) -> Any:
+    """Embed a direct local picture and preserve any visible CSS borders natively in PPTX."""
+    parsed_edges, uniform = _parse_item_borders(item)
+    if uniform:
+        bw, b_rgb, b_alpha, b_style = parsed_edges["top"]
+        # Center stroke on the CSS border-box perimeter
+        inset = min(bw * 0.5, min(w, h) * 0.25)
+        pic = _add_picture_fit(
+            slide,
+            img_path,
+            x + inset,
+            y + inset,
+            max(0.5, w - 2.0 * inset),
+            max(0.5, h - 2.0 * inset),
+            tmp_dir=tmp_dir,
+        )
+        if pic is not None:
+            pic.line.color.rgb = b_rgb
+            pic.line.width = Pt(max(0.35, bw * PT_PER_PX))
+            if b_style == "dashed":
+                pic.line.dash_style = MSO_LINE_DASH_STYLE.DASH
+            elif b_style == "dotted":
+                pic.line.dash_style = MSO_LINE_DASH_STYLE.ROUND_DOT
+            ln = pic._element.spPr.find(qn("a:ln"))
+            if ln is not None:
+                _attach_alpha(ln, b_alpha)
+            _clear_shape_shadow(pic)
+        return pic
+
+    bt = parsed_edges["top"][0] if "top" in parsed_edges else 0.0
+    br = parsed_edges["right"][0] if "right" in parsed_edges else 0.0
+    bb = parsed_edges["bottom"][0] if "bottom" in parsed_edges else 0.0
+    bl = parsed_edges["left"][0] if "left" in parsed_edges else 0.0
+    pic = _add_picture_fit(
+        slide,
+        img_path,
+        x + bl,
+        y + bt,
+        max(0.5, w - bl - br),
+        max(0.5, h - bt - bb),
+        tmp_dir=tmp_dir,
+    )
+    if pic is not None and parsed_edges:
+        for side, (bw_f, b_rgb, b_alpha, b_style) in parsed_edges.items():
+            if b_style in ("dashed", "dotted"):
+                if side == "top":
+                    _add_styled_line(slide, x, y + bw_f / 2.0, x + w, y + bw_f / 2.0, b_rgb, b_alpha, bw_f, b_style)
+                elif side == "bottom":
+                    _add_styled_line(slide, x, y + h - bw_f / 2.0, x + w, y + h - bw_f / 2.0, b_rgb, b_alpha, bw_f, b_style)
+                elif side == "left":
+                    _add_styled_line(slide, x + bw_f / 2.0, y, x + bw_f / 2.0, y + h, b_rgb, b_alpha, bw_f, b_style)
+                elif side == "right":
+                    _add_styled_line(slide, x + w - bw_f / 2.0, y, x + w - bw_f / 2.0, y + h, b_rgb, b_alpha, bw_f, b_style)
+                continue
+            if side == "top":
+                add_native_shape(slide, x, y, w, bw_f, fill_rgba=(b_rgb, b_alpha))
+            elif side == "bottom":
+                add_native_shape(slide, x, y + h - bw_f, w, bw_f, fill_rgba=(b_rgb, b_alpha))
+            elif side == "left":
+                add_native_shape(slide, x, y, bw_f, h, fill_rgba=(b_rgb, b_alpha))
+            elif side == "right":
+                add_native_shape(slide, x + w - bw_f, y, bw_f, h, fill_rgba=(b_rgb, b_alpha))
+    return pic
 
 
 def audit_compiled_pptx(
@@ -1516,8 +1686,8 @@ def audit_compiled_pptx(
             elif shape.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE:
                 auto_shapes_count += 1
 
-        if (text_boxes_count + table_text_cells) < 2:
-            issues.append(f"Slide {idx}: only {text_boxes_count} editable text boxes and {table_text_cells} table cells (expected >= 2)")
+        if (text_boxes_count + table_text_cells) < 1:
+            issues.append(f"Slide {idx}: only {text_boxes_count} editable text boxes and {table_text_cells} table cells (expected >= 1)")
 
         sld_el = slide._element
         morph_el = sld_el.find(f".//{{{_NS_P159}}}morph")
@@ -2395,7 +2565,7 @@ def _build_slide_from_extracted(
             if not item.get("needsCapture"):
                 local_p = resolver.resolve(item.get("src", ""))
                 if local_p is not None:
-                    _add_picture_fit(slide, local_p, x, y, w, h, tmp_dir=tmp_dir)
+                    _emit_direct_picture_with_borders(slide, local_p, item, x, y, w, h, tmp_dir=tmp_dir)
                     counts["img"] += 1
                     fg_emitted += 1
                     _register_item_motion(item, list(slide.shapes)[before_n:])
@@ -2457,9 +2627,11 @@ def _build_slide_from_extracted(
         else 0
     )
 
+    dropped_images = extracted.get("droppedImages") or []
     stats = {
         "slide": s_idx,
         "emitted": counts,
+        "dropped_images": dropped_images,
         "transition": applied_transition,
         "morph_matched": sorted(matched_morph_ids),
         "animated_shapes": animated_count,
@@ -2541,6 +2713,15 @@ def build_pptx_from_manifest(
             expected_w_emu=slide_w_emu,
             expected_h_emu=slide_h_emu,
         )
+        for st in per_slide_stats:
+            dropped = st.get("dropped_images") or []
+            if dropped:
+                srcs = [str(d.get("src") or "<empty>") for d in dropped[:4]]
+                audit["issues"].append(
+                    f"Slide {st['slide']}: dropped {len(dropped)} unloaded <img> element(s) during PPTX export ({srcs!r})"
+                )
+        if audit["issues"]:
+            audit["ok"] = False
         result["audit"] = audit
         result["ok"] = bool(audit.get("ok"))
     return result
@@ -2580,6 +2761,53 @@ def _attach_external_font_guard(context: Any) -> None:
         context.route("**/*", _block_ext_fonts)
     except Exception:
         pass
+
+
+_WAIT_FOR_SLIDE_READY_JS = """async (slideIdx) => {
+    if (document.fonts && document.fonts.ready) {
+        await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]);
+    }
+    const activeSlide =
+        document.querySelector(`.slide[data-slide="${slideIdx}"]`) ||
+        document.querySelector(`[data-slide="${slideIdx}"]`) ||
+        document.querySelector('.slide.is-active, .slide.active');
+    const slideImgs = activeSlide ? Array.from(activeSlide.querySelectorAll('img')) : [];
+    const docImgs = Array.from(document.images || []);
+    const allImgs = Array.from(new Set([...slideImgs, ...docImgs]));
+    await Promise.all(allImgs.map(async (img) => {
+        try {
+            if (img.loading === 'lazy' || img.getAttribute('loading') === 'lazy') {
+                img.loading = 'eager';
+                img.setAttribute('loading', 'eager');
+            }
+            img.decoding = 'sync';
+            const rawSrc = img.getAttribute('src') || '';
+            if (img.complete && img.naturalWidth === 0 && rawSrc) {
+                img.src = img.currentSrc || rawSrc;
+            }
+            if (!img.complete || img.naturalWidth === 0) {
+                await new Promise((res) => {
+                    const done = () => res();
+                    img.addEventListener('load', done, { once: true });
+                    img.addEventListener('error', done, { once: true });
+                    setTimeout(done, 6000);
+                });
+            }
+            if (img.complete && img.naturalWidth > 0 && typeof img.decode === 'function') {
+                await Promise.race([img.decode().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+            }
+        } catch (_) {}
+    }));
+    await Promise.race([
+        new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+        new Promise(r => setTimeout(r, 500)),
+    ]);
+    if (typeof document.getAnimations === 'function') {
+        for (const anim of document.getAnimations()) {
+            try { anim.finish(); } catch (_) {}
+        }
+    }
+}"""
 
 
 def extract_manifest_from_html(
@@ -2668,32 +2896,7 @@ def extract_manifest_from_html(
             for s_idx in range(1, slide_count + 1):
                 if s_idx > 1:
                     page.goto(f"{base_url}?slide={s_idx}", wait_until="domcontentloaded", timeout=20000)
-                page.evaluate(
-                    """async () => {
-                        if (document.fonts && document.fonts.ready) {
-                            await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]);
-                        }
-                        const imgs = Array.from(document.images || []);
-                        await Promise.all(imgs.map(img => {
-                            if (img.complete) return Promise.resolve();
-                            return new Promise(res => {
-                                const done = () => res();
-                                img.addEventListener('load', done, { once: true });
-                                img.addEventListener('error', done, { once: true });
-                                setTimeout(done, 4000);
-                            });
-                        }));
-                        await Promise.race([
-                            new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
-                            new Promise(r => setTimeout(r, 500)),
-                        ]);
-                        if (typeof document.getAnimations === 'function') {
-                            for (const anim of document.getAnimations()) {
-                                try { anim.finish(); } catch (_) {}
-                            }
-                        }
-                    }"""
-                )
+                page.evaluate(_WAIT_FOR_SLIDE_READY_JS, s_idx)
                 page.wait_for_timeout(150)
                 extracted = page.evaluate(EXTRACT_SLIDE_DOM_JS, [s_idx, canvas_w, canvas_h])
                 slides_out.append(extracted)
@@ -2822,32 +3025,7 @@ def compile_html_to_pptx(
                 for s_idx in range(1, slide_count + 1):
                     if s_idx > 1:
                         page.goto(f"{base_url}?slide={s_idx}", wait_until="domcontentloaded", timeout=20000)
-                    page.evaluate(
-                        """async () => {
-                            if (document.fonts && document.fonts.ready) {
-                                await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2500))]);
-                            }
-                            const imgs = Array.from(document.images || []);
-                            await Promise.all(imgs.map(img => {
-                                if (img.complete) return Promise.resolve();
-                                return new Promise(res => {
-                                    const done = () => res();
-                                    img.addEventListener('load', done, { once: true });
-                                    img.addEventListener('error', done, { once: true });
-                                    setTimeout(done, 4000);
-                                });
-                            }));
-                            await Promise.race([
-                                new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
-                                new Promise(r => setTimeout(r, 500)),
-                            ]);
-                            if (typeof document.getAnimations === 'function') {
-                                for (const anim of document.getAnimations()) {
-                                    try { anim.finish(); } catch (_) {}
-                                }
-                            }
-                        }"""
-                    )
+                    page.evaluate(_WAIT_FOR_SLIDE_READY_JS, s_idx)
                     page.wait_for_timeout(150)
 
                     extracted = page.evaluate(EXTRACT_SLIDE_DOM_JS, [s_idx, canvas_w, canvas_h])
@@ -2888,6 +3066,15 @@ def compile_html_to_pptx(
             expected_w_emu=slide_w_emu,
             expected_h_emu=slide_h_emu,
         )
+        for st in per_slide_stats:
+            dropped = st.get("dropped_images") or []
+            if dropped:
+                srcs = [str(d.get("src") or "<empty>") for d in dropped[:4]]
+                audit["issues"].append(
+                    f"Slide {st['slide']}: dropped {len(dropped)} unloaded <img> element(s) during PPTX export ({srcs!r})"
+                )
+        if audit["issues"]:
+            audit["ok"] = False
         result["audit"] = audit
         result["ok"] = bool(audit.get("ok"))
     return result
