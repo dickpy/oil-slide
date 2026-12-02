@@ -93,22 +93,142 @@
       return false;
     };
 
-    // Compute CSS stacking path for true paint ordering
-    const getStackingPath = (el) => {
-      const chain = [];
+    // Pre-index element document order for true CSS stacking-context paint sorting
+    const elDocOrder = new WeakMap();
+    let docOrderSeq = 0;
+    const indexDocOrder = (root) => {
+      if (!root) return;
+      elDocOrder.set(root, ++docOrderSeq);
+      const kids = root.children;
+      if (!kids) return;
+      for (let i = 0; i < kids.length; i++) {
+        indexDocOrder(kids[i]);
+      }
+    };
+    indexDocOrder(slide);
+
+    const isRepresentableColor = (col) => {
+      if (!col) return false;
+      const s = col.trim();
+      if (s === 'transparent') return true;
+      return /^(?:rgba?\(\s*[\d.]+\s*[,\s]\s*[\d.]+\s*[,\s]\s*[\d.]+\s*(?:[,/]\s*[\d.]+%?\s*)?\)|#[0-9a-f]{3,8})$/i.test(s);
+    };
+
+    const parseTransformInfo = (cs) => {
+      const t = cs.transform;
+      const indRotate = cs.rotate && cs.rotate !== 'none' ? cs.rotate : '';
+      const indScale = cs.scale && cs.scale !== 'none' ? cs.scale : '';
+      const indTranslate = cs.translate && cs.translate !== 'none' ? cs.translate : '';
+      const hasIndividualTransform = Boolean(indRotate || indScale || indTranslate);
+      let a = 1, b = 0, c = 0, d = 1;
+      if (t && t !== 'none') {
+        const m2 = t.match(/^matrix\(([^)]+)\)$/);
+        if (m2) {
+          const p = m2[1].split(',').map(Number);
+          if (p.length === 6 && p.every(Number.isFinite)) {
+            [a, b, c, d] = p;
+          }
+        } else {
+          const m3 = t.match(/^matrix3d\(([^)]+)\)$/);
+          if (m3) {
+            const p = m3[1].split(',').map(Number);
+            if (p.length === 16 && p.every(Number.isFinite)) {
+              a = p[0]; b = p[1]; c = p[4]; d = p[5];
+            }
+          }
+        }
+      }
+      const rotationDeg = Math.atan2(b, a) * (180.0 / Math.PI);
+      const dot = Math.abs(a * c + b * d);
+      const len1 = Math.hypot(a, b);
+      const len2 = Math.hypot(c, d);
+      const normDot = (len1 > 1e-6 && len2 > 1e-6) ? (dot / (len1 * len2)) : dot;
+      const hasSkew = (dot > 0.02) || (normDot > 0.02);
+      const hasIndividualRotScale = Boolean(indRotate || indScale);
+      const hasTransform = (Math.abs(rotationDeg) > 0.5) || hasSkew || hasIndividualRotScale;
+      const hasAnyCssTransform = Boolean((t && t !== 'none') || hasIndividualTransform);
+      const maxLen = Math.max(len1, len2);
+      const isUniformScale = !indScale && maxLen > 1e-6 && Math.abs(len1 - len2) <= 0.05 * maxLen;
+      return {
+        rotationDeg,
+        hasSkew,
+        hasTransform,
+        hasAnyCssTransform,
+        hasIndividualTransform,
+        len1,
+        len2,
+        isUniformScale,
+      };
+    };
+
+    const hasTransformedAncestor = (el) => {
+      let cur = el.parentElement;
+      while (cur && cur !== slide) {
+        if (parseTransformInfo(getComputedStyle(cur)).hasAnyCssTransform) {
+          return true;
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const createsAutoStackingContext = (cs) => {
+      if (parseTransformInfo(cs).hasAnyCssTransform) return true;
+      if (parseFloat(cs.opacity || '1') < 0.999) return true;
+      if (cs.filter && cs.filter !== 'none') return true;
+      if (cs.clipPath && cs.clipPath !== 'none') return true;
+      if ((cs.maskImage && cs.maskImage !== 'none') || (cs.webkitMaskImage && cs.webkitMaskImage !== 'none')) return true;
+      if (cs.isolation === 'isolate') return true;
+      if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') return true;
+      return false;
+    };
+
+    const isFlexOrGridChild = (node) => {
+      const parent = node && node.parentElement;
+      if (!parent) return false;
+      const d = getComputedStyle(parent).display;
+      return d === 'flex' || d === 'inline-flex' || d === 'grid' || d === 'inline-grid';
+    };
+
+    // Compute CSS stacking context chain, positioned-subtree anchor, and integer stackPath for true paint ordering
+    const getStackingInfo = (el) => {
+      const scChain = [];
       let cur = el;
+      let isSelfSc = false;
+      let posAnchorOrder = 0;
+      let hitSc = false;
       while (cur && cur !== slide && cur !== document.documentElement) {
         const cs = getComputedStyle(cur);
         const pos = cs.position;
         const zi = cs.zIndex;
-        if (pos !== 'static' && zi !== 'auto') {
+        let pushed = false;
+        if ((pos !== 'static' || isFlexOrGridChild(cur)) && zi !== 'auto') {
           const z = parseInt(zi, 10);
-          if (!Number.isNaN(z)) chain.push(z);
+          if (!Number.isNaN(z)) {
+            scChain.push({ z, order: elDocOrder.get(cur) || 0 });
+            pushed = true;
+          }
+        }
+        if (!pushed && createsAutoStackingContext(cs)) {
+          scChain.push({ z: 0, order: elDocOrder.get(cur) || 0 });
+          pushed = true;
+        }
+        if (pushed) {
+          if (cur === el) isSelfSc = true;
+          hitSc = true;
+        } else if (!hitSc && posAnchorOrder === 0 && pos !== 'static') {
+          posAnchorOrder = elDocOrder.get(cur) || 0;
         }
         cur = cur.parentElement;
       }
-      chain.reverse();
-      return chain.length ? chain : [0];
+      scChain.reverse();
+      return {
+        stackPath: scChain.length ? scChain.map((s) => s.z) : [0],
+        scChain,
+        elOrder: elDocOrder.get(el) || 0,
+        isSelfSc,
+        posAnchorOrder,
+      };
     };
 
     const getEffectiveOpacity = (el) => {
@@ -192,37 +312,6 @@
       return { morphId, morphOwn, anim, animOrder, animDelay, animDur, animTrigger, isHeader };
     };
 
-    const parseTransformInfo = (cs) => {
-      const t = cs.transform;
-      if (!t || t === 'none') {
-        return { rotationDeg: 0, hasSkew: false, hasTransform: false };
-      }
-      let a = 1, b = 0, c = 0, d = 1;
-      const m2 = t.match(/^matrix\(([^)]+)\)$/);
-      if (m2) {
-        const p = m2[1].split(',').map(Number);
-        if (p.length === 6 && p.every(Number.isFinite)) {
-          [a, b, c, d] = p;
-        }
-      } else {
-        const m3 = t.match(/^matrix3d\(([^)]+)\)$/);
-        if (m3) {
-          const p = m3[1].split(',').map(Number);
-          if (p.length === 16 && p.every(Number.isFinite)) {
-            a = p[0]; b = p[1]; c = p[4]; d = p[5];
-          }
-        }
-      }
-      const rotationDeg = Math.atan2(b, a) * (180.0 / Math.PI);
-      const dot = Math.abs(a * c + b * d);
-      const len1 = Math.hypot(a, b);
-      const len2 = Math.hypot(c, d);
-      const normDot = (len1 > 1e-6 && len2 > 1e-6) ? (dot / (len1 * len2)) : dot;
-      const hasSkew = (dot > 0.02) || (normDot > 0.02);
-      const hasTransform = (Math.abs(rotationDeg) > 0.5) || hasSkew;
-      return { rotationDeg, hasSkew, hasTransform };
-    };
-
     // Assign deterministic capture IDs for elements that need Playwright screenshot capture
     let captureCounter = 0;
     const tagForCapture = (el) => {
@@ -232,6 +321,11 @@
     };
 
     const items = [];
+    const itemStackInfo = new WeakMap();
+    const pushItem = (item, stackInfo) => {
+      itemStackInfo.set(item, stackInfo);
+      items.push(item);
+    };
     const droppedImages = [];
     let domOrder = 0;
     let fullBleedImgCount = 0;
@@ -257,6 +351,145 @@
       return false;
     };
 
+    const isOverflowClipVal = (v) => v === 'hidden' || v === 'clip' || v === 'scroll' || v === 'auto';
+
+    const getAncestorPaddingBoxStage = (anc, acs) => {
+      const prStage = toStageRect(anc.getBoundingClientRect());
+      if (parseTransformInfo(acs).hasTransform) {
+        return {
+          left: prStage.x,
+          right: prStage.x + prStage.w,
+          top: prStage.y,
+          bottom: prStage.y + prStage.h,
+          w: prStage.w,
+          h: prStage.h,
+        };
+      }
+      const bL = acs.borderLeftStyle !== 'none' ? (parseFloat(acs.borderLeftWidth) || 0) : 0;
+      const bR = acs.borderRightStyle !== 'none' ? (parseFloat(acs.borderRightWidth) || 0) : 0;
+      const bT = acs.borderTopStyle !== 'none' ? (parseFloat(acs.borderTopWidth) || 0) : 0;
+      const bB = acs.borderBottomStyle !== 'none' ? (parseFloat(acs.borderBottomWidth) || 0) : 0;
+      return {
+        left: prStage.x + bL,
+        right: prStage.x + prStage.w - bR,
+        top: prStage.y + bT,
+        bottom: prStage.y + prStage.h - bB,
+        w: prStage.w,
+        h: prStage.h,
+      };
+    };
+
+    const isDiamondClippedByAncestor = (el, rawRect) => {
+      const dStage = toStageRect(rawRect);
+      let cur = el.parentElement;
+      while (cur && cur !== slide) {
+        const acs = getComputedStyle(cur);
+        if (
+          (acs.clipPath && acs.clipPath !== 'none') ||
+          (acs.maskImage && acs.maskImage !== 'none') ||
+          (acs.webkitMaskImage && acs.webkitMaskImage !== 'none')
+        ) {
+          return true;
+        }
+        const clipsX = isOverflowClipVal(acs.overflowX) || isOverflowClipVal(acs.overflow);
+        const clipsY = isOverflowClipVal(acs.overflowY) || isOverflowClipVal(acs.overflow);
+        if (clipsX || clipsY) {
+          const pb = getAncestorPaddingBoxStage(cur, acs);
+          if (
+            (clipsX && (dStage.x < pb.left - 0.5 || dStage.x + dStage.w > pb.right + 0.5)) ||
+            (clipsY && (dStage.y < pb.top - 0.5 || dStage.y + dStage.h > pb.bottom + 0.5))
+          ) {
+            return true;
+          }
+          if (parseRadiusPx(acs, pb.w, pb.h) >= 2.0) {
+            return true;
+          }
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const establishesFixedCB = (acs) => (
+      parseTransformInfo(acs).hasAnyCssTransform ||
+      (acs.filter && acs.filter !== 'none') ||
+      (acs.backdropFilter && acs.backdropFilter !== 'none') ||
+      (acs.webkitBackdropFilter && acs.webkitBackdropFilter !== 'none') ||
+      (acs.perspective && acs.perspective !== 'none')
+    );
+
+    const establishesAbsCB = (acs) => acs.position !== 'static' || establishesFixedCB(acs);
+
+    const computeAtomicCaptureRect = (el, baseRect) => {
+      const ecs = getComputedStyle(el);
+      const elClipsX = isOverflowClipVal(ecs.overflowX) || isOverflowClipVal(ecs.overflow);
+      const elClipsY = isOverflowClipVal(ecs.overflowY) || isOverflowClipVal(ecs.overflow);
+      if (elClipsX && elClipsY) {
+        return { rect: baseRect, captureClip: false };
+      }
+      let minX = baseRect.x;
+      let minY = baseRect.y;
+      let maxX = baseRect.x + baseRect.w;
+      let maxY = baseRect.y + baseRect.h;
+      for (const desc of Array.from(el.querySelectorAll('*'))) {
+        if (isControlOrIgnored(desc)) continue;
+        const dcs = getComputedStyle(desc);
+        if (dcs.display === 'none' || dcs.visibility === 'hidden') continue;
+        if (getEffectiveOpacity(desc) <= 0.01) continue;
+        const dr = toStageRect(desc.getBoundingClientRect());
+        if (dr.w <= 0.5 || dr.h <= 0.5) continue;
+        let x1 = dr.x;
+        let y1 = dr.y;
+        let x2 = dr.x + dr.w;
+        let y2 = dr.y + dr.h;
+        let curPos = dcs.position;
+        let anc = desc.parentElement;
+        while (anc) {
+          const acs = getComputedStyle(anc);
+          let skipsAnc = false;
+          if (curPos === 'fixed') {
+            if (!establishesFixedCB(acs)) skipsAnc = true;
+          } else if (curPos === 'absolute') {
+            if (!establishesAbsCB(acs)) skipsAnc = true;
+          }
+          if (!skipsAnc) {
+            const cX = isOverflowClipVal(acs.overflowX) || isOverflowClipVal(acs.overflow);
+            const cY = isOverflowClipVal(acs.overflowY) || isOverflowClipVal(acs.overflow);
+            if (cX || cY) {
+              const pb = getAncestorPaddingBoxStage(anc, acs);
+              if (cX) {
+                x1 = Math.max(x1, pb.left);
+                x2 = Math.min(x2, pb.right);
+              }
+              if (cY) {
+                y1 = Math.max(y1, pb.top);
+                y2 = Math.min(y2, pb.bottom);
+              }
+            }
+            curPos = acs.position;
+          }
+          if (anc === el) break;
+          anc = anc.parentElement;
+        }
+        if (x2 - x1 > 0.5 && y2 - y1 > 0.5) {
+          minX = Math.min(minX, x1);
+          minY = Math.min(minY, y1);
+          maxX = Math.max(maxX, x2);
+          maxY = Math.max(maxY, y2);
+        }
+      }
+      const captureClip = (
+        minX < baseRect.x - 0.5 ||
+        minY < baseRect.y - 0.5 ||
+        maxX > baseRect.x + baseRect.w + 0.5 ||
+        maxY > baseRect.y + baseRect.h + 0.5
+      );
+      return {
+        rect: { x: minX, y: minY, w: maxX - minX, h: maxY - minY },
+        captureClip,
+      };
+    };
+
     // Walk elements for shapes, images, svgs, gradients, pseudo-elements
     const walkElements = (root) => {
       const children = Array.from(root.children || []);
@@ -270,20 +503,21 @@
         const tag = el.tagName.toUpperCase();
         const rawRect = el.getBoundingClientRect();
         const r = toStageRect(rawRect);
-        const stackPath = getStackingPath(el);
+        const stackInfo = getStackingInfo(el);
+        const stackPath = stackInfo.stackPath;
         const motion = getMotionMeta(el);
 
         if (tag === 'SVG') {
           if (isVisibleRect(r)) {
             const cid = tagForCapture(el);
-            items.push({
+            pushItem({
               kind: 'svg',
               captureId: cid,
               rect: r,
               stackPath,
               domOrder: ++domOrder,
               motion,
-            });
+            }, stackInfo);
           }
           // Do not descend into SVG internals
           continue;
@@ -357,7 +591,7 @@
             }
             if (gridRows.length >= 2 && maxCols >= 2) {
               el.setAttribute('data-h2p-native-table', '1');
-              items.push({
+              pushItem({
                 kind: 'table',
                 rect: r,
                 nRows: gridRows.length,
@@ -366,7 +600,7 @@
                 stackPath,
                 domOrder: ++domOrder,
                 motion,
-              });
+              }, stackInfo);
               continue;
             }
           }
@@ -400,6 +634,7 @@
               const hasClip = (cs.clipPath && cs.clipPath !== 'none') || isClippedByAncestor(el, r);
               const needsCapture = Boolean(
                 tf.hasTransform ||
+                hasTransformedAncestor(el) ||
                 radiusPx >= 1.5 ||
                 ratioMismatch ||
                 hasFilter ||
@@ -440,7 +675,7 @@
                   left: cs.borderLeftStyle || 'solid',
                 };
               }
-              items.push(imgItem);
+              pushItem(imgItem, stackInfo);
             } else {
               droppedImages.push({
                 src: el.currentSrc || el.getAttribute('src') || '',
@@ -493,7 +728,7 @@
             }
             if (styledLeaves >= 6) {
               const cid = tagForCapture(el);
-              items.push({
+              pushItem({
                 kind: 'transformed_visual',
                 captureId: cid,
                 rect: r,
@@ -503,7 +738,7 @@
                 stackPath,
                 domOrder: ++domOrder,
                 motion,
-              });
+              }, stackInfo);
               continue;
             }
           }
@@ -534,7 +769,7 @@
             }
             if (hasRichPseudo) {
               const cid = tagForCapture(el);
-              items.push({
+              pushItem({
                 kind: 'transformed_visual',
                 captureId: cid,
                 rect: r,
@@ -544,26 +779,118 @@
                 stackPath,
                 domOrder: ++domOrder,
                 motion,
-              });
+              }, stackInfo);
               continue;
             }
           }
 
           if (tf.hasTransform && (hasBgImage || bgAlpha > 0.01 || hasAnyBorder)) {
+            const rotMod90 = ((tf.rotationDeg % 90) + 90) % 90;
+            const layoutW = el.offsetWidth || 0;
+            const layoutH = el.offsetHeight || 0;
+            const minLayout = Math.min(layoutW, layoutH);
+            const hasClipOrMask = (
+              (cs.clipPath && cs.clipPath !== 'none') ||
+              (cs.maskImage && cs.maskImage !== 'none') ||
+              (cs.webkitMaskImage && cs.webkitMaskImage !== 'none')
+            );
+            const hasShadowOrFilter = (
+              (cs.boxShadow && cs.boxShadow !== 'none') ||
+              (cs.filter && cs.filter !== 'none')
+            );
+            const bgColorRepresentable = (bgAlpha <= 0.01) || isRepresentableColor(cs.backgroundColor);
+            const isSmallDiamond = (
+              !hasInnerText &&
+              el.children.length === 0 &&
+              cs.display !== 'inline' &&
+              !hasBgImage &&
+              bgColorRepresentable &&
+              !tf.hasSkew &&
+              !tf.hasIndividualTransform &&
+              tf.isUniformScale &&
+              !hasClipOrMask &&
+              !isDiamondClippedByAncestor(el, rawRect) &&
+              !hasShadowOrFilter &&
+              !hasTransformedAncestor(el) &&
+              radiusPx < 1.5 &&
+              layoutW > 0 &&
+              layoutH > 0 &&
+              Math.abs(layoutW - layoutH) <= Math.max(0.5, 0.05 * minLayout) &&
+              Math.abs(r.w - r.h) <= 2.0 &&
+              Math.max(r.w, r.h) <= 80 &&
+              Math.abs(rotMod90 - 45) <= 2.5
+            );
+            const borderStyleSupported = (
+              cs.borderTopStyle === 'solid' ||
+              cs.borderTopStyle === 'dashed' ||
+              cs.borderTopStyle === 'dotted'
+            );
+            const isUnscaledForBorder = (
+              Math.abs(tf.len1 - 1.0) <= 0.05 && Math.abs(tf.len2 - 1.0) <= 0.05
+            );
+            const hasUniformOrNoBorder = (
+              !hasAnyBorder ||
+              (
+                isUnscaledForBorder &&
+                borderStyleSupported &&
+                isRepresentableColor(btc) &&
+                bt > 0.1 && br > 0.1 && bb > 0.1 && bl > 0.1 &&
+                Math.abs(bt - br) < 0.2 && Math.abs(bt - bb) < 0.2 && Math.abs(bt - bl) < 0.2 &&
+                btc === brc && btc === bbc && btc === blc &&
+                cs.borderTopStyle === cs.borderRightStyle &&
+                cs.borderTopStyle === cs.borderBottomStyle &&
+                cs.borderTopStyle === cs.borderLeftStyle
+              )
+            );
+            if (isSmallDiamond && hasUniformOrNoBorder) {
+              pushItem({
+                kind: 'box',
+                shape: 'diamond',
+                rect: r,
+                backgroundColor: cs.backgroundColor,
+                bgAlpha,
+                opacity: effOpacity,
+                radiusPx: 0,
+                borders: {
+                  top: [bt, btc],
+                  right: [br, brc],
+                  bottom: [bb, bbc],
+                  left: [bl, blc],
+                },
+                borderStyles: {
+                  top: cs.borderTopStyle || 'solid',
+                  right: cs.borderRightStyle || 'solid',
+                  bottom: cs.borderBottomStyle || 'solid',
+                  left: cs.borderLeftStyle || 'solid',
+                },
+                stackPath,
+                domOrder: ++domOrder,
+                motion,
+              }, stackInfo);
+              continue;
+            }
+            const hasNestedImg = Boolean(el.querySelector('img'));
+            const splitForNestedImg = hasNestedImg && effOpacity >= 0.999;
+            const isAtomicCapture = !hasInnerText && !splitForNestedImg;
+            const atomicBounds = isAtomicCapture ? computeAtomicCaptureRect(el, r) : { rect: r, captureClip: false };
             const cid = tagForCapture(el);
-            items.push({
+            const tfItem = {
               kind: 'transformed_visual',
               captureId: cid,
-              rect: r,
+              rect: atomicBounds.rect,
               rotationDeg: tf.rotationDeg,
               hasSkew: tf.hasSkew,
-              hideChildren: hasInnerText,
+              hideChildren: hasInnerText || splitForNestedImg,
               stackPath,
               domOrder: ++domOrder,
               motion,
-            });
-            // Visual-only decorative transformed element (no inner text) is captured completely as 2x transparent PNG
-            if (!hasInnerText) {
+            };
+            if (atomicBounds.captureClip) {
+              tfItem.captureClip = true;
+            }
+            pushItem(tfItem, stackInfo);
+            // Visual-only decorative transformed element (or opacity<1 group without inner text) is captured atomically as 2x transparent PNG
+            if (isAtomicCapture) {
               continue;
             }
           } else if (hasBgImage) {
@@ -571,7 +898,7 @@
             if (isThinLine) {
               // Extract first color in gradient for crisp native thin rule
               const cm = cs.backgroundImage.match(/rgba?\([^)]+\)|#[0-9a-fA-F]{3,8}/);
-              items.push({
+              pushItem({
                 kind: 'box',
                 rect: r,
                 backgroundColor: cm ? cm[0] : cs.backgroundColor,
@@ -582,10 +909,10 @@
                 stackPath,
                 domOrder: ++domOrder,
                 motion,
-              });
+              }, stackInfo);
             } else {
               const cid = tagForCapture(el);
-              items.push({
+              pushItem({
                 kind: 'gradient_box',
                 captureId: cid,
                 rect: r,
@@ -593,10 +920,10 @@
                 stackPath,
                 domOrder: ++domOrder,
                 motion,
-              });
+              }, stackInfo);
             }
           } else if (bgAlpha > 0.01 || hasAnyBorder) {
-            items.push({
+            pushItem({
               kind: 'box',
               rect: r,
               backgroundColor: cs.backgroundColor,
@@ -618,7 +945,7 @@
               stackPath,
               domOrder: ++domOrder,
               motion,
-            });
+            }, stackInfo);
           }
 
           // Check ::before and ::after decorative bars/dots
@@ -650,7 +977,7 @@
               }
               const pr = { x: px, y: py, w: pw * scaleX, h: ph * scaleY };
               if (isVisibleRect(pr)) {
-                items.push({
+                pushItem({
                   kind: 'box',
                   rect: pr,
                   backgroundColor: pcs.backgroundColor,
@@ -660,7 +987,7 @@
                   borders: { top: [0, ''], right: [0, ''], bottom: [0, ''], left: [0, ''] },
                   stackPath,
                   domOrder: ++domOrder,
-                });
+                }, stackInfo);
               }
             }
           }
@@ -729,10 +1056,12 @@
         if ((bcs.display === 'flex' || bcs.display === 'inline-flex') && bcs.justifyContent === 'center' && blockEl.children.length === 0) {
           align = 'center';
         }
+        const blockStackInfo = getStackingInfo(blockEl);
         blockGroups.set(blockEl, {
           blockEl,
           align,
-          stackPath: getStackingPath(blockEl),
+          stackPath: blockStackInfo.stackPath,
+          stackInfo: blockStackInfo,
           domOrder: 100000 + (++blockSeq),
           motion: getMotionMeta(blockEl),
           charItems: [],
@@ -878,27 +1207,52 @@
       }
 
       if (outLines.length) {
-        items.push({
+        pushItem({
           kind: 'text',
           align: group.align,
           lines: outLines,
           stackPath: group.stackPath,
           domOrder: group.domOrder,
           motion: group.motion,
-        });
+        }, group.stackInfo);
       }
     }
 
-    // Sort all items in exact CSS stacking-context paint order
-    const cmpStack = (a, b) => {
-      const pa = a.stackPath || [0];
-      const pb = b.stackPath || [0];
-      const n = Math.max(pa.length, pb.length);
-      for (let i = 0; i < n; i++) {
-        const va = i < pa.length ? pa[i] : 0;
-        const vb = i < pb.length ? pb[i] : 0;
-        if (va !== vb) return va - vb;
+    // Sort all items in exact CSS stacking-context paint order (CSS 2.1 Appendix E phases:
+    // 0: SC own background | 1: negative z-index | 2: non-positioned blocks | 3: non-positioned text |
+    // 4: positioned z-index:auto & z=0 SCs | 5: positive z-index)
+    const buildSortKey = (item) => {
+      const info = itemStackInfo.get(item);
+      const key = [];
+      const chain = (info && info.scChain) || [];
+      for (let i = 0; i < chain.length; i++) {
+        const sc = chain[i];
+        const grp = sc.z < 0 ? 1 : (sc.z === 0 ? 4 : 5);
+        key.push(grp, sc.z, sc.order);
       }
+      if (info && info.isSelfSc && item.kind !== 'text') {
+        key.push(0, 0, item.domOrder);
+      } else if (info && info.posAnchorOrder > 0) {
+        key.push(4, 0, info.posAnchorOrder, item.kind === 'text' ? 1 : 0, info.elOrder, item.domOrder);
+      } else if (item.kind === 'text') {
+        key.push(3, 0, (info && info.elOrder) || 0, item.domOrder);
+      } else {
+        key.push(2, 0, (info && info.elOrder) || 0, item.domOrder);
+      }
+      return key;
+    };
+    const sortKeyCache = new WeakMap();
+    for (const item of items) {
+      sortKeyCache.set(item, buildSortKey(item));
+    }
+    const cmpStack = (a, b) => {
+      const ka = sortKeyCache.get(a) || [2, 0, 0, a.domOrder];
+      const kb = sortKeyCache.get(b) || [2, 0, 0, b.domOrder];
+      const n = Math.min(ka.length, kb.length);
+      for (let i = 0; i < n; i++) {
+        if (ka[i] !== kb[i]) return ka[i] - kb[i];
+      }
+      if (ka.length !== kb.length) return ka.length - kb.length;
       return a.domOrder - b.domOrder;
     };
     items.sort(cmpStack);
@@ -920,13 +1274,17 @@
     let hasBgPic = slideHasBgImage;
     for (const item of items) {
       if (item.kind === 'transformed_visual') {
-        captureRequests.push({
+        const capReq = {
           captureId: item.captureId,
           kind: 'transformed_visual',
           slideIdx,
           rect: item.rect,
           hideChildren: Boolean(item.hideChildren),
-        });
+        };
+        if (item.captureClip) {
+          capReq.captureClip = true;
+        }
+        captureRequests.push(capReq);
         fgCount++;
       } else if (item.kind === 'gradient_box') {
         captureRequests.push({

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import html as html_lib
+from html.parser import HTMLParser
 import json
 import re
 import sys
@@ -729,6 +730,68 @@ def serialize_slide_fragment_html(slide: dict[str, Any]) -> str:
     return "\n".join(parts) + "\n"
 
 
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+class _VisibleTextExtractor(HTMLParser):
+    _SKIP_TAGS = frozenset({"script", "style", "noscript", "template"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self.chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in self._SKIP_TAGS:
+            self._skip_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in self._SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and data:
+            self.chunks.append(data)
+
+
+def _extract_visible_html_text(raw_html: str) -> str:
+    parser = _VisibleTextExtractor()
+    parser.feed(raw_html)
+    parser.close()
+    return " ".join(parser.chunks)
+
+
+def resolve_deck_lang(
+    slides: list[dict[str, Any]],
+    *,
+    title: str | None = None,
+    theme: dict[str, Any] | None = None,
+    lang: str | None = None,
+) -> str:
+    """Resolve HTML document lang attribute: explicit value, theme.lang, or auto-detect ('zh-CN' if CJK text else 'en')."""
+    raw_explicit = (lang or "").strip()
+    if raw_explicit and raw_explicit.lower() != "auto":
+        return raw_explicit
+    theme_lang = str((theme or {}).get("lang") or "").strip()
+    if theme_lang and theme_lang.lower() != "auto":
+        return theme_lang
+
+    samples: list[str] = []
+    if title:
+        samples.append(html_lib.unescape(str(title)))
+    if isinstance(theme, dict) and theme.get("title"):
+        samples.append(html_lib.unescape(str(theme["title"])))
+    for sl in slides or []:
+        if not isinstance(sl, dict):
+            continue
+        raw_html = str(sl.get("html") or "")
+        if raw_html:
+            samples.append(_extract_visible_html_text(raw_html))
+    if _CJK_CHAR_RE.search("\n".join(samples)):
+        return "zh-CN"
+    return "en"
+
+
 def assemble_deck_html(
     slides: list[dict[str, Any]],
     theme: dict[str, Any] | None = None,
@@ -737,6 +800,7 @@ def assemble_deck_html(
     ratio: str | None = None,
     width: int | None = None,
     height: int | None = None,
+    lang: str | None = None,
 ) -> str:
     """Assemble a complete self-contained HTML presentation from per-slide fragments.
 
@@ -925,9 +989,11 @@ def assemble_deck_html(
     sections_html = "\n".join(slide_sections)
     escaped_title = html_lib.escape(deck_title)
     escaped_bg = html_lib.escape(default_bg_hex, quote=True)
+    resolved_lang = resolve_deck_lang(slides, title=deck_title, theme=theme_cfg, lang=lang)
+    escaped_lang = html_lib.escape(resolved_lang, quote=True)
 
     return f"""<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{escaped_lang}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -1304,6 +1370,7 @@ def assemble_deck_html(
       const slides = Array.from(stage.querySelectorAll('.slide'));
       const total = slides.length;
       let currentIndex = 0;
+      let lastNotifiedSlideIndex = -1;
       let idleTimer = null;
 
       const EASE_OUT_EXPO = 'cubic-bezier(0.22, 1, 0.36, 1)';
@@ -1641,6 +1708,12 @@ def assemble_deck_html(
         }}
         document.body.setAttribute('data-polarity', pol);
         if (counterEl) counterEl.textContent = formatCounter(clamped);
+        if (window.parent && window.parent !== window && clamped !== lastNotifiedSlideIndex) {{
+          lastNotifiedSlideIndex = clamped;
+          try {{
+            window.parent.postMessage({{ type: 'oil-deck:slide', index: clamped, slide: clamped + 1, total }}, '*');
+          }} catch (_e) {{}}
+        }}
       }}
 
       function goTo(index, opts) {{
@@ -1994,6 +2067,32 @@ def assemble_deck_html(
         else next();
       }});
 
+      window.addEventListener('message', (e) => {{
+        if (window.parent && window.parent !== window && e.source !== window.parent) return;
+        const msg = e && e.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'oil-deck:go') {{
+          let targetIdx = null;
+          if (typeof msg.index === 'number' && Number.isFinite(msg.index)) {{
+            targetIdx = Math.trunc(msg.index);
+          }} else if (typeof msg.slide === 'number' && Number.isFinite(msg.slide)) {{
+            targetIdx = Math.trunc(msg.slide) - 1;
+          }}
+          if (targetIdx !== null && total > 0) {{
+            const clampedTarget = Math.max(0, Math.min(total - 1, targetIdx));
+            if (clampedTarget === currentIndex) return;
+            if (clampedTarget === targetIdx) {{
+              lastNotifiedSlideIndex = clampedTarget;
+            }}
+            goTo(clampedTarget, {{ instant: Boolean(msg.instant) }});
+          }}
+        }} else if (msg.type === 'oil-deck:next') {{
+          next();
+        }} else if (msg.type === 'oil-deck:prev') {{
+          prev();
+        }}
+      }});
+
       window.deckApi = {{
         version: 2,
         goTo: (n, opts) => goTo((n || 1) - 1, opts),
@@ -2025,13 +2124,15 @@ def compose_deck_file(
     ratio: str | None = None,
     width: int | None = None,
     height: int | None = None,
+    lang: str | None = None,
 ) -> dict[str, Any]:
     """Assemble and write web/index.html, returning a structured summary with lint warnings."""
     canvas_w, canvas_h, ratio_str = resolve_canvas_dimensions(
         ratio=ratio, width=width, height=height, theme=theme
     )
+    resolved_lang = resolve_deck_lang(slides, title=title, theme=theme, lang=lang)
     html_text = assemble_deck_html(
-        slides=slides, theme=theme, title=title, ratio=ratio, width=width, height=height
+        slides=slides, theme=theme, title=title, ratio=ratio, width=width, height=height, lang=resolved_lang
     )
     out_abs = out_path.resolve()
     out_abs.parent.mkdir(parents=True, exist_ok=True)
@@ -2040,6 +2141,7 @@ def compose_deck_file(
         "ok": True,
         "out": str(out_abs),
         "slide_count": len(slides),
+        "lang": resolved_lang,
         "canvas": {"width": canvas_w, "height": canvas_h, "ratio": ratio_str},
         "bytes": out_abs.stat().st_size,
         "lines": len(html_text.splitlines()),
@@ -2089,6 +2191,7 @@ def assemble_from_slides_dir(
     ratio: str | None = None,
     width: int | None = None,
     height: int | None = None,
+    lang: str | None = None,
 ) -> dict[str, Any]:
     """Load per-slide `.html`/`.json` files from `slides_dir` + optional `theme.json` and assemble `out_path`."""
     slides_dir_abs = Path(slides_dir).resolve()
@@ -2112,6 +2215,7 @@ def assemble_from_slides_dir(
         ratio=ratio,
         width=width,
         height=height,
+        lang=lang,
     )
 
 
@@ -2119,10 +2223,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Assemble a seamless HTML presentation (16:9, 3:4, 9:16, 1:1) from compact per-slide fragments."
     )
-    parser.add_argument("--input", type=str, default=None, help="JSON file with {title?, ratio?, theme?, slides:[...]} (or '-' for stdin)")
+    parser.add_argument("--input", type=str, default=None, help="JSON file with {title?, ratio?, lang?, theme?, slides:[...]} (or '-' for stdin)")
     parser.add_argument("--slides-dir", type=Path, default=None, help="Directory of per-slide JSON fragments (s1.json..sN.json)")
     parser.add_argument("--theme", type=Path, default=None, help="Optional theme JSON file when using --slides-dir")
     parser.add_argument("--title", type=str, default=None, help="Optional HTML <title> override")
+    parser.add_argument(
+        "--lang",
+        type=str,
+        default="auto",
+        help="HTML document lang attribute (default: auto -> 'zh-CN' if CJK text detected else 'en', or explicit e.g. 'en', 'zh-CN')",
+    )
     parser.add_argument("--ratio", "--aspect-ratio", dest="ratio", type=str, default=None, help="Canvas aspect ratio: 16:9 (default), 3:4, 9:16, 1:1, or WxH")
     parser.add_argument("--width", type=int, default=None, help="Explicit canvas width override (px)")
     parser.add_argument("--height", type=int, default=None, help="Explicit canvas height override (px)")
@@ -2136,6 +2246,7 @@ def main() -> int:
     payload_ratio: str | None = None
     payload_w: int | None = None
     payload_h: int | None = None
+    payload_lang: str | None = None
 
     if args.input:
         raw_text = sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
@@ -2147,6 +2258,8 @@ def main() -> int:
             theme = dict(payload.get("theme") or {})
             if not title and payload.get("title"):
                 title = str(payload["title"])
+            if payload.get("lang"):
+                payload_lang = str(payload["lang"])
             if payload.get("ratio") or payload.get("aspect_ratio"):
                 payload_ratio = str(payload.get("ratio") or payload.get("aspect_ratio"))
             canvas_field = payload.get("canvas")
@@ -2176,6 +2289,7 @@ def main() -> int:
         print("Error: no slide fragments found.", file=sys.stderr)
         return 2
 
+    effective_lang = args.lang if (args.lang and args.lang.strip().lower() != "auto") else payload_lang
     res = compose_deck_file(
         slides=slides,
         out_path=args.out,
@@ -2184,6 +2298,7 @@ def main() -> int:
         ratio=args.ratio or payload_ratio,
         width=args.width if args.width is not None else payload_w,
         height=args.height if args.height is not None else payload_h,
+        lang=effective_lang,
     )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))

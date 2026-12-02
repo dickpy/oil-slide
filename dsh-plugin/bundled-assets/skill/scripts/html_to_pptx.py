@@ -32,6 +32,7 @@ import sys
 import tempfile
 import threading
 import urllib.parse
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -414,13 +415,17 @@ def add_native_shape(
     border_width_px: float = 0.0,
     radius_px: float = 0.0,
     border_style: str = "solid",
+    shape_kind: str | None = None,
 ) -> Any:
     min_side = max(1.0, min(w, h))
     aspect = (w / h) if h > 0 else 1.0
-    is_oval = (radius_px >= (min_side / 2.0) - 1.2) and (0.85 <= aspect <= 1.18)
-    is_rounded = (not is_oval) and (radius_px >= 1.5)
+    is_diamond = str(shape_kind or "").strip().lower() == "diamond"
+    is_oval = (not is_diamond) and (radius_px >= (min_side / 2.0) - 1.2) and (0.85 <= aspect <= 1.18)
+    is_rounded = (not is_diamond) and (not is_oval) and (radius_px >= 1.5)
 
-    if is_oval:
+    if is_diamond:
+        shape_type = MSO_SHAPE.DIAMOND
+    elif is_oval:
         shape_type = MSO_SHAPE.OVAL
     elif is_rounded:
         shape_type = MSO_SHAPE.ROUNDED_RECTANGLE
@@ -808,6 +813,7 @@ def _emit_box_item(slide: Any, item: dict[str, Any]) -> None:
 
     eff_op = float(item.get("opacity", 1.0))
     radius_px = float(item.get("radiusPx", 0.0))
+    shape_kind = str(item.get("shape") or "").strip().lower() or None
 
     fill_rgba = None
     bg_parsed = parse_css_color(item.get("backgroundColor"))
@@ -849,6 +855,7 @@ def _emit_box_item(slide: Any, item: dict[str, Any]) -> None:
             border_width_px=w0,
             radius_px=radius_px,
             border_style=s0,
+            shape_kind=shape_kind,
         )
         return
 
@@ -864,6 +871,7 @@ def _emit_box_item(slide: Any, item: dict[str, Any]) -> None:
             border_rgba=None,
             border_width_px=0.0,
             radius_px=radius_px,
+            shape_kind=shape_kind,
         )
 
     for side, (bw_f, b_rgb, b_alpha, b_style) in parsed_edges.items():
@@ -1058,46 +1066,107 @@ def _emit_table_item(slide: Any, item: dict[str, Any]) -> Any:
     return tbl_shape
 
 
-def _capture_element_png(page: Any, slide_idx: int, capture_id: str, out_png: Path, hide_children: bool = False) -> bool:
+def _capture_element_png(
+    page: Any,
+    slide_idx: int,
+    capture_id: str,
+    out_png: Path,
+    hide_children: bool = False,
+    *,
+    clip_rect: dict[str, Any] | None = None,
+    canvas_w: float = CANVAS_W_PX,
+    canvas_h: float = CANVAS_H_PX,
+) -> bool:
     sel = f'[data-h2p-id="{capture_id}"]'
     loc = page.locator(sel).first
     if loc.count() == 0:
         return False
     # Isolate ONLY the target element (hide active slide + all siblings so overlapping z-layers never bleed into capture)
-    page.evaluate(
+    sl_rect = page.evaluate(
         """([idx, sel, hideChildren]) => {
             const sl = document.querySelector(`.slide[data-slide="${idx}"]`) ||
                        document.querySelector(`[data-slide="${idx}"]`) ||
                        document.querySelector('.slide.is-active, .slide.active') ||
                        document.body;
             const el = document.querySelector(sel);
-            if (!el) return;
+            if (!el) return null;
             window.__h2pIso = {
                 sl,
-                slVis: sl.style.visibility,
+                slVisVal: sl.style.getPropertyValue('visibility'),
+                slVisPrio: sl.style.getPropertyPriority('visibility'),
                 bodyBg: document.body.style.background,
                 htmlBg: document.documentElement.style.background,
                 el,
-                elVis: el.style.visibility,
+                elVisVal: el.style.getPropertyValue('visibility'),
+                elVisPrio: el.style.getPropertyPriority('visibility'),
                 elColor: el.style.color,
-                hiddenChildren: [],
+                hiddenNodes: [],
             };
+            const keepVisible = new Set([el]);
+            if (!hideChildren) {
+                for (const desc of Array.from(el.querySelectorAll('*'))) {
+                    keepVisible.add(desc);
+                }
+            }
+            const ancestors = new Set();
+            for (let anc = el.parentElement; anc && anc !== sl; anc = anc.parentElement) {
+                ancestors.add(anc);
+            }
+            const isoStyle = document.createElement('style');
+            isoStyle.id = '__h2p-iso-style';
+            isoStyle.textContent = '[data-h2p-iso-hide="1"],[data-h2p-iso-hide="1"]::before,[data-h2p-iso-hide="1"]::after{visibility:hidden!important;}';
+            (document.head || document.documentElement).appendChild(isoStyle);
+            window.__h2pIso.isoStyle = isoStyle;
             document.documentElement.style.background = 'transparent';
             document.body.style.background = 'transparent';
-            sl.style.visibility = 'hidden';
-            el.style.visibility = 'visible';
-            if (hideChildren) {
-                for (const ch of Array.from(el.children)) {
-                    window.__h2pIso.hiddenChildren.push([ch, ch.style.visibility]);
-                    ch.style.visibility = 'hidden';
+            sl.setAttribute('data-h2p-iso-hide', '1');
+            sl.style.setProperty('visibility', 'hidden', 'important');
+            for (const node of Array.from(sl.querySelectorAll('*'))) {
+                if (keepVisible.has(node)) continue;
+                const isAnc = ancestors.has(node);
+                window.__h2pIso.hiddenNodes.push([
+                    node,
+                    node.style.getPropertyValue('visibility'),
+                    node.style.getPropertyPriority('visibility'),
+                    isAnc ? null : node.style.getPropertyValue('opacity'),
+                    isAnc ? null : node.style.getPropertyPriority('opacity'),
+                ]);
+                node.setAttribute('data-h2p-iso-hide', '1');
+                node.style.setProperty('visibility', 'hidden', 'important');
+                if (!isAnc) {
+                    node.style.setProperty('opacity', '0', 'important');
                 }
+            }
+            el.style.setProperty('visibility', 'visible', 'important');
+            if (hideChildren) {
                 el.style.color = 'transparent';
             }
+            const r = sl.getBoundingClientRect();
+            return { x: r.left, y: r.top, w: r.width, h: r.height };
         }""",
         [slide_idx, sel, hide_children],
     )
     try:
-        loc.screenshot(path=str(out_png), omit_background=True, animations="disabled", timeout=15000)
+        if clip_rect is not None and isinstance(sl_rect, dict):
+            cw_f = max(1.0, float(canvas_w))
+            ch_f = max(1.0, float(canvas_h))
+            cx = max(0.0, float(clip_rect["x"]))
+            cy = max(0.0, float(clip_rect["y"]))
+            cw = min(cw_f, float(clip_rect["x"]) + float(clip_rect["w"])) - cx
+            ch = min(ch_f, float(clip_rect["y"]) + float(clip_rect["h"])) - cy
+            if cw <= 0.5 or ch <= 0.5:
+                return False
+            vp_scale_x = (float(sl_rect["w"]) / cw_f) if float(sl_rect.get("w") or 0) > 0 else 1.0
+            vp_scale_y = (float(sl_rect["h"]) / ch_f) if float(sl_rect.get("h") or 0) > 0 else 1.0
+            vp_clip = {
+                "x": max(0.0, float(sl_rect["x"]) + cx * vp_scale_x),
+                "y": max(0.0, float(sl_rect["y"]) + cy * vp_scale_y),
+                "width": max(1.0, cw * vp_scale_x),
+                "height": max(1.0, ch * vp_scale_y),
+            }
+            page.screenshot(path=str(out_png), clip=vp_clip, omit_background=True, animations="disabled", timeout=15000)
+        else:
+            loc.screenshot(path=str(out_png), omit_background=True, animations="disabled", timeout=15000)
         ok = out_png.is_file() and out_png.stat().st_size > 0
     except Exception:
         ok = False
@@ -1106,12 +1175,36 @@ def _capture_element_png(page: Any, slide_idx: int, capture_id: str, out_png: Pa
             """() => {
                 const st = window.__h2pIso;
                 if (!st) return;
-                for (const [ch, prev] of st.hiddenChildren) {
-                    ch.style.visibility = prev;
+                for (const [node, prevVisVal, prevVisPrio, prevOpVal, prevOpPrio] of st.hiddenNodes) {
+                    node.removeAttribute('data-h2p-iso-hide');
+                    if (prevVisVal) {
+                        node.style.setProperty('visibility', prevVisVal, prevVisPrio || '');
+                    } else {
+                        node.style.removeProperty('visibility');
+                    }
+                    if (prevOpVal !== null) {
+                        if (prevOpVal) {
+                            node.style.setProperty('opacity', prevOpVal, prevOpPrio || '');
+                        } else {
+                            node.style.removeProperty('opacity');
+                        }
+                    }
+                }
+                st.sl.removeAttribute('data-h2p-iso-hide');
+                if (st.isoStyle && st.isoStyle.parentNode) {
+                    st.isoStyle.parentNode.removeChild(st.isoStyle);
                 }
                 st.el.style.color = st.elColor || '';
-                st.el.style.visibility = st.elVis || '';
-                st.sl.style.visibility = st.slVis || '';
+                if (st.elVisVal) {
+                    st.el.style.setProperty('visibility', st.elVisVal, st.elVisPrio || '');
+                } else {
+                    st.el.style.removeProperty('visibility');
+                }
+                if (st.slVisVal) {
+                    st.sl.style.setProperty('visibility', st.slVisVal, st.slVisPrio || '');
+                } else {
+                    st.sl.style.removeProperty('visibility');
+                }
                 document.body.style.background = st.bodyBg || '';
                 document.documentElement.style.background = st.htmlBg || '';
                 delete window.__h2pIso;
@@ -1769,15 +1862,16 @@ def extract_slide_capture_requests(
         kind = item.get("kind")
         cid = item.get("captureId")
         if kind == "transformed_visual" and cid:
-            requests_out.append(
-                {
-                    "captureId": str(cid),
-                    "kind": "transformed_visual",
-                    "slideIdx": slide_idx,
-                    "rect": item.get("rect"),
-                    "hideChildren": bool(item.get("hideChildren")),
-                }
-            )
+            req_entry: dict[str, Any] = {
+                "captureId": str(cid),
+                "kind": "transformed_visual",
+                "slideIdx": slide_idx,
+                "rect": item.get("rect"),
+                "hideChildren": bool(item.get("hideChildren")),
+            }
+            if item.get("captureClip"):
+                req_entry["captureClip"] = True
+            requests_out.append(req_entry)
             fg_count += 1
         elif kind == "gradient_box" and cid:
             requests_out.append(
@@ -2468,7 +2562,16 @@ def _build_slide_from_extracted(
             out_png = resolver.resolve_capture(cid)
             if out_png is None and page is not None and cid:
                 cand_png = tmp_dir / f"{cid}.png"
-                if _capture_element_png(page, s_idx, cid, cand_png, hide_children=bool(item.get("hideChildren"))):
+                if _capture_element_png(
+                    page,
+                    s_idx,
+                    cid,
+                    cand_png,
+                    hide_children=bool(item.get("hideChildren")),
+                    clip_rect=r if item.get("captureClip") else None,
+                    canvas_w=canvas_w,
+                    canvas_h=canvas_h,
+                ):
                     out_png = cand_png
             if out_png is not None and out_png.is_file():
                 cx = max(0.0, float(r["x"]))
@@ -2639,6 +2742,125 @@ def _build_slide_from_extracted(
     return stats, curr_morph_ids
 
 
+_EP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"
+_GENERIC_TITLES = {"", "presentation", "document", "slide deck", "untitled", "index"}
+
+
+def _is_valid_xml10_char(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        cp in (0x9, 0xA, 0xD)
+        or (0x20 <= cp <= 0xD7FF)
+        or (0xE000 <= cp <= 0xFFFD)
+        or (0x10000 <= cp <= 0x10FFFF)
+    )
+
+
+def _strip_xml_control_chars(text: str) -> str:
+    return "".join(ch for ch in text if _is_valid_xml10_char(ch))
+
+
+def _resolve_deck_title(prs: Any, explicit_title: str | None = None, fallback_stem: str = "") -> str:
+    """Resolve a clean presentation title from HTML <title>, slide 1 largest text, or filename stem."""
+    cleaned = re.sub(r"\s+", " ", _strip_xml_control_chars(str(explicit_title or ""))).strip()
+    if cleaned and cleaned.lower() not in _GENERIC_TITLES:
+        return cleaned[:120]
+    if len(prs.slides) > 0:
+        best_pt = -1.0
+        best_text = ""
+        for shape in prs.slides[0].shapes:
+            if not shape.has_text_frame:
+                continue
+            txt = re.sub(r"\s+", " ", _strip_xml_control_chars(shape.text_frame.text or "")).strip()
+            if not txt:
+                continue
+            max_pt = 0.0
+            for para in shape.text_frame.paragraphs:
+                if para.font and para.font.size:
+                    max_pt = max(max_pt, float(para.font.size.pt))
+                for run in para.runs:
+                    if run.font and run.font.size:
+                        max_pt = max(max_pt, float(run.font.size.pt))
+            if max_pt > best_pt:
+                best_pt = max_pt
+                best_text = txt
+        if best_text:
+            return best_text[:120]
+    stem = re.sub(r"[-_]+", " ", _strip_xml_control_chars(str(fallback_stem or ""))).strip()
+    return (stem or "Presentation")[:120]
+
+
+def _sanitize_pptx_doc_props(
+    prs: Any,
+    *,
+    title: str | None = None,
+    canvas_w: int = int(CANVAS_W_PX),
+    canvas_h: int = int(CANVAS_H_PX),
+    fallback_stem: str = "",
+) -> None:
+    """Replace stock python-pptx docProps/core.xml and docProps/app.xml defaults with clean, accurate metadata."""
+    resolved_title = _resolve_deck_title(prs, explicit_title=title, fallback_stem=fallback_stem)
+    now_utc = datetime.now(timezone.utc)
+
+    cp = prs.core_properties
+    cp.title = resolved_title
+    cp.author = "Oil Slide"
+    cp.last_modified_by = "Oil Slide"
+    cp.comments = ""
+    cp.created = now_utc
+    cp.modified = now_utc
+    cp.revision = 1
+
+    total_slides = len(prs.slides)
+    total_paragraphs = 0
+    total_words = 0
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            tfs: list[Any] = []
+            if shape.has_table:
+                for row in shape.table.rows:
+                    for cell in row.cells:
+                        tfs.append(cell.text_frame)
+            elif shape.has_text_frame:
+                tfs.append(shape.text_frame)
+            for tf in tfs:
+                for para in tf.paragraphs:
+                    txt = (para.text or "").strip()
+                    if txt:
+                        total_paragraphs += 1
+                        total_words += len(re.findall(r"[A-Za-z0-9_]+|[\u3400-\u9fff]", txt))
+
+    ratio = float(canvas_w) / max(1.0, float(canvas_h))
+    pres_fmt = "On-screen Show (16:9)" if abs(ratio - (16.0 / 9.0)) < 0.02 else "Custom"
+
+    for part in prs.part.package.iter_parts():
+        if str(getattr(part, "partname", "")).lower() != "/docprops/app.xml":
+            continue
+        try:
+            root = etree.fromstring(part.blob)
+            updates = {
+                "Application": "Oil Slide",
+                "PresentationFormat": pres_fmt,
+                "Slides": str(total_slides),
+                "Paragraphs": str(total_paragraphs),
+                "Words": str(total_words),
+                "TotalTime": "0",
+            }
+            for tag, val in updates.items():
+                el = root.find(f"{{{_EP_NS}}}{tag}")
+                if el is None:
+                    el = etree.SubElement(root, f"{{{_EP_NS}}}{tag}")
+                el.text = val
+            for stale_tag in ("HeadingPairs", "TitlesOfParts"):
+                stale_el = root.find(f"{{{_EP_NS}}}{stale_tag}")
+                if stale_el is not None:
+                    root.remove(stale_el)
+            part._blob = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        except Exception:
+            pass
+        break
+
+
 def build_pptx_from_manifest(
     manifest: dict[str, Any],
     assets: Any,
@@ -2697,6 +2919,13 @@ def build_pptx_from_manifest(
             )
             per_slide_stats.append(stats)
 
+    _sanitize_pptx_doc_props(
+        prs,
+        title=str(manifest.get("title") or "").strip() or None,
+        canvas_w=canvas_w,
+        canvas_h=canvas_h,
+        fallback_stem=out_abs.stem,
+    )
     prs.save(str(out_abs))
     result: dict[str, Any] = {
         "ok": True,
@@ -2882,6 +3111,7 @@ def extract_manifest_from_html(
 
             base_url = f"http://127.0.0.1:{port}/{rel_url}"
             page.goto(f"{base_url}?slide=1", wait_until="domcontentloaded", timeout=20000)
+            doc_title = (page.title() or "").strip()
             slide_count = int(
                 page.evaluate(
                     """() => {
@@ -2907,11 +3137,14 @@ def extract_manifest_from_html(
         server.shutdown()
         server.server_close()
 
-    return {
+    manifest_out: dict[str, Any] = {
         "manifest_version": MANIFEST_VERSION,
         "canvas": {"width": canvas_w, "height": canvas_h},
         "slides": slides_out,
     }
+    if doc_title:
+        manifest_out["title"] = doc_title
+    return manifest_out
 
 
 def compile_html_to_pptx(
@@ -3009,6 +3242,7 @@ def compile_html_to_pptx(
 
                 base_url = f"http://127.0.0.1:{port}/{rel_url}"
                 page.goto(f"{base_url}?slide=1", wait_until="domcontentloaded", timeout=20000)
+                doc_title = (page.title() or "").strip()
                 slide_count = int(
                     page.evaluate(
                         """() => {
@@ -3049,6 +3283,13 @@ def compile_html_to_pptx(
         server.shutdown()
         server.server_close()
 
+    _sanitize_pptx_doc_props(
+        prs,
+        title=doc_title or None,
+        canvas_w=canvas_w,
+        canvas_h=canvas_h,
+        fallback_stem=out_abs.stem,
+    )
     prs.save(str(out_abs))
     result: dict[str, Any] = {
         "ok": True,

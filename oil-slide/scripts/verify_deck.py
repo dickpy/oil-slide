@@ -971,6 +971,116 @@ def capture_html_slides(
                             }
                             return false;
                         };
+                        const getImgTreeEffOpacity = (el) => {
+                            let op = 1.0;
+                            let cur = el;
+                            while (cur && cur !== rootNode.parentElement) {
+                                op *= parseFloat(getComputedStyle(cur).opacity || '1');
+                                if (cur === rootNode) break;
+                                cur = cur.parentElement;
+                            }
+                            return op;
+                        };
+                        const parseImgCssAlpha = (col) => {
+                            if (!col) return 0;
+                            const s = String(col).trim().toLowerCase();
+                            if (!s || s === 'transparent') return 0;
+                            const m = s.match(/rgba?\\(\\s*[\\d.]+\\s*[,\\s]\\s*[\\d.]+\\s*[,\\s]\\s*[\\d.]+\\s*(?:[,/]\\s*([\\d.]+%?)\\s*)?\\)/i);
+                            if (!m) return 1;
+                            if (m[1] === undefined) return 1;
+                            if (m[1].endsWith('%')) return parseFloat(m[1]) / 100.0;
+                            return parseFloat(m[1]);
+                        };
+                        const isClipOverflowVal = (v) => v === 'hidden' || v === 'clip' || v === 'scroll' || v === 'auto';
+                        const hasCssRotOrSkew = (ecs) => {
+                            if ((ecs.rotate && ecs.rotate !== 'none') || (ecs.scale && ecs.scale !== 'none')) return true;
+                            const tf = ecs.transform;
+                            if (!tf || tf === 'none') return false;
+                            const m2 = tf.match(/^matrix\\(([^)]+)\\)$/);
+                            const m3 = !m2 ? tf.match(/^matrix3d\\(([^)]+)\\)$/) : null;
+                            let a = 1, b = 0, c = 0, d = 1;
+                            if (m2) {
+                                const p = m2[1].split(',').map(Number);
+                                if (p.length === 6 && p.every(Number.isFinite)) [a, b, c, d] = p;
+                            } else if (m3) {
+                                const p = m3[1].split(',').map(Number);
+                                if (p.length === 16 && p.every(Number.isFinite)) { a = p[0]; b = p[1]; c = p[4]; d = p[5]; }
+                            }
+                            const rotDeg = Math.atan2(b, a) * (180.0 / Math.PI);
+                            const dot = Math.abs(a * c + b * d);
+                            const l1 = Math.hypot(a, b), l2 = Math.hypot(c, d);
+                            const normDot = (l1 > 1e-6 && l2 > 1e-6) ? (dot / (l1 * l2)) : dot;
+                            return (Math.abs(rotDeg) > 0.5) || (dot > 0.02) || (normDot > 0.02);
+                        };
+                        const establishesFixedImgCB = (acs) => (
+                            (acs.transform && acs.transform !== 'none') ||
+                            (acs.rotate && acs.rotate !== 'none') ||
+                            (acs.scale && acs.scale !== 'none') ||
+                            (acs.translate && acs.translate !== 'none') ||
+                            (acs.filter && acs.filter !== 'none') ||
+                            (acs.backdropFilter && acs.backdropFilter !== 'none') ||
+                            (acs.webkitBackdropFilter && acs.webkitBackdropFilter !== 'none') ||
+                            (acs.perspective && acs.perspective !== 'none')
+                        );
+                        const establishesAbsImgCB = (acs) => acs.position !== 'static' || establishesFixedImgCB(acs);
+                        const isImgClippedOutByAncestor = (imgEl, ir) => {
+                            let curPos = getComputedStyle(imgEl).position;
+                            let cur = imgEl.parentElement;
+                            while (cur && cur !== rootNode) {
+                                const acs = getComputedStyle(cur);
+                                let skipsAnc = false;
+                                if (curPos === 'fixed') {
+                                    if (!establishesFixedImgCB(acs)) skipsAnc = true;
+                                } else if (curPos === 'absolute') {
+                                    if (!establishesAbsImgCB(acs)) skipsAnc = true;
+                                }
+                                if (!skipsAnc) {
+                                    const cX = isClipOverflowVal(acs.overflowX) || isClipOverflowVal(acs.overflow);
+                                    const cY = isClipOverflowVal(acs.overflowY) || isClipOverflowVal(acs.overflow);
+                                    if (cX || cY) {
+                                        const ar = cur.getBoundingClientRect();
+                                        const isRot = hasCssRotOrSkew(acs);
+                                        const bL = !isRot && acs.borderLeftStyle !== 'none' ? (parseFloat(acs.borderLeftWidth) || 0) : 0;
+                                        const bR = !isRot && acs.borderRightStyle !== 'none' ? (parseFloat(acs.borderRightWidth) || 0) : 0;
+                                        const bT = !isRot && acs.borderTopStyle !== 'none' ? (parseFloat(acs.borderTopWidth) || 0) : 0;
+                                        const bB = !isRot && acs.borderBottomStyle !== 'none' ? (parseFloat(acs.borderBottomWidth) || 0) : 0;
+                                        if (cX && (ir.right <= ar.left + bL + 0.5 || ir.left >= ar.right - bR - 0.5)) return true;
+                                        if (cY && (ir.bottom <= ar.top + bT + 0.5 || ir.top >= ar.bottom - bB - 0.5)) return true;
+                                    }
+                                    curPos = acs.position;
+                                }
+                                cur = cur.parentElement;
+                            }
+                            return false;
+                        };
+                        const hasAtomicTransformedVisual = (el) => {
+                            if ((el.textContent || '').trim().length > 0) return false;
+                            const effOp = getImgTreeEffOpacity(el);
+                            if (effOp >= 0.999) return false;
+                            const er = el.getBoundingClientRect();
+                            if (er.width <= 0.25 || er.height <= 0.25 || er.right <= 0.5 || er.left >= window.innerWidth - 0.5 || er.bottom <= 0.5 || er.top >= window.innerHeight - 0.5) return false;
+                            const ecs = getComputedStyle(el);
+                            if (!hasCssRotOrSkew(ecs)) return false;
+                            const hasBgImg = Boolean(ecs.backgroundImage && ecs.backgroundImage !== 'none');
+                            const hasBgCol = parseImgCssAlpha(ecs.backgroundColor) * effOp > 0.01;
+                            const hasBdr = (
+                                (ecs.borderTopStyle !== 'none' && (parseFloat(ecs.borderTopWidth) || 0) > 0.1 && parseImgCssAlpha(ecs.borderTopColor) * effOp > 0.01) ||
+                                (ecs.borderRightStyle !== 'none' && (parseFloat(ecs.borderRightWidth) || 0) > 0.1 && parseImgCssAlpha(ecs.borderRightColor) * effOp > 0.01) ||
+                                (ecs.borderBottomStyle !== 'none' && (parseFloat(ecs.borderBottomWidth) || 0) > 0.1 && parseImgCssAlpha(ecs.borderBottomColor) * effOp > 0.01) ||
+                                (ecs.borderLeftStyle !== 'none' && (parseFloat(ecs.borderLeftWidth) || 0) > 0.1 && parseImgCssAlpha(ecs.borderLeftColor) * effOp > 0.01)
+                            );
+                            return hasBgImg || hasBgCol || hasBdr;
+                        };
+                        const findAtomicTransformedRoot = (imgEl) => {
+                            let found = null;
+                            let cur = imgEl.parentElement;
+                            while (cur && cur !== rootNode) {
+                                if (hasAtomicTransformedVisual(cur)) found = cur;
+                                cur = cur.parentElement;
+                            }
+                            return found;
+                        };
+                        const countedAtomicRoots = new Set();
                         for (const img of Array.from(rootNode.querySelectorAll('img'))) {
                             if (img.hasAttribute('data-export-ignore')) continue;
                             if (isHiddenImgTree(img)) continue;
@@ -978,6 +1088,15 @@ def capture_html_slides(
                             const ir = img.getBoundingClientRect();
                             if (ir.width <= 1 || ir.height <= 1) continue;
                             if (ir.right <= 0.5 || ir.left >= window.innerWidth - 0.5 || ir.bottom <= 0.5 || ir.top >= window.innerHeight - 0.5) continue;
+                            if (isImgClippedOutByAncestor(img, ir)) continue;
+                            const atomicRoot = findAtomicTransformedRoot(img);
+                            if (atomicRoot) {
+                                if (!countedAtomicRoots.has(atomicRoot)) {
+                                    countedAtomicRoots.add(atomicRoot);
+                                    allVisibleImgCount++;
+                                }
+                                continue;
+                            }
                             allVisibleImgCount++;
                             if (ir.left <= 2 && ir.top <= 2 && ir.width >= window.innerWidth - 4 && ir.height >= window.innerHeight - 4) {
                                 fullBleedImgCount++;

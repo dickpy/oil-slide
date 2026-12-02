@@ -31,6 +31,7 @@
 3. **满版净板重绘**：若参考图超过 `2 MiB`，先用 `scripts/prepare_plate.py prepare-ref` 压缩为 JPEG 再作 `--ref`；生成净板后必须亲自看图确认零幽灵残字或 Logo 印记。
 4. **裁切边界与出血贴边纪律**：
    - **清理裁切杂边**：每张裁切图入画前检查四边，确认未带入原参考图的页眉/页脚细线、邻列留白边条或残留字屑；若存在，向内收紧 `--bbox` 重裁或以 `object-fit: cover` 铺满相框。
+   - **区分平面 2D 边框/标尺与立体 3D 透视标记**：参考图里正面平贴的 2D 框线、铭牌或线性标尺，裁切时向内避开并改用原生 HTML/CSS 与 `<img>` 边框重建；附着在立体物件透视面上的 3D 刻度或表面纹理标记则完整保留，避免生硬擦除留下修补痕。
    - **禁止悬空硬切边**：被截断的主体边缘必须三选一——贴死对应画布边缘（`top/bottom/left/right: 0`，`verify_deck.py` 以 `floating-bleed-cutout` 拦截悬空刀口）、收进显式 CSS 边框/相框（`html_to_pptx.py` 自动保留 `<img>` 的原生 PPTX 边框），或用 `--fade-edge`（纯色底加 `--matte-bg`）自然溶出。
 
 ## 二、先量测像素坐标骨架（`scripts/measure_slide_layout.py`）
@@ -103,9 +104,11 @@
      - **通用锁定**：**逐字锁死文案**（不凭空加删行），**锁死色值与分隔线粗细**（不把黑字改橙或把实线淡化成浅灰），**锁死图表包围盒高度与点/柱密度**（视觉非背景墨量比 `ink_parity.nonbg_ratio` 保持在 `0.80–1.20`）。
 3. **无黑边无缝视口缩放、分页打印与触屏翻页**：`html, body` 动态同步当前页 `data-bg`（零黑边、零阴影）；`.deck-stage` 锁定 `position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px;` 并用 JS `fitStage()` 做 `translate(-50%, -50%) scale(Math.min(innerWidth/1920, innerHeight/1080))`；`?slide=1..N` 自动激活 `body.capture-mode` 隐藏控件与触屏热区；内置 `@media print`（`@page { size: 1920px 1080px; margin: 0; }`，自动展开全页、解除缩放并按页分页，浏览器直接打印/另存 PDF 即为标准 16:9 演示稿）以及触屏设备的左右隐形点击翻页热区与左右滑动翻页（桌面精细指针下自动隐藏热区）。
 4. **跨端字体、字距与数据一致性纪律**：
-   - **PPTX 友好 DOM**：全部文字保持真实 HTML 文本（不栅格化），卡片、细线、强调竖条与 `<img>` 边框使用清晰 CSS `background` / `border` / `border-left` / `border-radius`，由 `html_to_pptx.py` 1:1 转为原生对象与图片边框。
+   - **PPTX 友好 DOM**：全部文字保持真实 HTML 文本（不栅格化）；容器与留白遵循 [品牌实测与构图规则](brand-and-canvas.md)。需要原生形状或边框的元素使用清晰 CSS `background` / `border` / `border-radius`，由 `html_to_pptx.py` 1:1 转为原生对象与图片边框。
    - **粗体字宽与字距克制**：导出 `.pptx` 时，无衬线 `font-weight >= 800` 会映射为更宽的跨平台粗体（`Arial Black`），`600–700` 映射为 `Helvetica Neue` / `Microsoft YaHei`。大标题与宽数字容器需预留字宽余量，**粗体英文大标与 KPI 数字默认 `letter-spacing: 0`**（避免负字距在跨渲染器下引起相邻字母或货币符号粘连）。
+   - **PPTX 可读字阶**：画布按 `1920px HTML → 960pt PPTX`（`2px = 1pt`）等比换算，主要阅读正文与数据标注在版面允许时保持 `≥ 20–24px`（PPTX `10–12pt`），确保投影与导出后清晰可读。
    - **图表几何与文案口径一致**：柱长、时间轴跨度、热力色阶与网格列宽必须由所标数值按统一比例算出；标题断言、指标口径、分母和单位须与同页图表/表格一致，避免同页混用矛盾来源措辞（如标题写「权威实测」而页脚注「示例数据」）；若页内放置二维码等可扫描交互图形，须生成真实可解码图形而非装饰网格。
+   - **原创与事实卫生**：生图提示词中的画风描述仅使用通用艺术流派、材质、光影与构图语汇（不点名在世艺术家、商业出版物或无关第三方品牌作风格锚点；这不影响门禁 2 与门禁 3 要求纳入的演示主体自身官方 Logo、吉祥物与真实素材）；绝不虚构未经核实的第三方背书、奖项或实测指标。
 5. **克制动效与一镜到底双端协议（HTML + 原生 PPTX 同源）**：
    - `theme.motion` 默认 `"none"`（纯静态，不加任何入场与转场）；用户明确要动画时才设 `"refined"`（克制）或 `"cinematic"`（发布会节奏）；单页片段可选 `transition`（`"auto"|"none"|"fade"|"push"|"morph"`）与 `transition_dur`（ms）。
    - **一镜到底（Morph）**：整套 10–15 页只在 **1–3 处核心转折**使用；在前后相邻两页的 **1–3 个锚点元素**（主视觉图、大号 KPI、核心卡片/短标题）上标记相同 `data-morph-id="hero-card"`，HTML 端执行零克隆 3 层 FLIP 平滑插值，PPTX 端自动生成 `!!hero-card` 命名配对与 `<p159:morph option="byObject"/>`（附 `<mc:Fallback><p:fade/></mc:Fallback>`）。**严禁**对长段正文段落加 `data-morph-id`。
@@ -157,3 +160,4 @@
 | PPTX 大标或大数字出现字距粘连/意外换行 | 粗体设了负 `letter-spacing` 或 `>= 800` 映射 `Arial Black` 变宽 | 粗体大标与 KPI 设 `letter-spacing: 0`，或改用 `font-weight: 700` 并预留行宽 |
 | PPTX 字号或坐标整体放大 1.5 倍 | 误用 96 DPI 的 `0.75 pt/px` | 统一使用 `0.5 pt/px` 与 `6350 EMU/px`（`html_to_pptx.py` 已内建） |
 | Keynote/PowerPoint 中文换行跑偏 | 仅写 `<a:latin>` 缺 `<a:ea>` | 同步写入 `<a:ea>` 并设 `margin=0` |
+| PPTX 卡片顶/底实色栏出现 1px 白缝或边角外探 | 内部填充块未按父边框宽度内缩，或与父边框叠加错位 | 使内部填充块按父边框宽度内缩，或由外层容器统一绘制边框 |
