@@ -33,11 +33,15 @@ npx skills add dickpy/oil-slide --skill oil-slide
 
 **DeepSeek Harness 插件**
 
+桌面端和 Web 端可以在 **插件 → 发现 → 添加索引源** 填入 [Oil Slide 版本索引](https://raw.githubusercontent.com/dickpy/oil-slide/main/dsh-market.json)，再搜索 **Oil Slide** 安装。找不到「发现」时，在插件页的实验性插件里启用「自定义插件索引」，或先升级 DSH。
+
+Web / CLI 也可以直接安装已验证的 `0.2.1`。这条命令同样适用于从旧版原地升级。
+
 ```bash
-dsh plugin --profile web add "github:dickpy/oil-slide#path:/dsh-plugin"
+dsh plugin --profile web add "git+https://github.com/dickpy/oil-slide.git#da7a4a35d5b6a514407f2813cae012f187f6c0ed&path:/dsh-plugin"
 ```
 
-重启 Harness，在右侧的 **Oil Slide** 面板看大纲、选设计稿和下载 PPTX。使用其他 profile 时，把 `web` 换成对应名称。[DSH 插件文档](dsh-plugin/README.md)
+使用其他 profile 时，换成原来的名称。更新后按宿主提示重启，再打开右侧的 **Oil Slide** 面板。[DSH 安装与升级说明](dsh-plugin/README.md#install-and-update)
 
 生图和纯图 PPTX 需要 Python 3.10+、Pillow、requests 和 python-pptx。可编辑版另外使用仓库附带的 `editppt`。[依赖与安装步骤](oil-slide/README.md)
 

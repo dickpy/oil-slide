@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "title": { "en": "Oil Slide Releases", "zh": "Oil Slide 版本" },
+  "plugins": [
+    {
+      "name": "dsh-oil-slide",
+      "title": "Oil Slide",
+      "description": {
+        "en": "Review an outline and visual drafts, then export image and editable PowerPoint decks with your own image provider.",
+        "zh": "确认大纲和设计稿，使用自己的生图渠道生成纯图版和可编辑版 PPTX。"
+      },
+      "author": "Oil Oil · dickpy fork",
+      "icon": "dsh-plugin/assets/oil-slide-mark-512.png",
+      "homepage": "https://github.com/dickpy/oil-slide#readme",
+      "repository": {
+        "url": "https://github.com/dickpy/oil-slide",
+        "directory": "dsh-plugin"
+      },
+      "versions": [
+        {
+          "version": "0.2.1",
+          "publishTimestamp": 1796308194,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dickpy/oil-slide",
+            "commit": "da7a4a35d5b6a514407f2813cae012f187f6c0ed",
+            "path": "dsh-plugin"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+          }
+        }
+      ]
+    }
+  ]
+}

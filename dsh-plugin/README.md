@@ -12,20 +12,43 @@ Oil Slide plugin for DeepSeek Harness. Review an outline, pick from 1–3 design
 - **Optional editable reconstruction**: The bundled `editppt` CLI, installed from `oil-slide/vendor/image-to-editable-ppt/cli`. See [setup and verification](../oil-slide/references/staged-pptx.md#4-optional-separate-editable-pptx).
 - **Optional HTML preview and compilation**: Playwright with Chromium. Run `oil_slide_doctor` in DSH for the environment check.
 
-## Install
+## Install and update
 
-Replace `web` with your profile name if needed, then restart Harness to open the **Oil Slide** right-sidebar panel.
+### From DSH Discover
 
-Install this fork with its prebuilt plugin and bundled skills:
+In **Plugins**, enable the experimental **Custom plugin indexes** bundle if
+**Discover** is hidden. Select **Discover → Add index source** and add the
+[Oil Slide release index](https://raw.githubusercontent.com/dickpy/oil-slide/main/dsh-market.json).
+Search for **Oil Slide**, confirm installation, and enable the bundle if
+prompted. The index publishes exact versions and Git commits and works with
+DSH's native update dialog. [DSH plugin index guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.md)
+
+### From a terminal or the manual install field
+
+For Web / CLI, install the current verified version with this command. Replace
+`web` with the profile that already contains the plugin when upgrading.
 
 ```bash
-dsh plugin --profile web add "github:dickpy/oil-slide#path:/dsh-plugin"
+dsh plugin --profile web add "git+https://github.com/dickpy/oil-slide.git#da7a4a35d5b6a514407f2813cae012f187f6c0ed&path:/dsh-plugin"
 ```
 
-On an existing installation, update the plugin in the same profile and fully
-restart the Harness host. Reloading the browser tab alone keeps its current
-host process. A 404 from `/api/oilSlide/getImageChannels` indicates the settings
-route is missing from that host.
+In the desktop plugin install dialog, paste only the `git+https://…` spec
+inside the quotes. Enable Oil Slide if prompted. Restart the Harness host
+when DSH asks for it. This also refreshes the settings routes on hosts still
+serving a 404 from `/api/oilSlide/getImageChannels`.
+
+### Upgrading an existing installation
+
+- **Pinned Git installation from this fork**. Use the **Update** action from
+  Discover when the index offers a newer compatible version.
+- **Installed with the older `github:dickpy/oil-slide#path:/dsh-plugin` address**.
+  Reinstall over the existing package in the same profile with the pinned
+  command above. This records the exact commit DSH can return to during a
+  future update. Image channels are stored separately on the DSH host and
+  are retained by the upgrade.
+- **Discover or the Git update action is unavailable**. Use the pinned
+  install spec to update in place. The npm Versions section applies to
+  packages installed from a registry.
 
 ## What It Provides
 
@@ -58,3 +81,9 @@ pnpm check
 ```
 
 `pnpm release:build` runs `scripts/sync-assets.mjs` and the build, writing `bundled-assets/` (the `oil-slide` skill and brand assets) and `lib/`. Both are committed so the plugin installs straight from npm or GitHub with no build step; rerun it and commit after changing the skill or the plugin source.
+
+For a new release, bump the version in `dsh-plugin/package.json`, run the
+release build, and push the commit that contains both the version and the
+artifacts. Then add that version, its full commit SHA, publish time, and
+matching `engines.dsh` to [the release index](../dsh-market.json). DSH
+compares versions and uses the indexed commit for installation and rollback.
