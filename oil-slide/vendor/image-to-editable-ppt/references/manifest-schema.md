@@ -51,7 +51,7 @@ Key fields:
 
 `image_backend` is written by `editppt prepare` and may be overwritten by `editppt run backend` when needed. Parent-level backend selection policy lives in `SKILL.md` subsection "Image Backend Selection".
 
-New runs record the user-configured Images API. If a request fails, keep the page pending until the channel is available. The manifest contains neither the endpoint credentials nor a fallback account.
+New runs record the user-configured Images API. If all configured models fail, keep the page pending until a provider is available. The manifest contains neither the endpoint credentials nor a fallback account.
 
 ## `page_jobs.json`
 

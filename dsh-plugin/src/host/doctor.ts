@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import type { ResolvedPluginAssets } from "./assets.ts";
-import { getImageChannel } from "./imageChannel.ts";
+import { getImageChannels } from "./imageChannel.ts";
 import type { DoctorCheck, DoctorReport } from "../shared/types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -269,12 +269,12 @@ export async function runEnvironmentDoctor(options: {
     }
   }
 
-  const channel = await getImageChannel({env, platform, homeDir}).catch(() => null);
-  const configured = Boolean(channel?.baseUrl && channel.model);
+  const settings = await getImageChannels({env, platform, homeDir}).catch(() => null);
+  const model = settings?.routes[0]?.model ?? settings?.environmentModel;
   checks.push({
-    id: "image-channel", label: "自定义生图渠道", status: configured ? "ok" : "warn",
-    detail: configured ? `已配置模型 ${channel?.model}` : "尚未配置可用的生图渠道",
-    ...(!configured && {fixHint: "打开 Oil Slide → 生图设置，填写 Base URL 和模型名。"}),
+    id: "image-channel", label: "自定义生图渠道", status: model ? "ok" : "warn",
+    detail: model ? `已配置默认模型 ${model}` : "尚未配置可用的生图渠道",
+    ...(!model && {fixHint: "打开 Oil Slide → 生图设置，填写 Base URL 和模型名。"}),
   });
 
   const ok = checks.every((c) => c.status !== "missing");

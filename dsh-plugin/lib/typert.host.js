@@ -161,17 +161,37 @@ const doctorReportSchema = z.object({
 	skillDir: z.string(),
 	checks: z.array(doctorCheckSchema)
 });
-const imageChannelUpdateSchema = z.object({
-	baseUrl: z.string().min(1).max(2048),
-	model: z.string().min(1).max(256),
-	apiKey: z.string().max(8192).optional()
+const imageModelSchema = z.string().trim().min(1).max(256);
+const channelIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+const imageChannelConnectionSchema = z.object({
+	id: channelIdSchema,
+	baseUrl: z.string().trim().min(1).max(2048),
+	apiKey: z.string().trim().max(8192).regex(/^[^\r\n]*$/).optional()
+});
+const channelUpdateSchema = imageChannelConnectionSchema.extend({
+	name: z.string().trim().min(1).max(80),
+	models: z.array(imageModelSchema).max(100)
+});
+const routesSchema = z.array(z.object({
+	channelId: channelIdSchema,
+	model: imageModelSchema
+})).max(100);
+const settingsRevisionSchema = z.string().min(1).max(64);
+const imageChannelSettingsUpdateSchema = z.object({
+	revision: settingsRevisionSchema,
+	channels: z.array(channelUpdateSchema).max(50),
+	routes: routesSchema
 });
 const imageChannelSettingsSchema = z.object({
-	baseUrl: z.string(),
-	model: z.string(),
-	hasKey: z.boolean(),
-	fromEnv: z.boolean()
+	revision: settingsRevisionSchema,
+	channels: z.array(channelUpdateSchema.omit({ apiKey: true }).extend({ hasKey: z.boolean() })).max(50),
+	routes: routesSchema,
+	environmentModel: z.string().nullable()
 });
+const imageModelDiscoverySchema = z.object({ models: z.array(z.object({
+	id: imageModelSchema,
+	imageHint: z.boolean()
+})) });
 // src/shared/remote-contract.ts
 const PACKAGE_NAME = "dsh-oil-slide";
 const REMOTE_NAMESPACE = "oilSlide";
@@ -218,8 +238,9 @@ const TYPERT = {
 		objects: []
 	},
 	invocations: [
-		invocation("getImageChannel", emptyRequestSchema, imageChannelSettingsSchema),
-		invocation("saveImageChannel", imageChannelUpdateSchema, imageChannelSettingsSchema),
+		invocation("getImageChannels", emptyRequestSchema, imageChannelSettingsSchema),
+		invocation("saveImageChannels", imageChannelSettingsUpdateSchema, imageChannelSettingsSchema),
+		invocation("discoverImageModels", imageChannelConnectionSchema, imageModelDiscoverySchema),
 		invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema),
 		invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema),
 		invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),

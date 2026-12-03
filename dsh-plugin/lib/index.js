@@ -4,11 +4,11 @@ import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, 
 import path, { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
 import { homedir, tmpdir } from "node:os";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { z } from "zod";
 import { BUNDLED_SKILL_RANK } from "@deepseek-ai/dsh-skill";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 // src/host/assets.ts
@@ -103,77 +103,6 @@ function resolveOilSlideConfigPath(options = {}) {
 	const p = platform === "win32" ? path.win32 : path.posix;
 	const root = platform === "win32" ? env.APPDATA?.trim() || p.join(home, "AppData", "Roaming") : env.XDG_CONFIG_HOME?.trim() || p.join(home, ".config");
 	return p.join(root, "oil-slide", "config.json");
-}
-// src/host/imageChannel.ts
-function filePath(options) {
-	const p = (options.platform ?? process.platform) === "win32" ? path.win32 : path.posix;
-	return p.join(p.dirname(resolveOilSlideConfigPath(options)), "image-channel.json");
-}
-function normalize(baseUrl) {
-	const u = new URL(baseUrl.trim());
-	if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw new Error("Base URL 必须是 HTTP(S) 接口根地址，密钥请填写在 API Key 字段。");
-	return u.href.replace(/\/+$/, "");
-}
-async function readStored(options) {
-	try {
-		const data = JSON.parse(await readFile(filePath(options), "utf8"));
-		if (typeof data.baseUrl !== "string" || typeof data.model !== "string" || data.apiKey !== void 0 && typeof data.apiKey !== "string") throw new Error("invalid");
-		return {
-			baseUrl: normalize(data.baseUrl),
-			model: data.model,
-			apiKey: data.apiKey
-		};
-	} catch (err) {
-		if (err.code === "ENOENT") return null;
-		throw new Error("无法读取本机生图渠道配置，请检查 image-channel.json。");
-	}
-}
-async function getImageChannel(options = {}) {
-	const stored = await readStored(options);
-	const env = options.env ?? process.env;
-	let baseUrl = stored?.baseUrl ?? "";
-	if (!stored && env.OPENAI_BASE_URL) try {
-		baseUrl = normalize(env.OPENAI_BASE_URL);
-	} catch {}
-	const model = stored?.model ?? env.CODEX_PPT_IMAGE_MODEL ?? env.IMAGE_TO_EDITABLE_PPT_IMAGE_MODEL ?? "";
-	return {
-		baseUrl,
-		model,
-		hasKey: Boolean(stored?.apiKey),
-		fromEnv: !stored && Boolean(baseUrl && model)
-	};
-}
-async function saveImageChannel(input, options = {}) {
-	const baseUrl = normalize(input.baseUrl);
-	const model = input.model.trim();
-	if (!model) throw new Error("请填写渠道提供的模型名。");
-	const previous = await readStored(options);
-	const apiKey = input.apiKey === void 0 && previous?.baseUrl === baseUrl ? previous.apiKey : input.apiKey?.trim();
-	const target = filePath(options);
-	const temp = target + "." + randomUUID() + ".tmp";
-	await mkdir(path.dirname(target), {
-		recursive: true,
-		mode: 448
-	});
-	try {
-		await writeFile(temp, JSON.stringify({
-			baseUrl,
-			model,
-			apiKey: apiKey || void 0
-		}), {
-			mode: 384,
-			flag: "wx"
-		});
-		await rename(temp, target);
-	} finally {
-		await rm(temp, { force: true });
-	}
-	return {
-		baseUrl,
-		model,
-		hasKey: Boolean(apiKey),
-		fromEnv: false
-	};
 }
 // src/shared/schemas.ts
 const emptyRequestSchema = z.object({});
@@ -337,17 +266,185 @@ const doctorReportSchema = z.object({
 	skillDir: z.string(),
 	checks: z.array(doctorCheckSchema)
 });
-const imageChannelUpdateSchema = z.object({
-	baseUrl: z.string().min(1).max(2048),
-	model: z.string().min(1).max(256),
-	apiKey: z.string().max(8192).optional()
+const imageModelSchema = z.string().trim().min(1).max(256);
+const channelIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+const imageChannelConnectionSchema = z.object({
+	id: channelIdSchema,
+	baseUrl: z.string().trim().min(1).max(2048),
+	apiKey: z.string().trim().max(8192).regex(/^[^\r\n]*$/).optional()
+});
+const channelUpdateSchema = imageChannelConnectionSchema.extend({
+	name: z.string().trim().min(1).max(80),
+	models: z.array(imageModelSchema).max(100)
+});
+const routesSchema = z.array(z.object({
+	channelId: channelIdSchema,
+	model: imageModelSchema
+})).max(100);
+const settingsRevisionSchema = z.string().min(1).max(64);
+const imageChannelSettingsUpdateSchema = z.object({
+	revision: settingsRevisionSchema,
+	channels: z.array(channelUpdateSchema).max(50),
+	routes: routesSchema
 });
 const imageChannelSettingsSchema = z.object({
-	baseUrl: z.string(),
-	model: z.string(),
-	hasKey: z.boolean(),
-	fromEnv: z.boolean()
+	revision: settingsRevisionSchema,
+	channels: z.array(channelUpdateSchema.omit({ apiKey: true }).extend({ hasKey: z.boolean() })).max(50),
+	routes: routesSchema,
+	environmentModel: z.string().nullable()
 });
+const imageModelDiscoverySchema = z.object({ models: z.array(z.object({
+	id: imageModelSchema,
+	imageHint: z.boolean()
+})) });
+// src/host/imageChannel.ts
+const legacySchema = z.object({
+	baseUrl: z.string(),
+	model: z.string().trim().min(1),
+	apiKey: z.string().optional()
+});
+const modelListSchema = z.object({ data: z.array(z.object({
+	id: z.string().trim().min(1).max(256),
+	type: z.unknown().optional(),
+	output_modalities: z.unknown().optional(),
+	architecture: z.object({ output_modalities: z.unknown().optional() }).passthrough().nullish().catch(null)
+}).passthrough().nullable().catch(null)) });
+function filePath(options) {
+	const p = (options.platform ?? process.platform) === "win32" ? path.win32 : path.posix;
+	return p.join(p.dirname(resolveOilSlideConfigPath(options)), "image-channel.json");
+}
+function normalize(baseUrl) {
+	let url;
+	try {
+		url = new URL(baseUrl.trim());
+	} catch {}
+	if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("请填写不含密钥、查询参数或片段的 HTTP(S) API 根地址 / Enter an HTTP(S) API root without credentials or query parameters.");
+	return url.href.replace(/\/+$/, "");
+}
+async function readStored(options) {
+	try {
+		const data = JSON.parse(await readFile(filePath(options), "utf8"));
+		if (data?.version === 2) return {
+			version: 2,
+			...imageChannelSettingsUpdateSchema.parse(data)
+		};
+		const old = legacySchema.parse(data);
+		return {
+			version: 2,
+			revision: "legacy",
+			channels: [{
+				id: "legacy",
+				name: new URL(normalize(old.baseUrl)).host,
+				baseUrl: old.baseUrl,
+				models: [old.model],
+				apiKey: old.apiKey
+			}],
+			routes: [{
+				channelId: "legacy",
+				model: old.model
+			}]
+		};
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw new Error("无法读取本机生图配置 / Could not read image-channel.json.");
+	}
+}
+async function getImageChannels(options = {}) {
+	const stored = await readStored(options);
+	const env = options.env ?? process.env;
+	let environmentModel = null;
+	if (!stored && env.OPENAI_BASE_URL) try {
+		normalize(env.OPENAI_BASE_URL);
+		environmentModel = env.CODEX_PPT_IMAGE_MODEL || env.IMAGE_TO_EDITABLE_PPT_IMAGE_MODEL || null;
+	} catch {}
+	return {
+		revision: stored?.revision ?? "empty",
+		channels: stored?.channels.map(({ apiKey, ...channel }) => ({
+			...channel,
+			hasKey: Boolean(apiKey)
+		})) ?? [],
+		routes: stored?.routes ?? [],
+		environmentModel
+	};
+}
+function resolveKey(connection, previous) {
+	if (connection.apiKey !== void 0) return connection.apiKey.trim() || void 0;
+	const saved = previous?.channels.find((channel) => channel.id === connection.id);
+	return saved && normalize(saved.baseUrl) === normalize(connection.baseUrl) ? saved.apiKey : void 0;
+}
+let pendingSave = Promise.resolve();
+function saveImageChannels(input, options = {}) {
+	const save = pendingSave.then(async () => {
+		const request = imageChannelSettingsUpdateSchema.parse(input);
+		const previous = await readStored(options);
+		if (request.revision !== (previous?.revision ?? "empty")) throw new Error("配置已在别处更新。请重新打开设置 / Settings changed elsewhere. Reopen the panel.");
+		const channels = request.channels.map((channel) => ({
+			...channel,
+			baseUrl: normalize(channel.baseUrl),
+			models: [...new Set(channel.models)],
+			apiKey: resolveKey(channel, previous)
+		}));
+		const byId = new Map(channels.map((channel) => [channel.id, channel]));
+		const routeKeys = request.routes.map((ref) => JSON.stringify([ref.channelId, ref.model]));
+		if (byId.size !== channels.length || new Set(routeKeys).size !== routeKeys.length || request.routes.some((ref) => !byId.get(ref.channelId)?.models.includes(ref.model))) throw new Error("模型顺序包含重复项或已移除的模型 / The model order contains duplicate or removed models.");
+		const stored = {
+			version: 2,
+			revision: randomUUID(),
+			channels,
+			routes: request.routes
+		};
+		const target = filePath(options);
+		const temp = target + "." + randomUUID() + ".tmp";
+		await mkdir(path.dirname(target), {
+			recursive: true,
+			mode: 448
+		});
+		try {
+			await writeFile(temp, JSON.stringify(stored), {
+				mode: 384,
+				flag: "wx"
+			});
+			await rename(temp, target);
+		} finally {
+			await rm(temp, { force: true });
+		}
+		return getImageChannels(options);
+	});
+	pendingSave = save.catch(() => void 0);
+	return save;
+}
+async function discoverImageModels(connection, options = {}, signal) {
+	const baseUrl = normalize(connection.baseUrl);
+	const apiKey = resolveKey(connection, await readStored(options));
+	const timeout = AbortSignal.timeout(1e4);
+	let response;
+	try {
+		response = await fetch(baseUrl + "/models", {
+			headers: apiKey ? { Authorization: "Bearer " + apiKey } : {},
+			redirect: "error",
+			signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+		});
+	} catch {
+		throw new Error("无法连接模型列表，请检查 API 地址和网络 / Could not reach the model list. Check the API URL and network.");
+	}
+	if (!response.ok) {
+		await response.body?.cancel();
+		throw new Error(`模型列表请求失败 / Model list request failed (HTTP ${response.status})`);
+	}
+	const payload = modelListSchema.safeParse(await response.json().catch(() => null));
+	if (!payload.success) throw new Error("渠道未返回可识别的模型列表 / The provider did not return a valid model list.");
+	const models = /* @__PURE__ */ new Map();
+	for (const model of payload.data.data) {
+		if (!model) continue;
+		const modalities = model.output_modalities ?? model.architecture?.output_modalities;
+		const imageHint = Array.isArray(modalities) && modalities.includes("image") || typeof model.type === "string" && /^(image|image[-_ ]generation)$/i.test(model.type) || /(?:^|[/:_-])(?:gpt-image|dall-e|imagen|seedream|flux|qwen-image|nano-banana|gemini[^/]*-image)(?:$|[/:_.-])/i.test(model.id);
+		models.set(model.id, Boolean(models.get(model.id) || imageHint));
+	}
+	return { models: [...models].map(([id, imageHint]) => ({
+		id,
+		imageHint
+	})).sort((a, b) => Number(b.imageHint) - Number(a.imageHint) || a.id.localeCompare(b.id)) };
+}
 // src/host/doctor.ts
 const execFileAsync$1 = promisify(execFile);
 const REQUIRED_SCRIPTS = [
@@ -558,18 +655,18 @@ async function runEnvironmentDoctor(options) {
 			detail: "Pillow、python-pptx、Playwright & Chromium 均已就绪"
 		});
 	}
-	const channel = await getImageChannel({
+	const settings = await getImageChannels({
 		env,
 		platform,
 		homeDir
 	}).catch(() => null);
-	const configured = Boolean(channel?.baseUrl && channel.model);
+	const model = settings?.routes[0]?.model ?? settings?.environmentModel;
 	checks.push({
 		id: "image-channel",
 		label: "自定义生图渠道",
-		status: configured ? "ok" : "warn",
-		detail: configured ? `已配置模型 ${channel?.model}` : "尚未配置可用的生图渠道",
-		...!configured && { fixHint: "打开 Oil Slide → 生图设置，填写 Base URL 和模型名。" }
+		status: model ? "ok" : "warn",
+		detail: model ? `已配置默认模型 ${model}` : "尚未配置可用的生图渠道",
+		...!model && { fixHint: "打开 Oil Slide → 生图设置，填写 Base URL 和模型名。" }
 	});
 	return {
 		ok: checks.every((c) => c.status !== "missing"),
@@ -1662,7 +1759,7 @@ function invocation(method, request, result) {
 		}
 	};
 }
-invocation("getImageChannel", emptyRequestSchema, imageChannelSettingsSchema), invocation("saveImageChannel", imageChannelUpdateSchema, imageChannelSettingsSchema), invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema), invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema), invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getStandaloneDeckHtml", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema), invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema), invocation("runDoctor", doctorRequestSchema, doctorReportSchema), invocation("waitForPreviewSignal", waitPreviewSignalRequestSchema, waitPreviewSignalResultSchema);
+invocation("getImageChannels", emptyRequestSchema, imageChannelSettingsSchema), invocation("saveImageChannels", imageChannelSettingsUpdateSchema, imageChannelSettingsSchema), invocation("discoverImageModels", imageChannelConnectionSchema, imageModelDiscoverySchema), invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema), invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema), invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getStandaloneDeckHtml", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema), invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema), invocation("runDoctor", doctorRequestSchema, doctorReportSchema), invocation("waitForPreviewSignal", waitPreviewSignalRequestSchema, waitPreviewSignalResultSchema);
 // src/host/service.ts
 var OilSlideService = class extends TypertRemoteService {
 	hostCtx;
@@ -1677,11 +1774,14 @@ var OilSlideService = class extends TypertRemoteService {
 		this.assets = assets ?? resolvePluginAssets();
 		this.defaultWorkspaceRoot = config.defaultWorkspaceRoot;
 	}
-	getImageChannel() {
-		return getImageChannel();
+	getImageChannels() {
+		return getImageChannels();
 	}
-	saveImageChannel(request) {
-		return saveImageChannel(request);
+	saveImageChannels(request) {
+		return saveImageChannels(request);
+	}
+	discoverImageModels(request, signal) {
+		return discoverImageModels(request, {}, signal);
 	}
 	notifyPreview(options) {
 		this.previewSeq += 1;
@@ -1877,7 +1977,7 @@ const DSH_PLUGIN_APPENDIX = `
 ## DeepSeek Harness 插件工具与宿主适配（dsh-oil-slide）
 
 - **反问工具映射**：需要前期澄清少量关键前提时，使用宿主原生 \`ask_user_question\` 工具结构化提问，无需长段文字追问。
-- **生图执行路径**：PPT 样稿与成稿通过 slide_workflow.py render-draft / render-page 请求「生图设置」中的渠道，转换素材使用 editppt image。未配置或调用失败时提示用户检查渠道，保留当前进度。
+- **生图执行路径**：PPT 样稿与成稿通过 slide_workflow.py render-draft / render-page 请求「生图设置」中的模型顺序，转换素材使用同一配置的 editppt image。发生自动切换时，向用户说明实际使用的备用模型。未配置或全部模型失败时，保留当前进度并提示检查渠道。
 - **自动展开右侧预览栏（重要）**：每当生成或更新参考设计稿（如 \`s1.png\` / \`deck-2x2.png\`）、组装或更新 \`web/index.html\`、或导出 \`.pptx\` 后，**必须立即调用 \`oil_slide_open_preview\`**（传入 \`deckRelPath\` 和 \`tab: "reference"\` 或 \`"canvas"\`），自动展开并刷新右侧 Oil Slide 预览面板给用户查看。
 - 执行脚本前若不确定本机依赖，可调用 \`oil_slide_doctor\` 检查 Python 3.10+、Pillow、python-pptx、Playwright/Chromium 与生图凭据状态。
 - 需要将 \`web/index.html\` 编译为原生可编辑 \`.pptx\` 时，可直接调用 \`oil_slide_compile_pptx\`（支持 \`background: true\` 托管至后台任务，完成后会自动刷新右侧预览）。

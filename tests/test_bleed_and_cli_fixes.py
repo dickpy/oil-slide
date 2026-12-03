@@ -369,9 +369,11 @@ class TestBleedEdgeAndCliFixes(unittest.TestCase):
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers["Content-Length"]))
                 calls.append((self.path, self.headers.get("Authorization"), raw))
-                if self.path.startswith("/broken/"):
-                    self.send_error(503)
-                    return
+                failures = {"/broken/": 503, "/invalid/": 400, "/limited/": 429}
+                for prefix, status in failures.items():
+                    if self.path.startswith(prefix):
+                        self.send_error(status)
+                        return
                 body = json.dumps({"data": [{"b64_json": base64.b64encode(fixture).decode()}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -415,10 +417,54 @@ class TestBleedEdgeAndCliFixes(unittest.TestCase):
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn("503", failed.stderr)
             self.assertNotIn("channel-key", failed.stderr)
+            self.assertEqual(len(calls), 3)
+
+            channel_specs = [
+                ("first", "/broken", "default-image"),
+                ("second", "/limited", "rate-limited-image"),
+                ("third", "/v1", "backup-image"),
+                ("unused", "/never", "not-opted-in"),
+            ]
+            config = {
+                "version": 2, "revision": "test", "channels": [
+                    {"id": cid, "baseUrl": root + path, "apiKey": cid + "-key", "models": [model]}
+                    for cid, path, model in channel_specs
+                ],
+                "routes": [{"channelId": cid, "model": model} for cid, _, model in channel_specs[:3]],
+            }
+            cfg.write_text(json.dumps(config))
+            calls.clear()
+            generated = Path(td) / "backup.png"
+            result = run([*cli, "Sample", "--out", str(generated)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("backup-image", result.stderr)
+            self.assertEqual([json.loads(call[2])["model"] for call in calls],
+                             ["default-image", "rate-limited-image", "backup-image"])
+            self.assertEqual([call[1] for call in calls], ["Bearer first-key", "Bearer second-key", "Bearer third-key"])
+
+            calls.clear()
+            result = run([*entry, "edit", "--prompt", "Keep style", "--image", str(generated),
+                          "--image", str(out), "--out", str(Path(td) / "backup-edit.png")])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([call[0] for call in calls],
+                             ["/broken/images/edits", "/limited/images/edits", "/v1/images/edits"])
+            self.assertTrue(all(body.count(fixture) == 2 for _, _, body in calls))
+
+            config["channels"][0]["baseUrl"] = root + "/invalid"
+            cfg.write_text(json.dumps(config))
+            calls.clear()
+            result = run([*cli, "Invalid input", "--out", str(Path(td) / "invalid.png")])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("400", result.stderr)
+            self.assertEqual([call[0] for call in calls], ["/invalid/images/generations"])
+
+            config["routes"] = []
+            cfg.write_text(json.dumps(config))
+            self.assertNotEqual(run([*cli, "No default"]).returncode, 0)
             cfg.unlink()
             env.pop("OPENAI_BASE_URL")
             self.assertNotEqual(run([*cli, "Missing config"]).returncode, 0)
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 1)
             server.shutdown()
 
 

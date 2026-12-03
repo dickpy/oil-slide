@@ -38,7 +38,7 @@ These parent-level rules are stated once here; page-level rules live in the refe
 
 ### Image Backend Selection
 
-Run `editppt image generate/edit` for image assets with the Oil Slide image channel. Open the sidebar’s 生图设置 to configure the channel. Use `editppt image import --backend openai-compatible-api` for its results. Keep the current page pending if the channel fails; resume after the configuration or provider is fixed.
+Run `editppt image generate/edit` for image assets with the Oil Slide image channel. Open the sidebar’s 生图设置 to configure the channel. Use `editppt image import --backend openai-compatible-api` for its results. The CLI tries user-configured backup models in order when the default is unavailable. Keep the current page pending if all configured models fail.
 
 ## Roles
 

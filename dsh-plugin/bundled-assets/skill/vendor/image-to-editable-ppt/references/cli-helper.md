@@ -50,7 +50,7 @@ editppt image edit --help
 editppt formula render-latex --help
 ```
 
-Use Oil Slide → 生图设置 to select the image API root, model alias and optional key. The same channel handles every generation and edit. To test configuration without generating an image, use `editppt doctor --check-api`.
+Use Oil Slide → 生图设置 to select the image API root, model alias and optional key. The configured default and ordered backups apply to every generation and edit. To test configuration without generating an image, use `editppt doctor --check-api`.
 
 Pass `--prompt` or `--prompt-file` and an explicit `--out`. For edits, pass every input via `--image` and an optional `--mask`. Size and quality must be supported by the provider.
 

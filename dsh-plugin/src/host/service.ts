@@ -1,5 +1,4 @@
-import { getImageChannel, saveImageChannel } from "./imageChannel.ts";
-import type { ImageChannelUpdate } from "../shared/types.ts";
+import { discoverImageModels, getImageChannels, saveImageChannels } from "./imageChannel.ts";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 
@@ -31,6 +30,8 @@ import type {
   DeckHtmlPreviewResult,
   DoctorReport,
   DoctorRequest,
+  ImageChannelConnection,
+  ImageChannelSettingsUpdate,
   PreviewSignal,
   PreviewTabPreference,
   ScanDecksRequest,
@@ -61,9 +62,13 @@ export class OilSlideService extends TypertRemoteService {
     this.defaultWorkspaceRoot = config.defaultWorkspaceRoot;
   }
 
-  getImageChannel() { return getImageChannel(); }
+  getImageChannels() { return getImageChannels(); }
 
-  saveImageChannel(request: ImageChannelUpdate) { return saveImageChannel(request); }
+  saveImageChannels(request: ImageChannelSettingsUpdate) { return saveImageChannels(request); }
+
+  discoverImageModels(request: ImageChannelConnection, signal?: AbortSignal) {
+    return discoverImageModels(request, {}, signal);
+  }
 
   notifyPreview(options?: {
     deckRelPath?: string | null;

@@ -40,7 +40,9 @@ Ask the DSH agent to create a PowerPoint with the Oil Slide skill. Once the agen
 
 ## Image API settings
 
-Open **Oil Slide → Image API settings (生图设置)** in the sidebar, including in an empty workspace. Enter the provider's Base URL (including its API prefix), exact model name and optional API key. The channel must support OpenAI-compatible image generation and multipart image edits. Samples, final slides and reconstruction assets share the channel. Requests use the provider's billing. The saved secret stays on the DSH host. Install Pillow and requests in the Python environment used for rendering.
+Open **Oil Slide → Image settings → Add provider** in the sidebar. Enter the API root (including its version prefix) and optional API key, then use **Detect models** to query `GET /models`. Choose models from the catalog or add exact model IDs manually. The catalog does not verify that a model supports image generation or edits.
+
+Use **Model order** to select the default and order backup models across providers. On connection failures, unavailable models, rate limits, and certain other provider failures, the renderer tries the next configured model with the same prompt and references. Each provider bills its own requests. Samples, final slides, and reconstruction assets share the same settings. Saved keys stay on the DSH host. Install Pillow and requests in the Python environment used for rendering.
 
 ## Development
 

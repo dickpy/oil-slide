@@ -146,15 +146,40 @@ export interface DoctorReport {
   checks: DoctorCheck[];
 }
 
-export interface ImageChannelUpdate {
-  baseUrl: string;
+export interface ImageModelRef {
+  channelId: string;
   model: string;
+}
+
+export interface ImageChannelConnection {
+  id: string;
+  baseUrl: string;
   apiKey?: string;
 }
 
-export interface ImageChannelSettings {
-  baseUrl: string;
-  model: string;
+export interface ImageChannelUpdate extends ImageChannelConnection {
+  name: string;
+  models: string[];
+}
+
+export interface ImageChannel extends Omit<ImageChannelUpdate, "apiKey"> {
   hasKey: boolean;
-  fromEnv: boolean;
+}
+
+export interface ImageChannelSettings {
+  revision: string;
+  channels: ImageChannel[];
+  /** Order of attempts. The first entry is the default. */
+  routes: ImageModelRef[];
+  environmentModel: string | null;
+}
+
+export interface ImageChannelSettingsUpdate {
+  revision: string;
+  channels: ImageChannelUpdate[];
+  routes: ImageModelRef[];
+}
+
+export interface ImageModelDiscovery {
+  models: Array<{ id: string; imageHint: boolean }>;
 }

@@ -95,9 +95,9 @@ Agent Skill 与 DSH 插件支持新的 PPTX 路径：确认逐页大纲及样稿
 
 ## 配置生图 API
 
-打开 DSH 右侧 **Oil Slide → 生图设置**，填写渠道的 API 根地址（含版本路径，例如 `https://gateway.example.com/v1`）、完整模型名及可选 API Key。模型名可使用网关部署别名。渠道需同时支持 `POST /images/generations` 和支持上传参考图的 `POST /images/edits`。
+打开 DSH 右侧 **Oil Slide → 生图设置 → 添加渠道**，填 API 根地址（如 `https://gateway.example.com/v1`）和可选 API Key。点击「检测模型」读取 `GET /models`，勾选要用的模型并保存。渠道未提供列表，或模型在网关里用了自定义部署名时，可以手动添加。检测只读取列表，实际生图需渠道支持 `POST /images/generations` 和接收参考图的 `POST /images/edits`。
 
-保存后，样稿、其他成稿页和可编辑转换的素材均由该渠道生图，费用按渠道结算。更换接口地址时重新填写密钥。生图依赖 Python 3.10+、Pillow 和 requests。独立 Skill 也可设置 `OPENAI_BASE_URL`、`CODEX_PPT_IMAGE_MODEL`、`OPENAI_API_KEY`，本机保存的渠道优先。
+在「调用顺序」设默认模型和备用模型。同一渠道可以配置多个模型，也可跨渠道备用。默认模型在连接、授权、额度或服务方面不可用时，自动按顺序尝试已选备用模型。备用渠道收到同样的提示词和参考图，并按自身规则计费。旧配置会自动带入默认模型。保存的渠道设置优先于独立 Skill 的 `OPENAI_BASE_URL`、`CODEX_PPT_IMAGE_MODEL` 和 `OPENAI_API_KEY` 环境变量。生图依赖 Python 3.10+、Pillow 和 requests。
 
 ## 连接工作区（网页版与 MCP）
 

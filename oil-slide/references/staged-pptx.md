@@ -20,7 +20,7 @@ Show the actual outline with each page's title/content, ask for corrections, and
 
 Generate the approved count for **the same slide**, with the same approved content and canvas. Differ in palette (within brand guidelines), composition, art direction, or typography system. For inspiration see `art-directions.md` and `../vendor/codex-ppt/styles/`; do not force a single design template. Write each style specification to a short file recording palette, type hierarchy, illustration material, grid/margins and density. Bring necessary brand and source assets as reference inputs; never repaint an official logo or change factual labels.
 
-Use the DSH sidebar’s **生图设置** to configure the API base URL, model alias and optional API key. Standalone installs can instead set OPENAI_BASE_URL and CODEX_PPT_IMAGE_MODEL with an optional OPENAI_API_KEY. The saved channel takes precedence. Install Pillow and requests in the active Python. Additional local `--ref` inputs are sent as reference images. If configuration is missing or the channel fails, stop generation and keep recorded pages.
+Use the DSH sidebar’s **生图设置** to add each API base URL, optional key and model IDs from discovery or manual entry. Choose the default and any backups in order. Standalone installs can set `OPENAI_BASE_URL` and `CODEX_PPT_IMAGE_MODEL` with an optional `OPENAI_API_KEY`. Saved settings take precedence. Install Pillow and requests in the active Python. Additional local `--ref` inputs are sent as reference images. If all configured routes fail, stop generation and keep recorded pages.
 
 ```bash
 "${W[@]}" render-draft --number 1 --style style-a.txt
@@ -34,7 +34,7 @@ Show the normalized `assets/explore/design-XX.png` images, not just text descrip
 
 ## 3. Image-only final first
 
-The approved sample is copied byte-for-byte as the final for its original page. Do not redraw it. Use that sample as actual image reference 1 on every other page, with the locked style rules. Change the layout to match the content rather than cloning the sample. Preserve the facts, numbers and source figures. `page-prompt` returns the complete prompt and the on-disk reference path for inspection. For the API path, `render-page` sends the reference as an actual input and records the page. The image model can still drift page to page: review visual consistency and text before export and redo only mismatches. On a provider failure keep already recorded pages and resume missing pages. Do not silently switch provider, model, or to a non-reference generation.
+The approved sample is copied byte-for-byte as the final for its original page. Do not redraw it. Use that sample as actual image reference 1 on every other page, with the locked style rules. Change the layout to match the content rather than cloning the sample. Preserve the facts, numbers and source figures. `page-prompt` returns the complete prompt and the on-disk reference path for inspection. For the API path, `render-page` sends the reference as an actual input and records the page. The image model can still drift page to page: review visual consistency and text before export and redo only mismatches. The renderer reports any automatic switch to a user-configured backup and sends it the same references. If all configured models fail, keep already recorded pages and resume missing pages after the issue is resolved.
 
 ```bash
 "${W[@]}" page-prompt --number 1

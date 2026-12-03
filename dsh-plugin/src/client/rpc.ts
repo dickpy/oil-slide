@@ -1,7 +1,9 @@
 import type {
   BrandAssetsResult,
   ImageChannelSettings,
-  ImageChannelUpdate,
+  ImageChannelSettingsUpdate,
+  ImageChannelConnection,
+  ImageModelDiscovery,
   CompileDeckPptxRequest,
   CompileDeckPptxResult,
   DeckHtmlPreviewRequest,
@@ -21,8 +23,9 @@ export interface RemoteAnswer<T> {
 }
 
 export interface OilSlideRemoteWire {
-  getImageChannel: (req: Record<string, never>) => Promise<RemoteAnswer<ImageChannelSettings>>;
-  saveImageChannel: (req: ImageChannelUpdate) => Promise<RemoteAnswer<ImageChannelSettings>>;
+  getImageChannels: (req: Record<string, never>) => Promise<RemoteAnswer<ImageChannelSettings>>;
+  saveImageChannels: (req: ImageChannelSettingsUpdate) => Promise<RemoteAnswer<ImageChannelSettings>>;
+  discoverImageModels: (req: ImageChannelConnection) => Promise<RemoteAnswer<ImageModelDiscovery>>;
   getBrandAssets: (req: Record<string, never>) => Promise<RemoteAnswer<BrandAssetsResult>>;
   scanDecks: (req: ScanDecksRequest) => Promise<RemoteAnswer<ScanDecksResult>>;
   getDeckHtmlPreview: (req: DeckHtmlPreviewRequest) => Promise<RemoteAnswer<DeckHtmlPreviewResult>>;
@@ -36,9 +39,10 @@ export interface OilSlideRemoteWire {
 }
 
 export interface OilSlideClientFace {
-  getImageChannel: () => Promise<ImageChannelSettings>;
-  saveImageChannel: (req: ImageChannelUpdate) => Promise<ImageChannelSettings>;
+  getImageChannels: () => Promise<ImageChannelSettings>;
+  saveImageChannels: (req: ImageChannelSettingsUpdate) => Promise<ImageChannelSettings>;
   isReady: () => boolean;
+  discoverImageModels: (req: ImageChannelConnection) => Promise<ImageModelDiscovery>;
   getBrandAssets: () => Promise<BrandAssetsResult>;
   scanDecks: (workspaceRoot?: string) => Promise<ScanDecksResult>;
   getDeckHtmlPreview: (
@@ -179,9 +183,10 @@ export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
   };
 
   return {
-    getImageChannel: async () => unwrap(await requireRemote().getImageChannel({}), "读取生图配置失败"),
-    saveImageChannel: async (req) => unwrap(await requireRemote().saveImageChannel(req), "保存生图配置失败"),
+    getImageChannels: async () => unwrap(await requireRemote().getImageChannels({}), "读取生图配置失败"),
+    saveImageChannels: async (req) => unwrap(await requireRemote().saveImageChannels(req), "保存生图配置失败"),
     isReady: () => remoteOf() !== undefined,
+    discoverImageModels: async (req) => unwrap(await requireRemote().discoverImageModels(req), "检测生图模型失败"),
     getBrandAssets: async () => {
       const remote = remoteOf();
       if (remote === undefined) {

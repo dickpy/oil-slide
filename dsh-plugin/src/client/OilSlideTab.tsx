@@ -397,16 +397,25 @@ export function OilSlideTab({
       : null;
   const slideCountBadge = hasHtml && canvasSlideCount > 0 ? canvasSlideCount : null;
 
+  if (settingsOpen) {
+    return <div className="os-workspace" data-testid="oil-slide-root">
+      <ImageChannelSettings face={face} locale={locale} onClose={() => setSettingsOpen(false)}
+        onSaved={() => showToast(locale === "zh" ? "生图设置已保存" : "Image settings saved")} />
+      {toast && <div className="os-toast" role="status">{toast}</div>}
+    </div>;
+  }
+
   return (
     <div
       className="os-workspace"
       data-testid="oil-slide-root"
       data-workspace-root={resolvedWorkspace ?? ""}
     >
-      <div className="os-channel-tools"><button type="button" className="os-btn-surface os-btn-sm" aria-expanded={settingsOpen}
-        onClick={() => setSettingsOpen(open => !open)}>{locale === "zh" ? "生图设置" : "Image API settings"}</button></div>
-      {settingsOpen && <ImageChannelSettings face={face} locale={locale} onClose={() => setSettingsOpen(false)}
-        onSaved={() => { setSettingsOpen(false); showToast(locale === "zh" ? "已保存生图渠道" : "Image API settings saved"); }} />}
+      <div className="os-channel-tools">
+        <button type="button" className="os-btn-surface os-btn-sm" onClick={() => setSettingsOpen(true)}>
+          {locale === "zh" ? "生图设置" : "Image settings"}
+        </button>
+      </div>
       {/* Single 48px Studio Internal Toolbar — ONLY shown once deck visuals exist */}
       {hasDeck && activeDeck !== null && (
         <div className="os-toolbar" data-testid="oil-slide-toolbar">

@@ -3,7 +3,9 @@ import type { z } from "zod";
 
 import {
   imageChannelSettingsSchema,
-  imageChannelUpdateSchema,
+  imageChannelSettingsUpdateSchema,
+  imageChannelConnectionSchema,
+  imageModelDiscoverySchema,
   brandAssetsResultSchema,
   compileDeckPptxRequestSchema,
   compileDeckPptxResultSchema,
@@ -59,8 +61,9 @@ function invocation(
 }
 
 export const OIL_SLIDE_INVOCATIONS: readonly InvocationDescriptor[] = [
-  invocation("getImageChannel", emptyRequestSchema, imageChannelSettingsSchema),
-  invocation("saveImageChannel", imageChannelUpdateSchema, imageChannelSettingsSchema),
+  invocation("getImageChannels", emptyRequestSchema, imageChannelSettingsSchema),
+  invocation("saveImageChannels", imageChannelSettingsUpdateSchema, imageChannelSettingsSchema),
+  invocation("discoverImageModels", imageChannelConnectionSchema, imageModelDiscoverySchema),
   invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema),
   invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema),
   invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),
