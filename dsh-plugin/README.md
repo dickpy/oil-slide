@@ -22,6 +22,11 @@ Install this fork with its prebuilt plugin and bundled skills:
 dsh plugin --profile web add "github:dickpy/oil-slide#path:/dsh-plugin"
 ```
 
+On an existing installation, update the plugin in the same profile and fully
+restart the Harness host. Reloading the browser tab alone keeps its current
+host process. A 404 from `/api/oilSlide/getImageChannels` indicates the settings
+route is missing from that host.
+
 ## What It Provides
 
 - **Single-source Skill registration**: Registers the bundled `oil-slide` skill (`SKILL.md`, `references/`, `scripts/`) via `ctx.skills.registerProvider`.

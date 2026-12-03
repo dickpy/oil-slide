@@ -1759,7 +1759,19 @@ function invocation(method, request, result) {
 		}
 	};
 }
-invocation("getImageChannels", emptyRequestSchema, imageChannelSettingsSchema), invocation("saveImageChannels", imageChannelSettingsUpdateSchema, imageChannelSettingsSchema), invocation("discoverImageModels", imageChannelConnectionSchema, imageModelDiscoverySchema), invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema), invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema), invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getStandaloneDeckHtml", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema), invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema), invocation("runDoctor", doctorRequestSchema, doctorReportSchema), invocation("waitForPreviewSignal", waitPreviewSignalRequestSchema, waitPreviewSignalResultSchema);
+const OIL_SLIDE_INVOCATIONS = [
+	invocation("getImageChannels", emptyRequestSchema, imageChannelSettingsSchema),
+	invocation("saveImageChannels", imageChannelSettingsUpdateSchema, imageChannelSettingsSchema),
+	invocation("discoverImageModels", imageChannelConnectionSchema, imageModelDiscoverySchema),
+	invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema),
+	invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema),
+	invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),
+	invocation("getStandaloneDeckHtml", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),
+	invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema),
+	invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema),
+	invocation("runDoctor", doctorRequestSchema, doctorReportSchema),
+	invocation("waitForPreviewSignal", waitPreviewSignalRequestSchema, waitPreviewSignalResultSchema)
+];
 // src/host/service.ts
 var OilSlideService = class extends TypertRemoteService {
 	hostCtx;
@@ -2239,12 +2251,27 @@ function registerOilSlideTools(ctx, service) {
 	})));
 	return disposers;
 }
+// src/host/typert.host.ts
+const TYPERT = {
+	package: PACKAGE_NAME,
+	face: "host",
+	schemas: [],
+	model: {
+		services: [],
+		events: [],
+		objects: []
+	},
+	invocations: OIL_SLIDE_INVOCATIONS
+};
 // src/host/index.ts
 const name = PACKAGE_NAME;
 const Config = Schema.object({ defaultWorkspaceRoot: Schema.string().description("Optional fallback workspace directory when no session cwd is provided.") });
 function apply(ctx, config = {}) {
 	const assets = resolvePluginAssets();
 	const service = new OilSlideService(ctx, config, assets);
+	ctx.inject(["typert"], (typertCtx) => {
+		typertCtx.effect(() => typertCtx.typert.register(TYPERT), "oil-slide: host remote routes");
+	});
 	ctx.inject(["skills"], (skillsCtx) => {
 		registerOilSlideSkill(skillsCtx, assets);
 	});

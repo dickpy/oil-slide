@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { Context } from "@deepseek-ai/cordis";
 import { SkillRegistry } from "@deepseek-ai/dsh-skill";
+import { TypertRegistry } from "@deepseek-ai/dsh-typert-registry";
 import type { ToolDefinition, ToolRunContext } from "@deepseek-ai/dsh-tools";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -29,6 +30,7 @@ describe("Cordis Host plugin registration & runtime wiring", () => {
 
     const ctx = new Context();
     const skillRegistry = new SkillRegistry(ctx);
+    const typert = new TypertRegistry(ctx);
     const registeredTools = new Map<string, ToolDefinition>();
 
     ctx.provide("tools");
@@ -74,6 +76,14 @@ describe("Cordis Host plugin registration & runtime wiring", () => {
       "oil_slide_open_preview",
     ]);
 
+    // The gateway can discover these routes without a manifest loaded by the profile.
+    const settingsEndpoints = ["getImageChannels", "saveImageChannels", "discoverImageModels"];
+    for (const method of settingsEndpoints) {
+      const endpoint = typert.local.get(`${REMOTE_NAMESPACE}/${method}`);
+      expect(endpoint?.service).toBe(REMOTE_NAMESPACE);
+      expect(endpoint?.method).toBe(method);
+    }
+
     // 3. TypertRemoteService exposed on Cordis context
     const service = ctx.get(REMOTE_NAMESPACE as never) as OilSlideService | undefined;
     expect(service).toBeDefined();
@@ -110,5 +120,8 @@ describe("Cordis Host plugin registration & runtime wiring", () => {
     expect(channelCheck?.detail).not.toContain("mock-secret-token");
 
     await fiber.dispose();
+    for (const method of settingsEndpoints) {
+      expect(typert.local.get(`${REMOTE_NAMESPACE}/${method}`)).toBeUndefined();
+    }
   });
 });

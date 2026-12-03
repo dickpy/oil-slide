@@ -1,10 +1,12 @@
 import type { Context } from "@deepseek-ai/cordis";
+import type {} from "@deepseek-ai/dsh-typert-registry";
 import Schema from "@deepseek-ai/schemastery";
 
 import { resolvePluginAssets } from "./assets.ts";
 import { OilSlideService, type OilSlideConfig } from "./service.ts";
 import { registerOilSlideSkill } from "./skillProvider.ts";
 import { registerOilSlideTools } from "./tools.ts";
+import { TYPERT } from "./typert.host.ts";
 import { PACKAGE_NAME } from "../shared/remote-contract.ts";
 
 export const name = PACKAGE_NAME;
@@ -20,6 +22,11 @@ export type { OilSlideConfig as ConfigType };
 export function apply(ctx: Context, config: OilSlideConfig = {}): void {
   const assets = resolvePluginAssets();
   const service = new OilSlideService(ctx, config, assets);
+
+  // Own the same lifetime as the service, including mounts outside the Typert Loader.
+  ctx.inject(["typert"], (typertCtx) => {
+    typertCtx.effect(() => typertCtx.typert.register(TYPERT), "oil-slide: host remote routes");
+  });
 
   ctx.inject(["skills"], (skillsCtx) => {
     registerOilSlideSkill(skillsCtx as never, assets);

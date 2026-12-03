@@ -64,17 +64,6 @@ export default defineConfig([
     clean: false,
   },
   {
-    name: `${PLUGIN_ID}/typert`,
-    entry: { "typert.host": "src/host/typert.host.ts" },
-    outDir: "lib",
-    format: "esm",
-    platform: "node",
-    target: "es2024",
-    fixedExtension: false,
-    dts: false,
-    clean: false,
-  },
-  {
     name: `${PLUGIN_ID}/client`,
     entry: { client: "src/client/index.tsx" },
     outDir: "lib",
