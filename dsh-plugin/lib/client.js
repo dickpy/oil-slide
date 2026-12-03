@@ -1050,6 +1050,7 @@ window.__ModuleLoader__.load({
 			return new RegExp(`^${dateSource}T(?:${timeRegex})$`);
 		}
 		const anyString = /^[\s\S]{0,}$/;
+		const integer = /^-?\d+$/;
 		const number$1 = /^-?\d+(?:\.\d+)?$/;
 		const boolean$1 = /^(?:true|false)$/i;
 		const lowercase = /^[^A-Z]*$/;
@@ -2384,6 +2385,138 @@ window.__ModuleLoader__.load({
 			result.value = merged.data;
 			return result;
 		}
+		const $ZodRecord = /*@__PURE__*/ $constructor("$ZodRecord", (inst, def) => {
+			$ZodType.init(inst, def);
+			const memo = globalConfig.memoizer;
+			memo?.attach(inst);
+			inst._zod.parse = (payload, ctx) => {
+				const input = payload.value;
+				if (!isPlainObject(input)) {
+					payload.issues.push({
+						expected: "record",
+						code: "invalid_type",
+						input,
+						inst
+					});
+					return payload;
+				}
+				const proms = [];
+				const values = def.keyType._zod.values;
+				if (values && !def.partial) {
+					payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
+					const recordKeys = /* @__PURE__ */ new Set();
+					for (const key of values) if (typeof key === "string" || typeof key === "number" || typeof key === "symbol") {
+						recordKeys.add(typeof key === "number" ? key.toString() : key);
+						if (key === "__proto__") continue;
+						const keyResult = def.keyType._zod.run({
+							value: key,
+							issues: []
+						}, ctx);
+						if (keyResult instanceof Promise) throw new Error("Async schemas not supported in object keys currently");
+						if (keyResult.issues.length) {
+							payload.issues.push({
+								code: "invalid_key",
+								origin: "record",
+								issues: keyResult.issues.map((iss) => finalizeIssue(iss, ctx, config())),
+								input: key,
+								path: [key],
+								inst
+							});
+							continue;
+						}
+						const outKey = keyResult.value;
+						if (outKey === "__proto__") continue;
+						const result = def.valueType._zod.run({
+							value: input[key],
+							issues: []
+						}, ctx);
+						if (result instanceof Promise) proms.push(result.then((result) => {
+							if (result.issues.length) payload.issues.push(...prefixIssues(key, result.issues));
+							payload.value[outKey] = result.value;
+						}));
+						else {
+							if (result.issues.length) payload.issues.push(...prefixIssues(key, result.issues));
+							payload.value[outKey] = result.value;
+						}
+					}
+					let unrecognized;
+					for (const key in input) if (!recordKeys.has(key)) {
+						if (def.mode === "loose") {
+							if (key === "__proto__") continue;
+							payload.value[key] = input[key];
+						} else {
+							unrecognized = unrecognized ?? [];
+							unrecognized.push(key);
+						}
+					}
+					if (unrecognized && unrecognized.length > 0) payload.issues.push({
+						code: "unrecognized_keys",
+						input,
+						inst,
+						keys: unrecognized,
+						continue: true
+					});
+				} else {
+					payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
+					let unrecognized;
+					for (const key of Reflect.ownKeys(input)) {
+						if (key === "__proto__") continue;
+						if (!Object.prototype.propertyIsEnumerable.call(input, key)) continue;
+						let keyResult = def.keyType._zod.run({
+							value: key,
+							issues: []
+						}, ctx);
+						if (keyResult instanceof Promise) throw new Error("Async schemas not supported in object keys currently");
+						if (typeof key === "string" && number$1.test(key) && keyResult.issues.length) {
+							const retryResult = def.keyType._zod.run({
+								value: Number(key),
+								issues: []
+							}, ctx);
+							if (retryResult instanceof Promise) throw new Error("Async schemas not supported in object keys currently");
+							if (retryResult.issues.length === 0) keyResult = retryResult;
+						}
+						if (keyResult.issues.length) {
+							if (def.mode === "loose") payload.value[key] = input[key];
+							else if (values) {
+								unrecognized = unrecognized ?? [];
+								unrecognized.push(key);
+							} else payload.issues.push({
+								code: "invalid_key",
+								origin: "record",
+								issues: keyResult.issues.map((iss) => finalizeIssue(iss, ctx, config())),
+								input: key,
+								path: [key],
+								inst
+							});
+							continue;
+						}
+						const outKey = keyResult.value;
+						if (outKey === "__proto__") continue;
+						const result = def.valueType._zod.run({
+							value: input[key],
+							issues: []
+						}, ctx);
+						if (result instanceof Promise) proms.push(result.then((result) => {
+							if (result.issues.length) payload.issues.push(...prefixIssues(key, result.issues));
+							payload.value[outKey] = result.value;
+						}));
+						else {
+							if (result.issues.length) payload.issues.push(...prefixIssues(key, result.issues));
+							payload.value[outKey] = result.value;
+						}
+					}
+					if (unrecognized && unrecognized.length > 0) payload.issues.push({
+						code: "unrecognized_keys",
+						input,
+						inst,
+						keys: unrecognized,
+						continue: true
+					});
+				}
+				if (proms.length) return Promise.all(proms).then(() => payload);
+				return payload;
+			};
+		});
 		const $ZodEnum = /*@__PURE__*/ $constructor("$ZodEnum", (inst, def) => {
 			$ZodType.init(inst, def);
 			const values = getEnumValues(def.entries);
@@ -2399,6 +2532,26 @@ window.__ModuleLoader__.load({
 				payload.issues.push({
 					code: "invalid_value",
 					values,
+					input,
+					inst
+				});
+				return payload;
+			};
+		});
+		const $ZodLiteral = /*@__PURE__*/ $constructor("$ZodLiteral", (inst, def) => {
+			$ZodType.init(inst, def);
+			const values = new Set(def.values);
+			inst._zod.values = values;
+			defineLazyInternal(inst, "pattern", (zod) => {
+				const vals = zod.def.values;
+				return new RegExp(vals.length ? `^(${vals.map((o) => typeof o === "string" ? escapeRegex(o) : o ? escapeRegex(o.toString()) : String(o)).join("|")})$` : "^[^\\s\\S]$");
+			});
+			inst._zod.parse = (payload, _ctx) => {
+				const input = payload.value;
+				if (values.has(input)) return payload;
+				payload.issues.push({
+					code: "invalid_value",
+					values: def.values,
 					input,
 					inst
 				});
@@ -4130,6 +4283,32 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			if (values.every((v) => typeof v === "string")) json.type = "string";
 			json.enum = values;
 		};
+		const literalProcessor = (schema, ctx, json, params) => {
+			const def = schema._zod.def;
+			if (def.values.length === 0) {
+				json.not = {};
+				return;
+			}
+			const vals = [];
+			for (const val of def.values) if (val === void 0) {
+				if (handleUnrepresentable(schema, ctx, json, params, "Literal `undefined` cannot be represented in JSON Schema")) return;
+			} else if (typeof val === "bigint") {
+				if (handleUnrepresentable(schema, ctx, json, params, "BigInt literals cannot be represented in JSON Schema")) return;
+				vals.push(Number(val));
+			} else vals.push(val);
+			if (vals.length === 0) {} else if (vals.length === 1) {
+				const val = vals[0];
+				json.type = val === null ? "null" : typeof val;
+				if (ctx.target === "draft-04" || ctx.target === "openapi-3.0") json.enum = [val];
+				else json.const = val;
+			} else {
+				if (vals.every((v) => typeof v === "number")) json.type = "number";
+				if (vals.every((v) => typeof v === "string")) json.type = "string";
+				if (vals.every((v) => typeof v === "boolean")) json.type = "boolean";
+				if (vals.every((v) => v === null)) json.type = "null";
+				json.enum = vals;
+			}
+		};
 		const customProcessor = (schema, ctx, json, params) => {
 			handleUnrepresentable(schema, ctx, json, params, "Custom types cannot be represented in JSON Schema");
 		};
@@ -4219,6 +4398,107 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			const allOf = [...isSimpleIntersection(a) ? a.allOf : [a], ...isSimpleIntersection(b) ? b.allOf : [b]];
 			json.allOf = allOf;
 			ctx.intersections.push(allOf);
+		};
+		/** JSON object keys are always strings, so a numeric record key schema is re-expressed over the
+		* numeric-string form the record parser matches. Deferred to `finalize`, after the flatten: a key
+		* behind a wrapper only carries its own `type` before then, and a union key only has its branches.
+		*
+		* A numeric bound cannot apply to a property name, so `minimum` and its siblings are dropped rather
+		* than carried over: keeping them beside `type: "string"` reproduces the match-nothing schema this
+		* exists to fix. A key that carries one therefore emits wider than the record parses — `z.record(z.number().min(5), V)`
+		* accepts `"3"` — which is the deliberate trade, since throwing on it would reject an ordinary schema
+		* outright. */
+		function stringifyKeyNames(bySchema, json, visited) {
+			if (json.$ref) {
+				if (visited.has(json)) return json;
+				visited.add(json);
+				const def = bySchema.get(json)?.def;
+				if (!def) return json;
+				const inlined = stringifyKeyNames(bySchema, def, visited);
+				return inlined === def ? json : inlined;
+			}
+			for (const keyword of ["anyOf", "oneOf"]) {
+				const branches = json[keyword];
+				if (!Array.isArray(branches)) continue;
+				const mapped = branches.map((branch) => stringifyKeyNames(bySchema, branch, visited));
+				if (mapped.some((branch, i) => branch !== branches[i])) json = {
+					...json,
+					[keyword]: mapped
+				};
+			}
+			const types = Array.isArray(json.type) ? json.type : [json.type];
+			const numericType = !types.includes("string") && types.some((t) => t === "number" || t === "integer");
+			const values = json.enum ?? (json.const !== void 0 ? [json.const] : void 0);
+			if (!numericType && !values?.some((v) => typeof v === "number")) return json;
+			const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format, id, ...rest } = json;
+			if (rest.enum) rest.enum = rest.enum.map((v) => typeof v === "number" ? String(v) : v);
+			else if (typeof rest.const === "number") rest.const = String(rest.const);
+			if (!numericType) return rest;
+			rest.type = "string";
+			if (!values) rest.pattern = (types.includes("number") ? number$1 : integer).source;
+			return rest;
+		}
+		/** Every record of one conversion, so the carriers are found in a single pass rather than once per record. */
+		const pendingRecords = /* @__PURE__ */ new WeakMap();
+		function rewriteKeyNames(ctx) {
+			const bySchema = /* @__PURE__ */ new Map();
+			for (const entry of ctx.seen.values()) if (entry.def && !bySchema.has(entry.schema)) bySchema.set(entry.schema, entry);
+			const rewrites = /* @__PURE__ */ new Map();
+			for (const record of pendingRecords.get(ctx) ?? []) {
+				const seen = ctx.seen.get(record);
+				const names = (seen?.def ?? seen?.schema)?.propertyNames;
+				if (!names || names === true || rewrites.has(names)) continue;
+				const rewritten = stringifyKeyNames(bySchema, names, /* @__PURE__ */ new Set());
+				if (rewritten !== names) rewrites.set(names, rewritten);
+			}
+			if (!rewrites.size) return;
+			for (const entry of ctx.seen.values()) for (const carrier of [entry.schema, entry.def]) {
+				const rewritten = carrier && rewrites.get(carrier.propertyNames);
+				if (rewritten) carrier.propertyNames = rewritten;
+			}
+		}
+		const recordProcessor = (schema, ctx, _json, params) => {
+			const json = _json;
+			const def = schema._zod.def;
+			json.type = "object";
+			const keyType = def.keyType;
+			const patterns = aggregateChecks(keyType).patterns;
+			if (def.mode === "loose" && patterns && patterns.size > 0) {
+				const valueSchema = processSchema(def.valueType, ctx, {
+					...params,
+					path: [
+						...params.path,
+						"patternProperties",
+						"*"
+					]
+				});
+				json.patternProperties = {};
+				for (const pattern of patterns) assignProp(json.patternProperties, exactPattern(pattern).source, valueSchema);
+			} else {
+				if (ctx.target === "draft-07" || ctx.target === "draft-2020-12") {
+					json.propertyNames = processSchema(def.keyType, ctx, {
+						...params,
+						path: [...params.path, "propertyNames"]
+					});
+					let pending = pendingRecords.get(ctx);
+					if (!pending) {
+						pending = [];
+						pendingRecords.set(ctx, pending);
+						ctx.deferred.push(() => rewriteKeyNames(ctx));
+					}
+					pending.push(schema);
+				}
+				json.additionalProperties = processSchema(def.valueType, ctx, {
+					...params,
+					path: [...params.path, "additionalProperties"]
+				});
+			}
+			const keyValues = keyType._zod.values;
+			const omittableOnInput = ctx.io === "input" && inputOptin(def.valueType) !== void 0;
+			if (keyValues && !def.partial && !omittableOnInput) {
+				const validKeyValues = [...keyValues].filter((v) => typeof v === "string" || typeof v === "number");
+				if (validKeyValues.length > 0) json.required = validKeyValues.map(String);
+			}
 		};
 		const nullableProcessor = (schema, ctx, json, params) => {
 			const def = schema._zod.def;
@@ -4992,6 +5272,28 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 				right
 			});
 		}
+		const ZodRecord = /*@__PURE__*/ $constructor("ZodRecord", (inst, def) => {
+			_ensureDefaultMemoizer();
+			$ZodRecord.init(inst, def);
+			ZodType.init(inst, def);
+			inst._zod.processJSONSchema = (ctx, json, params) => recordProcessor(inst, ctx, json, params);
+			inst.keyType = def.keyType;
+			inst.valueType = def.valueType;
+		});
+		function record(keyType, valueType, params) {
+			if (!valueType || !valueType._zod) return new ZodRecord({
+				type: "record",
+				keyType: string(),
+				valueType: keyType,
+				...normalizeParams(valueType)
+			});
+			return new ZodRecord({
+				type: "record",
+				keyType,
+				valueType,
+				...normalizeParams(params)
+			});
+		}
 		const ZodEnum = /*@__PURE__*/ $constructor("ZodEnum", (inst, def) => {
 			$ZodEnum.init(inst, def);
 			ZodType.init(inst, def);
@@ -5027,6 +5329,23 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			return new ZodEnum({
 				type: "enum",
 				entries,
+				...normalizeParams(params)
+			});
+		}
+		const ZodLiteral = /*@__PURE__*/ $constructor("ZodLiteral", (inst, def) => {
+			$ZodLiteral.init(inst, def);
+			ZodType.init(inst, def);
+			inst._zod.processJSONSchema = (ctx, json, params) => literalProcessor(inst, ctx, json, params);
+			inst.values = new Set(def.values);
+			Object.defineProperty(inst, "value", { get() {
+				if (def.values.length > 1) throw new Error("This schema contains multiple valid literal values. Use `.values` instead.");
+				return def.values[0];
+			} });
+		});
+		function literal(value, params) {
+			return new ZodLiteral({
+				type: "literal",
+				values: Array.isArray(value) ? value : [value],
 				...normalizeParams(params)
 			});
 		}
@@ -5214,11 +5533,53 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			sizeBytes: number(),
 			mtimeMs: number()
 		});
+		const workflowStageSchema = _enum([
+			"outline_review",
+			"drafts",
+			"style_review",
+			"production",
+			"image_ready",
+			"converting",
+			"editable_ready"
+		]);
+		const workflowOutlineSchema = array(object({
+			title: string(),
+			content: string()
+		})).min(1).max(60);
+		const workflowCandidatesSchema = array(object({
+			number: number().int().min(1).max(3),
+			sha256: string().regex(/^[a-f0-9]{64}$/),
+			style: string().max(12e3)
+		})).max(3);
+		object({
+			version: literal(1),
+			stage: workflowStageSchema,
+			outline: workflowOutlineSchema,
+			outlineRevision: string().regex(/^[a-f0-9]{12}$/),
+			count: number().int().min(1).max(3).optional(),
+			samplePage: number().int().min(1).max(60).optional(),
+			candidates: workflowCandidatesSchema,
+			approved: object({ number: number().int().min(1).max(3) }).nullable(),
+			pages: record(string().regex(/^\d{1,2}$/), unknown())
+		});
+		const deckWorkflowSummarySchema = object({
+			stage: workflowStageSchema,
+			outline: workflowOutlineSchema,
+			outlineRevision: string(),
+			candidateCount: number().optional(),
+			samplePage: number().optional(),
+			candidates: workflowCandidatesSchema,
+			selected: number().optional(),
+			produced: number().int().nonnegative(),
+			imagePptxRelPath: string().nullable(),
+			editablePptxRelPath: string().nullable()
+		});
 		const deckSummarySchema = object({
 			id: string(),
 			name: string(),
 			relPath: string(),
 			absPath: string(),
+			workflow: deckWorkflowSummarySchema.optional(),
 			slides: array(deckSlideInfoSchema),
 			exploreSlides: array(deckSlideInfoSchema).default([]),
 			overview: deckSlideInfoSchema.nullable(),
@@ -6706,6 +7067,124 @@ html, body {
 				})]
 			});
 		}
+		// src/client/DeckWorkflow.tsx
+		function DeckWorkflow({ workflow, locale, onRequest, onOpen }) {
+			const [count, setCount] = (0, react.useState)(0);
+			const [sample, setSample] = (0, react.useState)(Math.min(2, workflow.outline.length));
+			const zh = locale === "zh";
+			const t = (a, b) => zh ? a : b;
+			const stage = workflow.stage;
+			const approval = stage === "outline_review";
+			const showDrafts = stage === "style_review";
+			const conversion = stage === "image_ready" || stage === "converting";
+			const steps = [
+				t("确认大纲", "Outline"),
+				t("确认风格", "Style"),
+				t("图片成稿", "Image deck"),
+				t("可编辑 PPT", "Editable PPT")
+			];
+			const step = approval ? 0 : stage === "drafts" || showDrafts ? 1 : stage === "production" || stage === "image_ready" ? 2 : 3;
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("section", {
+				className: "os-workflow",
+				"aria-label": t("PPT 制作流程", "PPT workflow"),
+				children: [
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("ol", {
+						className: "os-workflow-steps",
+						children: steps.map((label, index) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("li", {
+							"aria-current": index === step ? "step" : void 0,
+							children: [
+								index < step ? "✓" : index + 1,
+								" ",
+								label
+							]
+						}, label))
+					}),
+					approval && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("details", {
+						open: true,
+						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("summary", { children: [
+							t("逐页大纲", "Review the outline"),
+							" · ",
+							workflow.outline.length
+						] }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("ol", {
+							className: "os-workflow-outline",
+							children: workflow.outline.map((page, index) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("li", { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", { children: page.title }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: page.content })] }, index))
+						})]
+					}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "os-workflow-actions",
+						children: [
+							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", { children: [t("设计稿数量", "Style samples"), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("select", {
+								value: count,
+								onChange: (e) => setCount(Number(e.target.value)),
+								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+									value: 0,
+									children: t("请选择", "Choose")
+								}), [
+									1,
+									2,
+									3
+								].map((n) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+									value: n,
+									children: n
+								}, n))]
+							})] }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", { children: [t("样稿页面", "Sample page"), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("select", {
+								value: sample,
+								onChange: (e) => setSample(Number(e.target.value)),
+								children: workflow.outline.map((_, i) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+									value: i + 1,
+									children: i + 1
+								}, i))
+							})] }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								className: "os-btn-primary os-btn-sm",
+								type: "button",
+								disabled: !count,
+								onClick: () => onRequest(t(`我确认大纲版本 ${workflow.outlineRevision}。用第 ${sample} 页出 ${count} 张设计稿，生成后停下等我选；不要出整套。`, `I approve outline revision ${workflow.outlineRevision}. Use page ${sample} for ${count} design samples. Stop for style approval, before producing the deck.`)),
+								children: t("确认大纲，出设计稿", "Approve outline and request samples")
+							})
+						]
+					})] }),
+					stage === "drafts" && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", { children: [
+						t("设计稿", "Style samples"),
+						" ",
+						workflow.candidates.length,
+						"/",
+						workflow.candidateCount
+					] }),
+					showDrafts && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t("点击样稿可放大查看，在喜欢的图下方选择「采用设计稿」。", "Open a sample to inspect it, then choose Use design below the image.") }),
+					stage === "production" && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", { children: [
+						t("已生成图片", "Rendered slides"),
+						" ",
+						workflow.produced,
+						"/",
+						workflow.outline.length
+					] }),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "os-workflow-actions",
+						children: [
+							workflow.imagePptxRelPath && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								className: "os-btn-surface os-btn-sm",
+								type: "button",
+								onClick: () => onOpen(workflow.imagePptxRelPath),
+								children: t("打开 / 下载纯图 PPTX", "Open / download image PPTX")
+							}),
+							conversion && workflow.imagePptxRelPath && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								className: "os-btn-primary os-btn-sm",
+								type: "button",
+								onClick: () => onRequest(stage === "image_ready" ? t("我确认这套图片成稿，请按原图还原成原生可编辑 PPTX，保留纯图版。请先检查并说明编辑转换所需的本地环境。", "I approve the image deck. Reconstruct the approved slides as a native editable PPTX and keep the image PPTX. Check the conversion prerequisites first.") : t("请继续当前可编辑 PPTX 转换，从已有进度继续，不要重新出图。", "Resume the current editable PPTX conversion without regenerating the approved slides.")),
+								children: stage === "image_ready" ? t("生成可编辑 PPT", "Generate editable PPT") : t("继续可编辑转换", "Resume editable conversion")
+							}),
+							workflow.editablePptxRelPath && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								className: "os-btn-primary os-btn-sm",
+								type: "button",
+								onClick: () => onOpen(workflow.editablePptxRelPath),
+								children: t("打开 / 下载可编辑 PPTX", "Open / download editable PPTX")
+							})
+						]
+					})
+				]
+			});
+		}
 		// src/client/EmptyEasel.tsx
 		/**
 		* 16:9 Modern Luminous Cobalt Silk Studio Easel — matched 1:1 with Studio WorkspaceView.
@@ -6857,6 +7336,20 @@ html, body {
 			}
 			return record[name];
 		}
+		function scopedComposer(ctx, sessionId) {
+			if (sessionId === void 0) return void 0;
+			const actx = readCtxService(ctx, "sessions")?.scope?.(sessionId);
+			if (actx === void 0 || actx === null) return void 0;
+			return readCtxService(actx, "conversation")?.input?.for?.(actx);
+		}
+		function dispatchWorkflowRequest(input, text) {
+			const state = input?.state?.getSnapshot?.();
+			if (!input?.setDraft || !input.submit || !state || state.phase !== "plain" || state.draft.trim() !== "" || state.attachmentIds.length > 0) return false;
+			input.setDraft(text);
+			if (input.state?.getSnapshot?.().draft !== text) return false;
+			input.submit("queue", "click");
+			return true;
+		}
 		function createOilSlideClientFace(ctx) {
 			const remoteOf = () => readCtxService(ctx, "remote.oilSlide");
 			const requireRemote = () => {
@@ -6931,16 +7424,17 @@ html, body {
 					};
 					return answer.value;
 				},
+				requestWorkflow: async (sessionId, text) => {
+					if (dispatchWorkflowRequest(scopedComposer(ctx, sessionId), text)) return "requested";
+					return await copyToClipboard(text) ? "clipboard" : "none";
+				},
 				prefillComposer: async (sessionId, text) => {
 					try {
-						if (sessionId !== void 0) {
-							const actx = readCtxService(ctx, "sessions")?.scope?.(sessionId);
-							const input = readCtxService(actx, "conversation")?.input?.for?.(actx);
-							if (typeof input?.setDraft === "function") {
-								input.setDraft(text);
-								input.focus?.();
-								return "composer";
-							}
+						const input = scopedComposer(ctx, sessionId);
+						if (typeof input?.setDraft === "function") {
+							input.setDraft(text);
+							input.focus?.();
+							return "composer";
 						}
 					} catch {}
 					return await copyToClipboard(text) ? "clipboard" : "none";
@@ -6954,7 +7448,7 @@ html, body {
 		const GALLERY_THUMB_MAX_W = 720;
 		const GALLERY_THUMB_QUALITY = 80;
 		const LIGHTBOX_FULL_QUALITY = 86;
-		function ReferenceGallery({ face, locale, deck, workspaceRoot, isActive = true, fullscreenTrigger = 0, onRequestRedraw, onToast }) {
+		function ReferenceGallery({ face, locale, deck, workspaceRoot, isActive = true, fullscreenTrigger = 0, onApproveDesign, onRequestRedraw, onToast }) {
 			const [imageMap, setImageMap] = (0, react.useState)({});
 			const [fullImageMap, setFullImageMap] = (0, react.useState)({});
 			const [lightboxIdx, setLightboxIdx] = (0, react.useState)(null);
@@ -6999,7 +7493,7 @@ html, body {
 					const cached = getCachedImageDataUrl(key) ?? getCachedImageDataUrl(buildImageCacheKey(workspaceRoot, item.relPath, item.mtimeMs, "full"));
 					if (cached !== void 0) {
 						fetchedRef.current.add(key);
-						cacheHits[item.relPath] = cached;
+						cacheHits[key] = cached;
 					} else toFetch.push(item);
 				}
 				if (Object.keys(cacheHits).length > 0) setImageMap((prev) => ({
@@ -7025,7 +7519,7 @@ html, body {
 									fetchedRef.current.add(key);
 									setImageMap((prev) => ({
 										...prev,
-										[item.relPath]: res.dataUrl
+										[key]: res.dataUrl
 									}));
 								}
 							} catch {}
@@ -7072,6 +7566,7 @@ html, body {
 				locale
 			]);
 			const activeLightbox = lightboxIdx !== null && lightboxIdx >= 0 && lightboxIdx < lightboxItems.length ? lightboxItems[lightboxIdx] ?? null : null;
+			const lightboxImage = activeLightbox && (fullImageMap[buildImageCacheKey(workspaceRoot, activeLightbox.relPath, activeLightbox.mtimeMs, "full")] ?? imageMap[buildImageCacheKey(workspaceRoot, activeLightbox.relPath, activeLightbox.mtimeMs, "thumb")]);
 			(0, react.useEffect)(() => {
 				if (!isActive || activeLightbox === null) return;
 				const key = buildImageCacheKey(workspaceRoot, activeLightbox.relPath, activeLightbox.mtimeMs, "full");
@@ -7081,7 +7576,7 @@ html, body {
 					fetchedFullRef.current.add(key);
 					setFullImageMap((prev) => ({
 						...prev,
-						[activeLightbox.relPath]: cached
+						[key]: cached
 					}));
 					return;
 				}
@@ -7092,7 +7587,7 @@ html, body {
 						fetchedFullRef.current.add(key);
 						setFullImageMap((prev) => ({
 							...prev,
-							[activeLightbox.relPath]: res.dataUrl
+							[key]: res.dataUrl
 						}));
 					}
 				}).catch(() => {});
@@ -7172,7 +7667,7 @@ html, body {
 							className: "os-gallery-grid",
 							children: slides.map((slide, idx) => {
 								const pageNum = slide.slideNumber ?? idx + 1;
-								const src = imageMap[slide.relPath];
+								const src = imageMap[buildImageCacheKey(workspaceRoot, slide.relPath, slide.mtimeMs, "thumb")];
 								const isCopied = copiedIdx === idx;
 								return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 									className: "os-ref-card",
@@ -7236,7 +7731,8 @@ html, body {
 								className: "os-explore-grid",
 								children: exploreSlides.map((item, eIdx) => {
 									const lbIdx = slides.length + eIdx;
-									const src = imageMap[item.relPath];
+									const src = imageMap[buildImageCacheKey(workspaceRoot, item.relPath, item.mtimeMs, "thumb")];
+									const candidate = deck.workflow?.candidates.find((entry) => item.name === `design-${String(entry.number).padStart(2, "0")}.png`);
 									return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 										className: "os-ref-card",
 										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
@@ -7253,8 +7749,15 @@ html, body {
 											className: "os-ref-footer",
 											children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 												className: "os-explore-name",
-												children: item.name
-											}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+												children: candidate ? `${locale === "zh" ? "设计稿" : "Design"} ${candidate.number}` : item.name
+											}), candidate && deck.workflow?.stage === "style_review" && onApproveDesign ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+												className: "os-btn-primary os-btn-sm",
+												type: "button",
+												disabled: !src,
+												title: candidate.style,
+												onClick: () => onApproveDesign(locale === "zh" ? `我确认设计稿 ${candidate.number}（校验 ${candidate.sha256}）。保留样稿原图，以它为参考生成其余页面，先输出纯图 PPTX。` : `I approve design ${candidate.number} (SHA-256 ${candidate.sha256}). Keep this slide unchanged, use it as the reference for other pages, and export the image PPTX first.`),
+												children: locale === "zh" ? "采用设计稿" : "Use design"
+											}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 												className: "os-explore-opt",
 												children: tUi(locale, "exploreOption", { idx: eIdx + 1 })
 											})]
@@ -7285,8 +7788,8 @@ html, body {
 							onClick: (e) => e.stopPropagation(),
 							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 								className: "os-lightbox-frame",
-								children: (fullImageMap[activeLightbox.relPath] ?? imageMap[activeLightbox.relPath]) !== void 0 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("img", {
-									src: fullImageMap[activeLightbox.relPath] ?? imageMap[activeLightbox.relPath],
+								children: lightboxImage ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("img", {
+									src: lightboxImage,
 									alt: activeLightbox.label,
 									className: "os-lightbox-img"
 								}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
@@ -7518,6 +8021,7 @@ html, body {
 			const hasHtml = activeDeck?.htmlRelPath !== null && activeDeck?.htmlRelPath !== void 0;
 			const hasRef = activeDeck !== null && (activeSlides.length > 0 || activeExploreSlides.length > 0 || activeDeck.overview !== null);
 			const hasAnyVisual = activeDeck !== null && (hasHtml || hasRef || activeDeck.pptxRelPath !== null);
+			const hasDeck = hasAnyVisual || activeDeck?.workflow !== void 0;
 			(0, react.useEffect)(() => {
 				if (!hasAnyVisual || activeDeck === null) {
 					setMountedTabs({
@@ -7600,6 +8104,17 @@ html, body {
 				if (mode === "composer") showToast(tUi(locale, "toastEditPrefilled", { page: pageNum }));
 				else if (mode === "clipboard") showToast(tUi(locale, "toastEditCopied", { page: pageNum }));
 			};
+			const requestWorkflow = async (text) => {
+				if (!activeDeck?.workflow) return;
+				const zh = locale === "zh";
+				const suffix = zh ? "工作区项目路径（JSON）：" : "Workspace deck path (JSON): ";
+				try {
+					const mode = await face.requestWorkflow?.(sessionId, `${text}\n\n${suffix}${JSON.stringify(activeDeck.relPath)}`);
+					showToast(zh ? mode === "requested" ? "已在当前对话请求，请查看对话进度" : mode === "clipboard" ? "已复制请求，未覆盖草稿；请在当前对话粘贴发送" : "请在当前对话里发送确认" : mode === "requested" ? "Requested in this chat. Follow the progress there." : mode === "clipboard" ? "Copied without replacing your draft. Paste and send in this chat." : "Confirm in this chat to continue.");
+				} catch {
+					showToast(zh ? "未能确认请求状态，请先检查当前对话" : "Request status unknown. Check the active chat.");
+				}
+			};
 			const exportPptxLabel = compiling ? tUi(locale, "exportingPptx") : activeDeck?.pptxRelPath !== null && !activeDeck?.pptxStale ? tUi(locale, "openPptx") : tUi(locale, "exportPptx");
 			const compareLabel = compareDraft ? tUi(locale, "exitCompare") : tUi(locale, "compareDraft");
 			const draftCountBadge = activeDeck !== null ? activeSlides.length > 0 ? activeSlides.length : activeExploreSlides.length > 0 ? activeExploreSlides.length : null : null;
@@ -7609,7 +8124,7 @@ html, body {
 				"data-testid": "oil-slide-root",
 				"data-workspace-root": resolvedWorkspace ?? "",
 				children: [
-					hasAnyVisual && activeDeck !== null && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+					hasDeck && activeDeck !== null && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 						className: "os-toolbar",
 						"data-testid": "oil-slide-toolbar",
 						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
@@ -7719,7 +8234,7 @@ html, body {
 										children: exportingHtml ? tUi(locale, "exportingHtml") : tUi(locale, "exportHtml")
 									})]
 								}),
-								(hasHtml || activeDeck.pptxRelPath !== null) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+								activeDeck.workflow === void 0 && (hasHtml || activeDeck.pptxRelPath !== null) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
 									type: "button",
 									className: "os-btn-primary os-btn-sm",
 									"data-testid": "oil-slide-export-pptx-btn",
@@ -7751,9 +8266,17 @@ html, body {
 							]
 						})]
 					}),
+					activeDeck?.workflow && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DeckWorkflow, {
+						workflow: activeDeck.workflow,
+						locale,
+						onRequest: (prompt) => void requestWorkflow(prompt),
+						onOpen: (path) => {
+							if (!openResourceFile(path)) showToast(tUi(locale, "toastReadyPptx", { path }));
+						}
+					}, `${activeDeck.id}:${activeDeck.workflow.outlineRevision}`),
 					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 						className: "os-content",
-						children: !hasAnyVisual || activeDeck === null ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(EmptyEasel, {
+						children: !hasAnyVisual || activeDeck === null ? activeDeck?.workflow ? null : /* @__PURE__ */ (0, react_jsx_runtime.jsx)(EmptyEasel, {
 							brand,
 							locale
 						}) : /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(mountedTabs.canvas || activeTab === "canvas" && hasHtml) && hasHtml && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
@@ -7785,6 +8308,7 @@ html, body {
 								workspaceRoot,
 								isActive: activeTab === "reference" || !hasHtml,
 								fullscreenTrigger: refFullscreenTrigger,
+								onApproveDesign: (prompt) => void requestWorkflow(prompt),
 								onRequestRedraw: (slide, pageNum) => void handleEditSlidePrompt(pageNum, slide),
 								onToast: showToast
 							})
@@ -7828,7 +8352,7 @@ html, body {
 			for (const tag of document.querySelectorAll(`style[data-plugin="${PLUGIN_ATTR}"]`)) tag.remove();
 		}
 		// \0dsh-oil-slide-css:src/client/styles.css.mjs
-		registerPluginCss("dsh-oil-slide/styles.css", "/* Oil Slide sidebar — strictly aligned with DESIGN.md (4 surfaces / 2 hairlines / 3 inks / 1 cobalt) */\n.os-workspace {\n  /* 4 neutral surfaces */\n  --os-paper: #f7f8fa;\n  --os-surface: #ffffff;\n  --os-well: #eef1f5;\n  --os-hover: #e5e9f0;\n\n  /* 2 hairlines */\n  --os-line: #e5e8ee;\n  --os-line-strong: #d1d6df;\n\n  /* 3 inks */\n  --os-ink: #14171f;\n  --os-ink-2: #545b69;\n  --os-ink-3: #858d9d;\n\n  /* 1 exclusive brand cobalt */\n  --os-brand: #3a83ef;\n  --os-brand-hover: #2f76e2;\n  --os-brand-active: #2668cf;\n  --os-brand-soft: #edf4ff;\n  --os-brand-tag-ink: #1f5fbf;\n\n  /* Shadows matching Studio globals.css */\n  --os-shadow-btn: 0 1px 1.5px rgba(20, 23, 31, 0.04);\n  --os-shadow-card:\n    0 0 0 1px rgba(20, 23, 31, 0.06),\n    0 1px 2px rgba(20, 23, 31, 0.03),\n    0 6px 20px rgba(20, 23, 31, 0.04);\n  --os-shadow-raised:\n    0 0 0 1px rgba(20, 23, 31, 0.07),\n    0 4px 16px rgba(20, 23, 31, 0.06);\n  --os-shadow-overlay:\n    0 0 0 1px rgba(20, 23, 31, 0.08),\n    0 18px 48px rgba(15, 23, 42, 0.14);\n\n  --os-ease: cubic-bezier(0.22, 1, 0.36, 1);\n  --os-serif: \"Instrument Serif\", \"Songti SC\", \"STSong\", \"Noto Serif SC\", Georgia, serif;\n  --os-sans: \"Inter\", -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif;\n  --os-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n\n  box-sizing: border-box;\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  height: 100%;\n  width: 100%;\n  min-height: 0;\n  min-width: 0;\n  background: var(--os-paper);\n  color: var(--os-ink);\n  font-family: var(--os-sans);\n  font-size: 13px;\n  line-height: 1.5;\n  overflow: hidden;\n  -webkit-font-smoothing: antialiased;\n  container-type: inline-size;\n}\n\n.os-error-stage {\n  align-items: center;\n  justify-content: center;\n  padding: 24px;\n}\n\n.os-error-card {\n  max-width: 360px;\n  width: 100%;\n  padding: 20px;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  box-shadow: var(--os-shadow-card);\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 10px;\n}\n\n.os-error-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 600;\n  color: var(--os-ink);\n}\n\n.os-error-detail {\n  margin: 0;\n  font-family: var(--os-mono);\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--os-ink-2);\n  word-break: break-word;\n}\n\n.os-workspace *,\n.os-workspace *::before,\n.os-workspace *::after {\n  box-sizing: border-box;\n}\n\n.os-workspace button:focus-visible,\n.os-workspace [role=\"button\"]:focus-visible {\n  outline: 2px solid var(--os-brand);\n  outline-offset: 2px;\n}\n\n.os-icon-brand {\n  color: var(--os-brand);\n}\n\n/* ── Unified Studio Button Primitives (matches globals.css) ── */\n.os-btn-sm {\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 8px;\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 1;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n.os-icon-btn {\n  appearance: none;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border-radius: 8px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex: none;\n}\n\n/* Primary CTA (#3A83EF solid cobalt — sole primary button per viewport) */\n.os-btn-primary {\n  appearance: none;\n  border: 0;\n  background: var(--os-brand);\n  color: var(--os-surface);\n  padding: 0 12px;\n  box-shadow:\n    inset 0 1px 0 rgba(255, 255, 255, 0.16),\n    0 1px 2px rgba(20, 56, 128, 0.16);\n  transition:\n    background-color 150ms var(--os-ease),\n    box-shadow 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-primary:hover:not(:disabled) {\n  background: var(--os-brand-hover);\n}\n\n.os-btn-primary:active:not(:disabled) {\n  background: var(--os-brand-active);\n  transform: scale(0.985);\n}\n\n.os-btn-primary:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n/* Secondary flat white surface button */\n.os-btn-surface {\n  appearance: none;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink);\n  box-shadow: var(--os-shadow-btn);\n  transition:\n    background-color 150ms var(--os-ease),\n    border-color 150ms var(--os-ease),\n    color 140ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-surface:hover:not(:disabled) {\n  background: var(--os-paper);\n  border-color: var(--os-line-strong);\n}\n\n.os-btn-surface:active:not(:disabled) {\n  background: var(--os-well);\n  transform: scale(0.985);\n}\n\n.os-btn-surface:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n/* Tertiary / ghost button */\n.os-btn-ghost {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--os-ink-2);\n  transition:\n    background-color 150ms var(--os-ease),\n    color 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-ghost:hover:not(:disabled) {\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-btn-ghost:active:not(:disabled) {\n  transform: scale(0.985);\n}\n\n.os-btn-ghost:disabled {\n  opacity: 0.25;\n  cursor: default;\n}\n\n/* Borderless soft cobalt toggle active button (matches Studio .oil-btn-active) */\n.os-btn-active {\n  appearance: none;\n  border: 1px solid transparent;\n  background: var(--os-brand-soft);\n  color: #1f5fbf;\n  transition:\n    background-color 140ms var(--os-ease),\n    color 140ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-active:hover:not(:disabled) {\n  background: #dfecff;\n  color: #1851a8;\n}\n\n.os-btn-active:active:not(:disabled) {\n  background: #d3e4ff;\n  transform: scale(0.985);\n}\n\n.os-pill-well {\n  border-radius: 999px;\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-pill-well:hover:not(:disabled) {\n  background: var(--os-hover);\n  color: var(--os-ink);\n}\n\n/* ── Single Internal Toolbar (48px, transparent over --os-paper) ── */\n.os-toolbar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  height: 48px;\n  padding: 4px 14px 0;\n  background: transparent;\n  flex: none;\n  z-index: 20;\n  min-width: 0;\n}\n\n.os-toolbar-right {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  flex-shrink: 1;\n}\n\n/* SegmentedControl (matches Studio SegmentedControl.tsx: borderless bg-well + 2px pad + 6px inner radius) */\n.os-segmented {\n  display: inline-grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  min-height: 32px;\n  padding: 2px;\n  border-radius: 8px;\n  background: var(--os-well);\n  user-select: none;\n  flex: none;\n}\n\n.os-seg-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--os-ink-2);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 500;\n  line-height: 1;\n  min-height: 28px;\n  padding: 0 12px;\n  border-radius: 6px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  white-space: nowrap;\n  cursor: pointer;\n  transition: color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;\n}\n\n.os-seg-btn:hover:not(:disabled) {\n  color: var(--os-ink);\n}\n\n.os-seg-btn:disabled {\n  opacity: 0.4;\n  cursor: default;\n}\n\n.os-seg-btn[data-active=\"true\"] {\n  background: var(--os-surface);\n  color: var(--os-ink);\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-seg-badge {\n  font-family: var(--os-mono);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n}\n\n.os-tool-btn-max {\n  max-width: 148px;\n}\n\n.os-tool-btn-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Custom sleek deck menu popover */\n.os-deck-picker {\n  position: relative;\n  display: inline-flex;\n}\n\n.os-deck-menu {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  min-width: 204px;\n  max-width: 280px;\n  padding: 6px;\n  border-radius: 12px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  box-shadow: var(--os-shadow-overlay);\n  z-index: 60;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.os-deck-menu-item {\n  appearance: none;\n  border: 0;\n  width: 100%;\n  background: transparent;\n  border-radius: 8px;\n  padding: 7px 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font: inherit;\n  font-size: 12px;\n  color: var(--os-ink-2);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n\n.os-deck-menu-item:hover {\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-deck-menu-item[data-selected=\"true\"] {\n  background: var(--os-brand-soft);\n  color: var(--os-brand-tag-ink);\n  font-weight: 500;\n}\n\n.os-deck-menu-name {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.os-deck-menu-meta {\n  font-family: var(--os-mono);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n  flex: none;\n}\n\n.os-deck-menu-item[data-selected=\"true\"] .os-deck-menu-meta {\n  color: var(--os-brand-tag-ink);\n  opacity: 0.78;\n}\n\n@container (max-width: 720px) {\n  .os-toolbar {\n    padding: 4px 12px 0;\n  }\n  .os-seg-btn {\n    padding: 0 9px;\n    gap: 5px;\n  }\n  .os-tool-btn-max {\n    max-width: 112px;\n  }\n  .os-export-html-label {\n    display: none;\n  }\n  .os-export-html-btn {\n    width: 28px;\n    padding: 0;\n  }\n}\n\n@container (max-width: 560px) {\n  .os-seg-btn svg {\n    display: none;\n  }\n  .os-seg-btn {\n    padding: 0 8px;\n    font-size: 12px;\n  }\n  .os-tool-btn-max {\n    max-width: 92px;\n  }\n}\n\n@container (max-width: 440px) {\n  .os-toolbar {\n    padding: 4px 8px 0;\n    gap: 4px;\n  }\n  .os-toolbar-right {\n    gap: 4px;\n  }\n  .os-btn-primary.os-btn-sm {\n    padding: 0 8px;\n  }\n  .os-tool-btn-max {\n    max-width: 72px;\n  }\n}\n\n/* ── Main Content Container ───────────────────────────── */\n.os-content {\n  position: relative;\n  flex: 1 1 auto;\n  min-height: 0;\n  width: 100%;\n  overflow: hidden;\n  background: transparent;\n}\n\n.os-tab-pane {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n\n/* ── Empty State: 16:9 Modern Luminous Cobalt Silk Studio Easel ── */\n.os-empty-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  height: 100%;\n  width: 100%;\n  padding: 28px 24px;\n  overflow-y: auto;\n}\n\n.os-empty-inner {\n  width: 100%;\n  max-width: 660px;\n}\n\n.os-easel {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 16 / 9;\n  overflow: hidden;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-paper);\n  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.06);\n}\n\n.os-easel-bg {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  object-position: right center;\n  opacity: 0.95;\n  user-select: none;\n  display: block;\n}\n\n.os-easel-fallback-bg {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  background:\n    radial-gradient(70% 90% at 92% 20%, rgba(58, 131, 239, 0.14) 0%, rgba(58, 131, 239, 0) 72%),\n    radial-gradient(58% 72% at 80% 88%, rgba(58, 131, 239, 0.1) 0%, rgba(58, 131, 239, 0) 68%);\n}\n\n.os-easel-veil {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(\n    96deg,\n    #ffffff 0%,\n    #f9fbfe 38%,\n    rgba(249, 251, 254, 0.68) 54%,\n    rgba(249, 251, 254, 0.06) 80%,\n    rgba(249, 251, 254, 0) 100%\n  );\n}\n\n.os-easel-chrome {\n  position: relative;\n  z-index: 10;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  height: 100%;\n  padding: 28px 32px;\n}\n\n.os-easel-top {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.os-easel-brand {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.os-easel-brand img {\n  width: 24px;\n  height: 24px;\n  display: block;\n  user-select: none;\n}\n\n.os-easel-brand-name {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: -0.01em;\n  color: rgba(20, 23, 31, 0.8);\n}\n\n.os-easel-ratio {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  letter-spacing: 0.08em;\n  color: rgba(84, 91, 105, 0.6);\n}\n\n.os-easel-copy {\n  max-width: 56%;\n}\n\n.os-easel-heading {\n  margin: 0;\n  font-family: var(--os-serif);\n  font-size: 26px;\n  font-weight: 600;\n  line-height: 1.32;\n  letter-spacing: -0.01em;\n  color: var(--os-ink);\n}\n\n.os-easel-desc {\n  margin: 10px 0 0;\n  font-size: 14px;\n  line-height: 1.7;\n  color: var(--os-ink-2);\n}\n\n.os-easel-status {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-easel-dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 999px;\n  background: rgba(58, 131, 239, 0.65);\n}\n\n.os-empty-steps {\n  margin-top: 20px;\n  padding: 0 4px;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n}\n\n.os-empty-step-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.os-empty-step-num {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-brand);\n}\n\n.os-empty-step-title {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-empty-step-desc {\n  margin: 2px 0 0;\n  font-size: 12px;\n  line-height: 1.4;\n  color: var(--os-ink-3);\n}\n\n@container (max-width: 460px) {\n  .os-easel-chrome {\n    padding: 18px 20px;\n  }\n  .os-easel-copy {\n    max-width: 68%;\n  }\n  .os-easel-heading {\n    font-size: 19px;\n  }\n  .os-easel-desc {\n    font-size: 12px;\n    margin-top: 6px;\n  }\n  .os-empty-steps {\n    grid-template-columns: 1fr;\n    gap: 10px;\n  }\n}\n\n/* ── Live HTML Canvas Stage (matches Studio HtmlCanvasEditor.tsx) ── */\n.os-canvas-root {\n  position: relative;\n  height: 100%;\n  width: 100%;\n  overflow: hidden;\n  background: transparent;\n  user-select: none;\n  outline: none;\n}\n\n.os-stage-frame {\n  position: absolute;\n  overflow: hidden;\n  border-radius: 10px;\n  background: var(--os-paper);\n  box-shadow: var(--os-shadow-card);\n  transition: box-shadow 200ms ease;\n}\n\n.os-stage-iframe {\n  position: absolute;\n  left: 50%;\n  top: 50%;\n  border: 0;\n  background: transparent;\n  transform-origin: center center;\n  transition: opacity 180ms ease;\n}\n\n.os-stage-loading {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--os-paper);\n  color: var(--os-ink-3);\n}\n\n/* ── Bottom SlideThumbStrip (matches Studio SlideThumbStrip.tsx) ── */\n.os-thumbstrip-anchor {\n  pointer-events: none;\n  position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 12px;\n  z-index: 30;\n  display: flex;\n  justify-content: center;\n  padding: 0 20px;\n}\n\n.os-thumbstrip-bar {\n  pointer-events: auto;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  max-width: 100%;\n  background: transparent;\n  border: 0;\n  padding: 0;\n  box-shadow: none;\n}\n\n.os-strip-scroll {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  overflow-x: auto;\n  padding: 2px 4px;\n  scrollbar-width: none;\n}\n\n.os-strip-scroll::-webkit-scrollbar {\n  display: none;\n}\n\n.os-thumb-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  position: relative;\n  flex: none;\n  border-radius: 12px;\n  padding: 5px;\n  cursor: pointer;\n  opacity: 0.82;\n  transition: opacity 150ms ease, background-color 150ms ease;\n}\n\n.os-thumb-btn:hover {\n  background: var(--os-well);\n  opacity: 1;\n}\n\n.os-thumb-btn[data-active=\"true\"] {\n  background: transparent;\n  opacity: 1;\n}\n\n.os-thumb-viewport {\n  position: relative;\n  overflow: hidden;\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  transition: border-color 150ms ease, box-shadow 150ms ease;\n}\n\n.os-thumb-btn:hover .os-thumb-viewport {\n  border-color: var(--os-line-strong);\n}\n\n.os-thumb-btn[data-active=\"true\"] .os-thumb-viewport {\n  border-color: transparent;\n  box-shadow: 0 0 0 2px var(--os-brand);\n}\n\n.os-thumb-iframe {\n  pointer-events: none;\n  position: absolute;\n  left: 0;\n  top: 0;\n  border: 0;\n  background: transparent;\n  transform-origin: top left;\n}\n\n.os-thumb-placeholder {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 100%;\n  height: 100%;\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n}\n\n.os-strip-divider {\n  width: 1px;\n  height: 20px;\n  background: var(--os-line);\n  margin: 0 2px;\n  flex: none;\n}\n\n.os-strip-action {\n  flex: none;\n}\n\n/* ── Reference Gallery (1:1 with Studio ReferenceGallery.tsx) ── */\n.os-gallery-scroll {\n  height: 100%;\n  width: 100%;\n  overflow-y: auto;\n  background: transparent;\n  padding: 16px 24px 28px;\n}\n\n.os-gallery-scroll::-webkit-scrollbar {\n  width: 6px;\n}\n\n.os-gallery-scroll::-webkit-scrollbar-thumb {\n  background: rgba(20, 23, 31, 0.14);\n  border-radius: 999px;\n}\n\n.os-gallery-empty {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  height: 100%;\n  padding: 0 32px;\n  text-align: center;\n}\n\n.os-gallery-empty-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-gallery-empty-desc {\n  margin: 6px 0 0;\n  max-width: 300px;\n  font-size: 12px;\n  line-height: 1.6;\n  color: var(--os-ink-3);\n}\n\n.os-gallery-inner {\n  max-width: 1040px;\n  margin: 0 auto;\n}\n\n.os-gallery-meta {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 16px;\n}\n\n.os-gallery-count {\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-gallery-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 20px;\n}\n\n@container (max-width: 540px) {\n  .os-gallery-scroll {\n    padding: 14px 14px 24px;\n  }\n  .os-gallery-grid {\n    grid-template-columns: 1fr;\n    gap: 16px;\n  }\n}\n\n.os-ref-card {\n  overflow: hidden;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  transition:\n    border-color 200ms ease,\n    transform 200ms var(--os-ease);\n}\n\n.os-ref-card:hover {\n  transform: translateY(-2px);\n  border-color: var(--os-line-strong);\n}\n\n.os-ref-media {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 16 / 9;\n  overflow: hidden;\n  background: var(--os-well);\n  cursor: zoom-in;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.os-ref-media-btn {\n  appearance: none;\n  border: 0;\n  padding: 0;\n  display: block;\n}\n\n.os-ref-media img {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n  transition: transform 300ms var(--os-ease);\n}\n\n.os-ref-card:hover .os-ref-media img {\n  transform: scale(1.018);\n}\n\n.os-ref-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 12px;\n}\n\n.os-ref-label {\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-ref-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  transition: opacity 150ms ease;\n}\n\n@media (hover: hover) {\n  .os-ref-actions[data-pinned=\"false\"] {\n    opacity: 0;\n  }\n  .os-ref-card:hover .os-ref-actions,\n  .os-ref-card:focus-within .os-ref-actions {\n    opacity: 1;\n  }\n}\n\n.os-ref-btn {\n  appearance: none;\n  border: 0;\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 8px;\n  background: var(--os-well);\n  color: var(--os-ink-2);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  cursor: pointer;\n  transition:\n    background-color 150ms var(--os-ease),\n    color 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-ref-btn:hover {\n  background: var(--os-hover);\n  color: var(--os-ink);\n}\n\n.os-ref-btn:active {\n  transform: scale(0.985);\n}\n\n.os-ref-btn[data-copied=\"true\"] {\n  background: var(--os-brand-soft);\n  color: var(--os-brand-tag-ink);\n}\n\n/* Exploration pool */\n.os-explore-section {\n  width: 100%;\n}\n\n.os-explore-divider {\n  margin-top: 28px;\n  padding-top: 20px;\n  border-top: 1px solid var(--os-line);\n}\n\n.os-explore-head {\n  margin-bottom: 12px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.os-explore-title {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-explore-grid {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n\n@container (max-width: 720px) {\n  .os-explore-grid {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n}\n\n@container (max-width: 480px) {\n  .os-explore-grid {\n    grid-template-columns: 1fr;\n  }\n}\n\n.os-explore-name {\n  font-family: var(--os-mono);\n  font-size: 12px;\n  color: var(--os-ink-2);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.os-explore-opt {\n  font-size: 11px;\n  color: var(--os-ink-3);\n  flex: none;\n}\n\n/* ── Studio-matched Lightbox Modal ─────────────────────── */\n.os-lightbox-backdrop {\n  position: fixed;\n  inset: 0;\n  z-index: 9999;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: rgba(0, 0, 0, 0.76);\n  backdrop-filter: blur(6px);\n  padding: 24px;\n}\n\n.os-lightbox-stage {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  max-width: 90vw;\n  max-height: 90vh;\n}\n\n.os-lightbox-frame {\n  position: relative;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  border-radius: 12px;\n}\n\n.os-lightbox-img {\n  max-width: 86vw;\n  max-height: 78vh;\n  border-radius: 12px;\n  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);\n  object-fit: contain;\n  display: block;\n}\n\n.os-lightbox-bar {\n  margin-top: 12px;\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  font-size: 12px;\n  color: rgba(255, 255, 255, 0.85);\n}\n\n.os-lightbox-info {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.os-lightbox-label {\n  font-weight: 500;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.os-lightbox-counter {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: rgba(255, 255, 255, 0.55);\n  white-space: nowrap;\n}\n\n.os-lightbox-pager {\n  display: flex;\n  align-items: center;\n  gap: 2px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.15);\n  background: rgba(255, 255, 255, 0.1);\n  backdrop-filter: blur(8px);\n  overflow-x: auto;\n  max-width: 55vw;\n  scrollbar-width: none;\n}\n\n.os-lightbox-pager::-webkit-scrollbar {\n  display: none;\n}\n\n.os-lightbox-page-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  height: 24px;\n  min-width: 26px;\n  padding: 0 6px;\n  border-radius: 999px;\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  color: rgba(255, 255, 255, 0.72);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-lightbox-page-btn:hover {\n  color: #ffffff;\n}\n\n.os-lightbox-page-btn[data-active=\"true\"] {\n  background: var(--os-brand);\n  color: #ffffff;\n}\n\n.os-lightbox-close-pill {\n  appearance: none;\n  border: 0;\n  border-radius: 999px;\n  background: rgba(255, 255, 255, 0.15);\n  color: #ffffff;\n  padding: 4px 12px;\n  font: inherit;\n  font-size: 12px;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\n.os-lightbox-close-pill:hover {\n  background: rgba(255, 255, 255, 0.25);\n}\n\n.os-lightbox-nav {\n  appearance: none;\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n  z-index: 10;\n  width: 40px;\n  height: 40px;\n  border-radius: 999px;\n  border: 0;\n  background: rgba(255, 255, 255, 0.14);\n  color: #ffffff;\n  backdrop-filter: blur(8px);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  padding: 0;\n  transition: background-color 140ms ease, transform 120ms ease;\n}\n\n.os-lightbox-nav:hover {\n  background: rgba(255, 255, 255, 0.24);\n}\n\n.os-lightbox-nav:active {\n  transform: translateY(-50%) scale(0.95);\n}\n\n.os-lightbox-nav[data-dir=\"prev\"] {\n  left: 20px;\n}\n\n.os-lightbox-nav[data-dir=\"next\"] {\n  right: 20px;\n}\n\n/* ── Subtle Studio Pill Toast ─────────────────────────── */\n.os-toast {\n  pointer-events: none;\n  position: absolute;\n  right: 16px;\n  top: 12px;\n  z-index: 70;\n  border-radius: 999px;\n  border: 1px solid var(--os-line);\n  background: rgba(255, 255, 255, 0.95);\n  padding: 6px 14px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);\n  backdrop-filter: blur(12px);\n}\n\n/* ── Spinner & Tab Title Chip ─────────────────────────── */\n@keyframes os-spin {\n  from {\n    transform: rotate(0deg);\n  }\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.os-spinner {\n  width: 13px;\n  height: 13px;\n  border: 1.6px solid currentColor;\n  border-right-color: transparent;\n  border-radius: 999px;\n  display: inline-block;\n  animation: os-spin 680ms linear infinite;\n}\n\n.oil-slide-title-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n/* ── Fullscreen Presentation Overlay ──────────────────── */\n.os-canvas-fullscreen {\n  position: fixed !important;\n  inset: 0 !important;\n  z-index: 9999 !important;\n  width: 100vw !important;\n  height: 100vh !important;\n  background: #0b0d11 !important;\n}\n\n.os-canvas-fullscreen .os-stage-frame {\n  border-radius: 6px;\n  box-shadow:\n    0 24px 80px rgba(0, 0, 0, 0.55),\n    0 0 0 1px rgba(255, 255, 255, 0.08);\n}\n\n.os-fs-close {\n  position: fixed;\n  top: 16px;\n  right: 20px;\n  z-index: 10001;\n  width: 36px;\n  height: 36px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.15);\n  background: rgba(0, 0, 0, 0.55);\n  color: rgba(255, 255, 255, 0.82);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  backdrop-filter: blur(10px);\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-fs-close:hover {\n  background: rgba(0, 0, 0, 0.8);\n  color: #ffffff;\n}\n\n.os-fs-controls {\n  position: fixed;\n  bottom: 16px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 10001;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 6px 12px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  background: rgba(0, 0, 0, 0.65);\n  color: rgba(255, 255, 255, 0.9);\n  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);\n  backdrop-filter: blur(12px);\n}\n\n.os-fs-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  width: 28px;\n  height: 28px;\n  border-radius: 999px;\n  color: rgba(255, 255, 255, 0.85);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.os-fs-btn:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.12);\n}\n\n.os-fs-btn:disabled {\n  opacity: 0.3;\n  cursor: not-allowed;\n}\n\n.os-fs-counter {\n  min-width: 54px;\n  text-align: center;\n  font-family: var(--os-mono);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  letter-spacing: 0.04em;\n  color: rgba(255, 255, 255, 0.85);\n}\n\n.os-fs-divider {\n  width: 1px;\n  height: 16px;\n  background: rgba(255, 255, 255, 0.15);\n  margin: 0 2px;\n}\n\n.os-fs-exit {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 999px;\n  color: rgba(255, 255, 255, 0.9);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-fs-exit:hover {\n  background: rgba(255, 255, 255, 0.12);\n}\n\n.os-fs-exit[data-active=\"true\"] {\n  background: rgba(255, 255, 255, 0.92);\n  color: var(--os-ink);\n}\n\n/* ── Studio-matched Light Draft vs HTML Split-Curtain Compare ── */\n.os-compare-overlay {\n  position: absolute;\n  inset: 0;\n  z-index: 25;\n  user-select: none;\n  container-type: inline-size;\n}\n\n.os-compare-img {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n\n.os-compare-scrubber {\n  position: absolute;\n  inset: 0;\n  cursor: ew-resize;\n}\n\n.os-compare-divider {\n  pointer-events: none;\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  transform: translateX(-50%);\n}\n\n.os-compare-line {\n  width: 2px;\n  height: 100%;\n  background: var(--os-surface);\n  box-shadow:\n    0 0 0 1px rgba(20, 23, 31, 0.32),\n    0 2px 12px rgba(0, 0, 0, 0.28);\n}\n\n.os-compare-handle {\n  position: absolute;\n  left: 50%;\n  top: 50%;\n  transform: translate(-50%, -50%);\n  width: 36px;\n  height: 36px;\n  border-radius: 999px;\n  background: var(--os-brand);\n  color: var(--os-surface);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  box-shadow:\n    0 6px 20px rgba(20, 56, 128, 0.28),\n    0 0 0 2px rgba(255, 255, 255, 0.95);\n}\n\n/* Light bottom-corner badges matching Studio HtmlCanvasEditor.tsx */\n.os-compare-badge {\n  pointer-events: none;\n  position: absolute;\n  bottom: 12px;\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink-2);\n  padding: 4px 10px;\n  font-size: 12px;\n  font-weight: 500;\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-compare-badge-left {\n  left: 12px;\n}\n\n.os-compare-badge-right {\n  right: 12px;\n}\n\n@container (max-width: 640px) {\n  .os-compare-badge {\n    bottom: 52px;\n    padding: 3px 8px;\n    font-size: 11px;\n  }\n}\n\n.os-compare-empty {\n  pointer-events: none;\n  position: absolute;\n  left: 50%;\n  bottom: 56px;\n  transform: translateX(-50%);\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink-2);\n  padding: 6px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-compare-controls {\n  position: absolute;\n  bottom: 12px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 30;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.os-compare-segmented {\n  border: 1px solid var(--os-line);\n  box-shadow: var(--os-shadow-raised);\n}\n\n.os-compare-close {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n  color: var(--os-ink-2);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  box-shadow: var(--os-shadow-raised);\n  cursor: pointer;\n}\n\n.os-compare-close:hover {\n  color: var(--os-ink);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .os-workspace *,\n  .os-workspace *::before,\n  .os-workspace *::after {\n    transition-duration: 0.01ms !important;\n  }\n}\n");
+		registerPluginCss("dsh-oil-slide/styles.css", "/* Oil Slide sidebar — strictly aligned with DESIGN.md (4 surfaces / 2 hairlines / 3 inks / 1 cobalt) */\n.os-workspace {\n  /* 4 neutral surfaces */\n  --os-paper: #f7f8fa;\n  --os-surface: #ffffff;\n  --os-well: #eef1f5;\n  --os-hover: #e5e9f0;\n\n  /* 2 hairlines */\n  --os-line: #e5e8ee;\n  --os-line-strong: #d1d6df;\n\n  /* 3 inks */\n  --os-ink: #14171f;\n  --os-ink-2: #545b69;\n  --os-ink-3: #858d9d;\n\n  /* 1 exclusive brand cobalt */\n  --os-brand: #3a83ef;\n  --os-brand-hover: #2f76e2;\n  --os-brand-active: #2668cf;\n  --os-brand-soft: #edf4ff;\n  --os-brand-tag-ink: #1f5fbf;\n\n  /* Shadows matching Studio globals.css */\n  --os-shadow-btn: 0 1px 1.5px rgba(20, 23, 31, 0.04);\n  --os-shadow-card:\n    0 0 0 1px rgba(20, 23, 31, 0.06),\n    0 1px 2px rgba(20, 23, 31, 0.03),\n    0 6px 20px rgba(20, 23, 31, 0.04);\n  --os-shadow-raised:\n    0 0 0 1px rgba(20, 23, 31, 0.07),\n    0 4px 16px rgba(20, 23, 31, 0.06);\n  --os-shadow-overlay:\n    0 0 0 1px rgba(20, 23, 31, 0.08),\n    0 18px 48px rgba(15, 23, 42, 0.14);\n\n  --os-ease: cubic-bezier(0.22, 1, 0.36, 1);\n  --os-serif: \"Instrument Serif\", \"Songti SC\", \"STSong\", \"Noto Serif SC\", Georgia, serif;\n  --os-sans: \"Inter\", -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif;\n  --os-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n\n  box-sizing: border-box;\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  height: 100%;\n  width: 100%;\n  min-height: 0;\n  min-width: 0;\n  background: var(--os-paper);\n  color: var(--os-ink);\n  font-family: var(--os-sans);\n  font-size: 13px;\n  line-height: 1.5;\n  overflow: hidden;\n  -webkit-font-smoothing: antialiased;\n  container-type: inline-size;\n}\n\n.os-error-stage {\n  align-items: center;\n  justify-content: center;\n  padding: 24px;\n}\n\n.os-error-card {\n  max-width: 360px;\n  width: 100%;\n  padding: 20px;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  box-shadow: var(--os-shadow-card);\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 10px;\n}\n\n.os-error-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 600;\n  color: var(--os-ink);\n}\n\n.os-error-detail {\n  margin: 0;\n  font-family: var(--os-mono);\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--os-ink-2);\n  word-break: break-word;\n}\n\n.os-workspace *,\n.os-workspace *::before,\n.os-workspace *::after {\n  box-sizing: border-box;\n}\n\n.os-workspace button:focus-visible,\n.os-workspace [role=\"button\"]:focus-visible {\n  outline: 2px solid var(--os-brand);\n  outline-offset: 2px;\n}\n\n.os-icon-brand {\n  color: var(--os-brand);\n}\n\n/* ── Unified Studio Button Primitives (matches globals.css) ── */\n.os-btn-sm {\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 8px;\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 1;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n.os-icon-btn {\n  appearance: none;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border-radius: 8px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex: none;\n}\n\n/* Primary CTA (#3A83EF solid cobalt — sole primary button per viewport) */\n.os-btn-primary {\n  appearance: none;\n  border: 0;\n  background: var(--os-brand);\n  color: var(--os-surface);\n  padding: 0 12px;\n  box-shadow:\n    inset 0 1px 0 rgba(255, 255, 255, 0.16),\n    0 1px 2px rgba(20, 56, 128, 0.16);\n  transition:\n    background-color 150ms var(--os-ease),\n    box-shadow 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-primary:hover:not(:disabled) {\n  background: var(--os-brand-hover);\n}\n\n.os-btn-primary:active:not(:disabled) {\n  background: var(--os-brand-active);\n  transform: scale(0.985);\n}\n\n.os-btn-primary:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n/* Secondary flat white surface button */\n.os-btn-surface {\n  appearance: none;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink);\n  box-shadow: var(--os-shadow-btn);\n  transition:\n    background-color 150ms var(--os-ease),\n    border-color 150ms var(--os-ease),\n    color 140ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-surface:hover:not(:disabled) {\n  background: var(--os-paper);\n  border-color: var(--os-line-strong);\n}\n\n.os-btn-surface:active:not(:disabled) {\n  background: var(--os-well);\n  transform: scale(0.985);\n}\n\n.os-btn-surface:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n/* Tertiary / ghost button */\n.os-btn-ghost {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--os-ink-2);\n  transition:\n    background-color 150ms var(--os-ease),\n    color 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-ghost:hover:not(:disabled) {\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-btn-ghost:active:not(:disabled) {\n  transform: scale(0.985);\n}\n\n.os-btn-ghost:disabled {\n  opacity: 0.25;\n  cursor: default;\n}\n\n/* Borderless soft cobalt toggle active button (matches Studio .oil-btn-active) */\n.os-btn-active {\n  appearance: none;\n  border: 1px solid transparent;\n  background: var(--os-brand-soft);\n  color: #1f5fbf;\n  transition:\n    background-color 140ms var(--os-ease),\n    color 140ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-active:hover:not(:disabled) {\n  background: #dfecff;\n  color: #1851a8;\n}\n\n.os-btn-active:active:not(:disabled) {\n  background: #d3e4ff;\n  transform: scale(0.985);\n}\n\n.os-pill-well {\n  border-radius: 999px;\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-pill-well:hover:not(:disabled) {\n  background: var(--os-hover);\n  color: var(--os-ink);\n}\n\n/* ── Single Internal Toolbar (48px, transparent over --os-paper) ── */\n.os-toolbar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  height: 48px;\n  padding: 4px 14px 0;\n  background: transparent;\n  flex: none;\n  z-index: 20;\n  min-width: 0;\n}\n\n.os-toolbar-right {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  flex-shrink: 1;\n}\n\n/* SegmentedControl (matches Studio SegmentedControl.tsx: borderless bg-well + 2px pad + 6px inner radius) */\n.os-segmented {\n  display: inline-grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  min-height: 32px;\n  padding: 2px;\n  border-radius: 8px;\n  background: var(--os-well);\n  user-select: none;\n  flex: none;\n}\n\n.os-seg-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--os-ink-2);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 500;\n  line-height: 1;\n  min-height: 28px;\n  padding: 0 12px;\n  border-radius: 6px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  white-space: nowrap;\n  cursor: pointer;\n  transition: color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;\n}\n\n.os-seg-btn:hover:not(:disabled) {\n  color: var(--os-ink);\n}\n\n.os-seg-btn:disabled {\n  opacity: 0.4;\n  cursor: default;\n}\n\n.os-seg-btn[data-active=\"true\"] {\n  background: var(--os-surface);\n  color: var(--os-ink);\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-seg-badge {\n  font-family: var(--os-mono);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n}\n\n.os-tool-btn-max {\n  max-width: 148px;\n}\n\n.os-tool-btn-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Custom sleek deck menu popover */\n.os-deck-picker {\n  position: relative;\n  display: inline-flex;\n}\n\n.os-deck-menu {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  min-width: 204px;\n  max-width: 280px;\n  padding: 6px;\n  border-radius: 12px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  box-shadow: var(--os-shadow-overlay);\n  z-index: 60;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.os-deck-menu-item {\n  appearance: none;\n  border: 0;\n  width: 100%;\n  background: transparent;\n  border-radius: 8px;\n  padding: 7px 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font: inherit;\n  font-size: 12px;\n  color: var(--os-ink-2);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n\n.os-deck-menu-item:hover {\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-deck-menu-item[data-selected=\"true\"] {\n  background: var(--os-brand-soft);\n  color: var(--os-brand-tag-ink);\n  font-weight: 500;\n}\n\n.os-deck-menu-name {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.os-deck-menu-meta {\n  font-family: var(--os-mono);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n  flex: none;\n}\n\n.os-deck-menu-item[data-selected=\"true\"] .os-deck-menu-meta {\n  color: var(--os-brand-tag-ink);\n  opacity: 0.78;\n}\n\n@container (max-width: 720px) {\n  .os-toolbar {\n    padding: 4px 12px 0;\n  }\n  .os-seg-btn {\n    padding: 0 9px;\n    gap: 5px;\n  }\n  .os-tool-btn-max {\n    max-width: 112px;\n  }\n  .os-export-html-label {\n    display: none;\n  }\n  .os-export-html-btn {\n    width: 28px;\n    padding: 0;\n  }\n}\n\n@container (max-width: 560px) {\n  .os-seg-btn svg {\n    display: none;\n  }\n  .os-seg-btn {\n    padding: 0 8px;\n    font-size: 12px;\n  }\n  .os-tool-btn-max {\n    max-width: 92px;\n  }\n}\n\n@container (max-width: 440px) {\n  .os-toolbar {\n    padding: 4px 8px 0;\n    gap: 4px;\n  }\n  .os-toolbar-right {\n    gap: 4px;\n  }\n  .os-btn-primary.os-btn-sm {\n    padding: 0 8px;\n  }\n  .os-tool-btn-max {\n    max-width: 72px;\n  }\n}\n\n/* ── Main Content Container ───────────────────────────── */\n.os-content {\n  position: relative;\n  flex: 1 1 auto;\n  min-height: 0;\n  width: 100%;\n  overflow: hidden;\n  background: transparent;\n}\n\n.os-tab-pane {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n\n/* ── Empty State: 16:9 Modern Luminous Cobalt Silk Studio Easel ── */\n.os-empty-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  height: 100%;\n  width: 100%;\n  padding: 28px 24px;\n  overflow-y: auto;\n}\n\n.os-empty-inner {\n  width: 100%;\n  max-width: 660px;\n}\n\n.os-easel {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 16 / 9;\n  overflow: hidden;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-paper);\n  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.06);\n}\n\n.os-easel-bg {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  object-position: right center;\n  opacity: 0.95;\n  user-select: none;\n  display: block;\n}\n\n.os-easel-fallback-bg {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  background:\n    radial-gradient(70% 90% at 92% 20%, rgba(58, 131, 239, 0.14) 0%, rgba(58, 131, 239, 0) 72%),\n    radial-gradient(58% 72% at 80% 88%, rgba(58, 131, 239, 0.1) 0%, rgba(58, 131, 239, 0) 68%);\n}\n\n.os-easel-veil {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(\n    96deg,\n    #ffffff 0%,\n    #f9fbfe 38%,\n    rgba(249, 251, 254, 0.68) 54%,\n    rgba(249, 251, 254, 0.06) 80%,\n    rgba(249, 251, 254, 0) 100%\n  );\n}\n\n.os-easel-chrome {\n  position: relative;\n  z-index: 10;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  height: 100%;\n  padding: 28px 32px;\n}\n\n.os-easel-top {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.os-easel-brand {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.os-easel-brand img {\n  width: 24px;\n  height: 24px;\n  display: block;\n  user-select: none;\n}\n\n.os-easel-brand-name {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: -0.01em;\n  color: rgba(20, 23, 31, 0.8);\n}\n\n.os-easel-ratio {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  letter-spacing: 0.08em;\n  color: rgba(84, 91, 105, 0.6);\n}\n\n.os-easel-copy {\n  max-width: 56%;\n}\n\n.os-easel-heading {\n  margin: 0;\n  font-family: var(--os-serif);\n  font-size: 26px;\n  font-weight: 600;\n  line-height: 1.32;\n  letter-spacing: -0.01em;\n  color: var(--os-ink);\n}\n\n.os-easel-desc {\n  margin: 10px 0 0;\n  font-size: 14px;\n  line-height: 1.7;\n  color: var(--os-ink-2);\n}\n\n.os-easel-status {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-easel-dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 999px;\n  background: rgba(58, 131, 239, 0.65);\n}\n\n.os-empty-steps {\n  margin-top: 20px;\n  padding: 0 4px;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n}\n\n.os-empty-step-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.os-empty-step-num {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-brand);\n}\n\n.os-empty-step-title {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-empty-step-desc {\n  margin: 2px 0 0;\n  font-size: 12px;\n  line-height: 1.4;\n  color: var(--os-ink-3);\n}\n\n@container (max-width: 460px) {\n  .os-easel-chrome {\n    padding: 18px 20px;\n  }\n  .os-easel-copy {\n    max-width: 68%;\n  }\n  .os-easel-heading {\n    font-size: 19px;\n  }\n  .os-easel-desc {\n    font-size: 12px;\n    margin-top: 6px;\n  }\n  .os-empty-steps {\n    grid-template-columns: 1fr;\n    gap: 10px;\n  }\n}\n\n/* ── Live HTML Canvas Stage (matches Studio HtmlCanvasEditor.tsx) ── */\n.os-canvas-root {\n  position: relative;\n  height: 100%;\n  width: 100%;\n  overflow: hidden;\n  background: transparent;\n  user-select: none;\n  outline: none;\n}\n\n.os-stage-frame {\n  position: absolute;\n  overflow: hidden;\n  border-radius: 10px;\n  background: var(--os-paper);\n  box-shadow: var(--os-shadow-card);\n  transition: box-shadow 200ms ease;\n}\n\n.os-stage-iframe {\n  position: absolute;\n  left: 50%;\n  top: 50%;\n  border: 0;\n  background: transparent;\n  transform-origin: center center;\n  transition: opacity 180ms ease;\n}\n\n.os-stage-loading {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--os-paper);\n  color: var(--os-ink-3);\n}\n\n/* ── Bottom SlideThumbStrip (matches Studio SlideThumbStrip.tsx) ── */\n.os-thumbstrip-anchor {\n  pointer-events: none;\n  position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 12px;\n  z-index: 30;\n  display: flex;\n  justify-content: center;\n  padding: 0 20px;\n}\n\n.os-thumbstrip-bar {\n  pointer-events: auto;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  max-width: 100%;\n  background: transparent;\n  border: 0;\n  padding: 0;\n  box-shadow: none;\n}\n\n.os-strip-scroll {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  overflow-x: auto;\n  padding: 2px 4px;\n  scrollbar-width: none;\n}\n\n.os-strip-scroll::-webkit-scrollbar {\n  display: none;\n}\n\n.os-thumb-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  position: relative;\n  flex: none;\n  border-radius: 12px;\n  padding: 5px;\n  cursor: pointer;\n  opacity: 0.82;\n  transition: opacity 150ms ease, background-color 150ms ease;\n}\n\n.os-thumb-btn:hover {\n  background: var(--os-well);\n  opacity: 1;\n}\n\n.os-thumb-btn[data-active=\"true\"] {\n  background: transparent;\n  opacity: 1;\n}\n\n.os-thumb-viewport {\n  position: relative;\n  overflow: hidden;\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  transition: border-color 150ms ease, box-shadow 150ms ease;\n}\n\n.os-thumb-btn:hover .os-thumb-viewport {\n  border-color: var(--os-line-strong);\n}\n\n.os-thumb-btn[data-active=\"true\"] .os-thumb-viewport {\n  border-color: transparent;\n  box-shadow: 0 0 0 2px var(--os-brand);\n}\n\n.os-thumb-iframe {\n  pointer-events: none;\n  position: absolute;\n  left: 0;\n  top: 0;\n  border: 0;\n  background: transparent;\n  transform-origin: top left;\n}\n\n.os-thumb-placeholder {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 100%;\n  height: 100%;\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n}\n\n.os-strip-divider {\n  width: 1px;\n  height: 20px;\n  background: var(--os-line);\n  margin: 0 2px;\n  flex: none;\n}\n\n.os-strip-action {\n  flex: none;\n}\n\n/* ── Reference Gallery (1:1 with Studio ReferenceGallery.tsx) ── */\n.os-gallery-scroll {\n  height: 100%;\n  width: 100%;\n  overflow-y: auto;\n  background: transparent;\n  padding: 16px 24px 28px;\n}\n\n.os-gallery-scroll::-webkit-scrollbar {\n  width: 6px;\n}\n\n.os-gallery-scroll::-webkit-scrollbar-thumb {\n  background: rgba(20, 23, 31, 0.14);\n  border-radius: 999px;\n}\n\n.os-gallery-empty {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  height: 100%;\n  padding: 0 32px;\n  text-align: center;\n}\n\n.os-gallery-empty-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-gallery-empty-desc {\n  margin: 6px 0 0;\n  max-width: 300px;\n  font-size: 12px;\n  line-height: 1.6;\n  color: var(--os-ink-3);\n}\n\n.os-gallery-inner {\n  max-width: 1040px;\n  margin: 0 auto;\n}\n\n.os-gallery-meta {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 16px;\n}\n\n.os-gallery-count {\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-gallery-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 20px;\n}\n\n@container (max-width: 540px) {\n  .os-gallery-scroll {\n    padding: 14px 14px 24px;\n  }\n  .os-gallery-grid {\n    grid-template-columns: 1fr;\n    gap: 16px;\n  }\n}\n\n.os-ref-card {\n  overflow: hidden;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  transition:\n    border-color 200ms ease,\n    transform 200ms var(--os-ease);\n}\n\n.os-ref-card:hover {\n  transform: translateY(-2px);\n  border-color: var(--os-line-strong);\n}\n\n.os-ref-media {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 16 / 9;\n  overflow: hidden;\n  background: var(--os-well);\n  cursor: zoom-in;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.os-ref-media-btn {\n  appearance: none;\n  border: 0;\n  padding: 0;\n  display: block;\n}\n\n.os-ref-media img {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n  transition: transform 300ms var(--os-ease);\n}\n\n.os-ref-card:hover .os-ref-media img {\n  transform: scale(1.018);\n}\n\n.os-ref-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 12px;\n}\n\n.os-ref-label {\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-ref-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  transition: opacity 150ms ease;\n}\n\n@media (hover: hover) {\n  .os-ref-actions[data-pinned=\"false\"] {\n    opacity: 0;\n  }\n  .os-ref-card:hover .os-ref-actions,\n  .os-ref-card:focus-within .os-ref-actions {\n    opacity: 1;\n  }\n}\n\n.os-ref-btn {\n  appearance: none;\n  border: 0;\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 8px;\n  background: var(--os-well);\n  color: var(--os-ink-2);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  cursor: pointer;\n  transition:\n    background-color 150ms var(--os-ease),\n    color 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-ref-btn:hover {\n  background: var(--os-hover);\n  color: var(--os-ink);\n}\n\n.os-ref-btn:active {\n  transform: scale(0.985);\n}\n\n.os-ref-btn[data-copied=\"true\"] {\n  background: var(--os-brand-soft);\n  color: var(--os-brand-tag-ink);\n}\n\n/* Exploration pool */\n.os-explore-section {\n  width: 100%;\n}\n\n.os-explore-divider {\n  margin-top: 28px;\n  padding-top: 20px;\n  border-top: 1px solid var(--os-line);\n}\n\n.os-explore-head {\n  margin-bottom: 12px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.os-explore-title {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-explore-grid {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n\n@container (max-width: 720px) {\n  .os-explore-grid {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n}\n\n@container (max-width: 480px) {\n  .os-explore-grid {\n    grid-template-columns: 1fr;\n  }\n}\n\n.os-explore-name {\n  font-family: var(--os-mono);\n  font-size: 12px;\n  color: var(--os-ink-2);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.os-explore-opt {\n  font-size: 11px;\n  color: var(--os-ink-3);\n  flex: none;\n}\n\n/* ── Studio-matched Lightbox Modal ─────────────────────── */\n.os-lightbox-backdrop {\n  position: fixed;\n  inset: 0;\n  z-index: 9999;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: rgba(0, 0, 0, 0.76);\n  backdrop-filter: blur(6px);\n  padding: 24px;\n}\n\n.os-lightbox-stage {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  max-width: 90vw;\n  max-height: 90vh;\n}\n\n.os-lightbox-frame {\n  position: relative;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  border-radius: 12px;\n}\n\n.os-lightbox-img {\n  max-width: 86vw;\n  max-height: 78vh;\n  border-radius: 12px;\n  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);\n  object-fit: contain;\n  display: block;\n}\n\n.os-lightbox-bar {\n  margin-top: 12px;\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  font-size: 12px;\n  color: rgba(255, 255, 255, 0.85);\n}\n\n.os-lightbox-info {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.os-lightbox-label {\n  font-weight: 500;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.os-lightbox-counter {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: rgba(255, 255, 255, 0.55);\n  white-space: nowrap;\n}\n\n.os-lightbox-pager {\n  display: flex;\n  align-items: center;\n  gap: 2px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.15);\n  background: rgba(255, 255, 255, 0.1);\n  backdrop-filter: blur(8px);\n  overflow-x: auto;\n  max-width: 55vw;\n  scrollbar-width: none;\n}\n\n.os-lightbox-pager::-webkit-scrollbar {\n  display: none;\n}\n\n.os-lightbox-page-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  height: 24px;\n  min-width: 26px;\n  padding: 0 6px;\n  border-radius: 999px;\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  color: rgba(255, 255, 255, 0.72);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-lightbox-page-btn:hover {\n  color: #ffffff;\n}\n\n.os-lightbox-page-btn[data-active=\"true\"] {\n  background: var(--os-brand);\n  color: #ffffff;\n}\n\n.os-lightbox-close-pill {\n  appearance: none;\n  border: 0;\n  border-radius: 999px;\n  background: rgba(255, 255, 255, 0.15);\n  color: #ffffff;\n  padding: 4px 12px;\n  font: inherit;\n  font-size: 12px;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\n.os-lightbox-close-pill:hover {\n  background: rgba(255, 255, 255, 0.25);\n}\n\n.os-lightbox-nav {\n  appearance: none;\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n  z-index: 10;\n  width: 40px;\n  height: 40px;\n  border-radius: 999px;\n  border: 0;\n  background: rgba(255, 255, 255, 0.14);\n  color: #ffffff;\n  backdrop-filter: blur(8px);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  padding: 0;\n  transition: background-color 140ms ease, transform 120ms ease;\n}\n\n.os-lightbox-nav:hover {\n  background: rgba(255, 255, 255, 0.24);\n}\n\n.os-lightbox-nav:active {\n  transform: translateY(-50%) scale(0.95);\n}\n\n.os-lightbox-nav[data-dir=\"prev\"] {\n  left: 20px;\n}\n\n.os-lightbox-nav[data-dir=\"next\"] {\n  right: 20px;\n}\n\n/* ── Subtle Studio Pill Toast ─────────────────────────── */\n.os-toast {\n  pointer-events: none;\n  position: absolute;\n  right: 16px;\n  top: 12px;\n  z-index: 70;\n  border-radius: 999px;\n  border: 1px solid var(--os-line);\n  background: rgba(255, 255, 255, 0.95);\n  padding: 6px 14px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);\n  backdrop-filter: blur(12px);\n}\n\n/* ── Spinner & Tab Title Chip ─────────────────────────── */\n@keyframes os-spin {\n  from {\n    transform: rotate(0deg);\n  }\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.os-spinner {\n  width: 13px;\n  height: 13px;\n  border: 1.6px solid currentColor;\n  border-right-color: transparent;\n  border-radius: 999px;\n  display: inline-block;\n  animation: os-spin 680ms linear infinite;\n}\n\n.oil-slide-title-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n/* ── Fullscreen Presentation Overlay ──────────────────── */\n.os-canvas-fullscreen {\n  position: fixed !important;\n  inset: 0 !important;\n  z-index: 9999 !important;\n  width: 100vw !important;\n  height: 100vh !important;\n  background: #0b0d11 !important;\n}\n\n.os-canvas-fullscreen .os-stage-frame {\n  border-radius: 6px;\n  box-shadow:\n    0 24px 80px rgba(0, 0, 0, 0.55),\n    0 0 0 1px rgba(255, 255, 255, 0.08);\n}\n\n.os-fs-close {\n  position: fixed;\n  top: 16px;\n  right: 20px;\n  z-index: 10001;\n  width: 36px;\n  height: 36px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.15);\n  background: rgba(0, 0, 0, 0.55);\n  color: rgba(255, 255, 255, 0.82);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  backdrop-filter: blur(10px);\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-fs-close:hover {\n  background: rgba(0, 0, 0, 0.8);\n  color: #ffffff;\n}\n\n.os-fs-controls {\n  position: fixed;\n  bottom: 16px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 10001;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 6px 12px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  background: rgba(0, 0, 0, 0.65);\n  color: rgba(255, 255, 255, 0.9);\n  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);\n  backdrop-filter: blur(12px);\n}\n\n.os-fs-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  width: 28px;\n  height: 28px;\n  border-radius: 999px;\n  color: rgba(255, 255, 255, 0.85);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.os-fs-btn:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.12);\n}\n\n.os-fs-btn:disabled {\n  opacity: 0.3;\n  cursor: not-allowed;\n}\n\n.os-fs-counter {\n  min-width: 54px;\n  text-align: center;\n  font-family: var(--os-mono);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  letter-spacing: 0.04em;\n  color: rgba(255, 255, 255, 0.85);\n}\n\n.os-fs-divider {\n  width: 1px;\n  height: 16px;\n  background: rgba(255, 255, 255, 0.15);\n  margin: 0 2px;\n}\n\n.os-fs-exit {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 999px;\n  color: rgba(255, 255, 255, 0.9);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-fs-exit:hover {\n  background: rgba(255, 255, 255, 0.12);\n}\n\n.os-fs-exit[data-active=\"true\"] {\n  background: rgba(255, 255, 255, 0.92);\n  color: var(--os-ink);\n}\n\n/* ── Studio-matched Light Draft vs HTML Split-Curtain Compare ── */\n.os-compare-overlay {\n  position: absolute;\n  inset: 0;\n  z-index: 25;\n  user-select: none;\n  container-type: inline-size;\n}\n\n.os-compare-img {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n\n.os-compare-scrubber {\n  position: absolute;\n  inset: 0;\n  cursor: ew-resize;\n}\n\n.os-compare-divider {\n  pointer-events: none;\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  transform: translateX(-50%);\n}\n\n.os-compare-line {\n  width: 2px;\n  height: 100%;\n  background: var(--os-surface);\n  box-shadow:\n    0 0 0 1px rgba(20, 23, 31, 0.32),\n    0 2px 12px rgba(0, 0, 0, 0.28);\n}\n\n.os-compare-handle {\n  position: absolute;\n  left: 50%;\n  top: 50%;\n  transform: translate(-50%, -50%);\n  width: 36px;\n  height: 36px;\n  border-radius: 999px;\n  background: var(--os-brand);\n  color: var(--os-surface);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  box-shadow:\n    0 6px 20px rgba(20, 56, 128, 0.28),\n    0 0 0 2px rgba(255, 255, 255, 0.95);\n}\n\n/* Light bottom-corner badges matching Studio HtmlCanvasEditor.tsx */\n.os-compare-badge {\n  pointer-events: none;\n  position: absolute;\n  bottom: 12px;\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink-2);\n  padding: 4px 10px;\n  font-size: 12px;\n  font-weight: 500;\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-compare-badge-left {\n  left: 12px;\n}\n\n.os-compare-badge-right {\n  right: 12px;\n}\n\n@container (max-width: 640px) {\n  .os-compare-badge {\n    bottom: 52px;\n    padding: 3px 8px;\n    font-size: 11px;\n  }\n}\n\n.os-compare-empty {\n  pointer-events: none;\n  position: absolute;\n  left: 50%;\n  bottom: 56px;\n  transform: translateX(-50%);\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink-2);\n  padding: 6px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-compare-controls {\n  position: absolute;\n  bottom: 12px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 30;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.os-compare-segmented {\n  border: 1px solid var(--os-line);\n  box-shadow: var(--os-shadow-raised);\n}\n\n.os-compare-close {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n  color: var(--os-ink-2);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  box-shadow: var(--os-shadow-raised);\n  cursor: pointer;\n}\n\n.os-compare-close:hover {\n  color: var(--os-ink);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .os-workspace *,\n  .os-workspace *::before,\n  .os-workspace *::after {\n    transition-duration: 0.01ms !important;\n  }\n}\n\n/* Staged PPT creation, independent from the legacy HTML export toolbar. */\n.os-workflow { padding: 12px 16px; display: grid; gap: 9px; flex: 0 0 auto; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }\n.os-workflow p, .os-workflow ol { margin: 0; }\n.os-workflow-steps { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0; list-style: none; font-size: 12px; }\n.os-workflow-steps li { opacity: .64; }\n.os-workflow-steps li[aria-current=\"step\"] { opacity: 1; font-weight: 700; }\n.os-workflow-outline { max-height: 180px; overflow: auto; padding: 8px 8px 0 27px; }\n.os-workflow-outline li { padding: 2px 0 6px; }\n.os-workflow-outline span { display: block; white-space: pre-wrap; font-size: .9em; margin-top: 3px; }\n.os-workflow-actions { display: flex; flex-wrap: wrap; row-gap: 8px; column-gap: 8px; align-items: center; }\n.os-workflow-actions:empty { display: none; }\n.os-workflow-actions select { margin-inline-start: 6px; }\n");
 		// src/client/index.tsx
 		const TAB_ID = PACKAGE_NAME;
 		const TAB_KIND = "oil-slide";

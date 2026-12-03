@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""Persist the staged Oil Slide workflow; never call image providers implicitly."""
+import argparse
+import contextlib
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+STATE = "slide-workflow.json"
+CANVASES = {"16:9": (1536, 864), "3:4": (1104, 1472), "9:16": (864, 1536), "1:1": (1024, 1024)}
+VENDOR = Path(__file__).resolve().parents[1] / "vendor"
+IMAGE_PPTX = "dist/deck-images.pptx"
+EDITABLE_PPTX = "dist/deck-editable.pptx"
+
+
+def need(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def inside(root, name):
+    path = root / name
+    need(path.resolve().is_relative_to(root), f"Path escapes deck: {name}")
+    return path
+
+
+def atomic_write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        pending = Path(temp.name)
+    try:
+        pending.write_bytes(data)
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def lock(root):
+    root.mkdir(parents=True, exist_ok=True)
+    handle = inside(root, f".{STATE}.lock").open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            if handle.seek(0, 2) == 0:
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        handle.close()
+
+
+def canvas_image(src, out, ratio):
+    from io import BytesIO
+    from PIL import Image, ImageOps
+    with Image.open(src) as raw:
+        need(raw.format in {"PNG", "JPEG", "WEBP"}, "Expected a PNG, JPEG or WebP image")
+        need(raw.width * raw.height <= 32_000_000, "Image exceeds 32 megapixels")
+        # Normalize before showing a candidate. Later reuse this exact PNG with no
+        # scaling/redrawing. If a provider returns a different aspect ratio, keep
+        # all the slide text; pad rather than cropping or distorting.
+        image = ImageOps.exif_transpose(raw).convert("RGBA")
+        image = ImageOps.contain(image, CANVASES[ratio], method=Image.Resampling.LANCZOS)
+        color = image.getpixel((0, 0))
+        bg = Image.new("RGB", CANVASES[ratio], color[:3] if color[3] == 255 else "white")
+        bg.paste(image, ((bg.width - image.width) // 2, (bg.height - image.height) // 2), image)
+        buf = BytesIO()
+        bg.save(buf, format="PNG")
+        atomic_write(out, buf.getvalue())
+
+
+def assemble(root, state, pages):
+    path = VENDOR / "codex-ppt" / "assemble_ppt.py"
+    spec = importlib.util.spec_from_file_location("oil_codex_ppt_assemble", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = inside(root, IMAGE_PPTX)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        stage = Path(tmp) / "result.pptx"
+        notes = {i + 1: page["notes"] for i, page in enumerate(state["outline"]) if page.get("notes")}
+        with contextlib.redirect_stdout(sys.stderr):
+            success = mod.create_presentation([str(p) for p in pages], str(stage), state["ratio"],
+                                              speaker_notes=notes, preserve_pixels=True)
+        need(success, "Image PPTX assembly failed")
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+        result = Presentation(stage)
+        need(len(result.slides) == len(pages), "PPTX page count differs from outline")
+        for index, slide in enumerate(result.slides):
+            need(len(slide.shapes) == 1 and slide.shapes[0].shape_type == MSO_SHAPE_TYPE.PICTURE
+                 and slide.shapes[0].image.blob == pages[index].read_bytes(),
+                 f"Page {index + 1} does not contain the exact approved PNG")
+        stage.replace(out)
+
+
+def checked_pages(root, state):
+    ordered = []
+    for number in range(1, len(state["outline"]) + 1):
+        entry = state["pages"].get(str(number))
+        need(entry is not None, f"Page {number} is missing")
+        p = inside(root, entry["path"])
+        need(p.is_file() and digest(p) == entry["sha256"], f"Page {number} changed on disk")
+        ordered.append(p)
+    return ordered
+
+
+def check_editable(path, pages):
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE as Shape
+    pres = Presentation(path)
+    need(len(pres.slides) == len(pages), "Editable deck page count differs from image deck")
+    from PIL import Image
+    with Image.open(pages[0]) as src:
+        need(abs(pres.slide_width / pres.slide_height - src.width / src.height) < .002,
+             "Editable deck aspect ratio differs from image deck")
+    for number, (slide, source) in enumerate(zip(pres.slides, pages), 1):
+        def walk(shapes):
+            for item in shapes:
+                yield item
+                if item.shape_type == Shape.GROUP:
+                    yield from walk(item.shapes)
+        all_shapes = list(walk(slide.shapes))
+        need(any((s.has_text_frame and s.text.strip())
+                 or (s.has_table and any(cell.text.strip() for cell in s.table.iter_cells()))
+                 for s in all_shapes), f"Page {number} has no native editable text")
+        source_bytes = source.read_bytes()
+        def original_picture(s):
+            return s.shape_type == Shape.PICTURE and s.image.blob == source_bytes
+        need(not any(original_picture(s) for s in all_shapes),
+             f"Page {number} embeds the original slide image")
+    return pres
+
+
+def editppt(args, *, output=False):
+    # The user installs the pinned, vendored runtime in their chosen Python env.
+    executable = shutil.which("editppt")
+    need(executable, f"Install the bundled converter: pipx install --force --editable {VENDOR / 'image-to-editable-ppt' / 'cli'}")
+    return subprocess.run([executable, *map(str, args)], check=True, text=True,
+                          stdout=subprocess.PIPE if output else sys.stderr).stdout
+
+
+def run_path(root):
+    return inside(root, "editable-run")
+
+
+def read_outline(file):
+    outline = json.loads(file.read_text(encoding="utf-8"))
+    need(isinstance(outline, list) and 1 <= len(outline) <= 60, "Outline needs 1–60 pages")
+    for index, page in enumerate(outline, 1):
+        need(isinstance(page, dict) and set(page) <= {"title", "content", "layout", "notes", "assets"},
+             f"Invalid outline page {index}")
+        need(all(isinstance(page.get(k), str) and page[k].strip() for k in ("title", "content")),
+             f"Page {index}: title and content are required")
+        need(all(isinstance(v, str) and len(v) <= 4000 for v in page.values()),
+             f"Page {index}: layout, notes and assets must be text")
+    return outline
+
+
+def production_prompt(root, state, number):
+    need(1 <= number <= len(state["outline"]), "Page is outside the outline")
+    need(number != state["samplePage"], "The approved sample is already the final image for this page")
+    draft = state["approved"]
+    anchor = inside(root, state["pages"][str(state["samplePage"])]["path"])
+    need(digest(anchor) == draft["sha256"], "Approved style image changed on disk")
+    page = state["outline"][number - 1]
+    base = (Path(__file__).resolve().parents[1] / "references/design-baseline.txt").read_text(encoding="utf-8")
+    prompt = f"""Create a finished single {state['ratio']} PowerPoint slide, including the exact text.
+Reference image 1 is the approved design. Preserve its palette, typography hierarchy,
+texture, illustration treatment, margins and visual identity. Do not copy its page
+content or force its composition on this slide. Use a distinct layout fitting the content.
+Use the full canvas edge to edge, with comfortable safe margins and no browser UI.
+Page {number}/{len(state['outline'])}
+Title: {page['title']}
+Required content: {page['content']}
+Layout intent: {page.get('layout','Choose a distinct content-appropriate layout')}
+Strict assets: {page.get('assets','None specified; never invent a logo or data.')}
+Approved visual direction: {draft['style']}
+{base}"""
+    return dict(prompt=prompt, reference=str(anchor), canvas=CANVASES[state["ratio"]])
+
+
+def provider_render(root, prompt, refs, state, out, a):
+    engine = VENDOR / "codex-ppt" / "image_gen.py"
+    with tempfile.TemporaryDirectory() as tmp:
+        ask = Path(tmp) / "prompt.txt"
+        response = Path(tmp) / "image.png"
+        ask.write_text(prompt, encoding="utf-8")
+        size = a.size or "x".join(str(x) for x in CANVASES[state["ratio"]])
+        command = [sys.executable, str(engine), "edit" if refs else "generate",
+                   "--model", a.model, "--size", size, "--quality", a.quality,
+                   "--prompt-file", str(ask), "--no-augment", "--out", str(response)]
+        for ref in refs:
+            source = inside(root, ref)
+            need(source.is_file(), f"Missing reference image: {ref}")
+            command += ["--image", str(source)]
+        subprocess.run(command, check=True, stdout=sys.stderr, cwd=root)
+        canvas_image(response, out, state["ratio"])
+
+
+def update(root, a):
+    file = inside(root, STATE)
+    if a.cmd == "outline":
+        old = json.loads(file.read_text(encoding="utf-8")) if file.is_file() else None
+        need(not old or old["stage"] == "outline_review", "Outline already approved; use a new deck for a revision")
+        state = dict(version=1, stage="outline_review", outline=read_outline(a.file), ratio=a.ratio,
+                     candidates=[], approved=None, pages={})
+        state["outlineRevision"] = hashlib.sha256(json.dumps(
+            [state["outline"], a.ratio], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
+    else:
+        need(file.is_file(), "Create and review an outline first")
+        state = json.loads(file.read_text(encoding="utf-8"))
+        stage = state["stage"]
+
+    if a.cmd == "status":
+        return state
+    if a.cmd == "approve-outline":
+        need(stage == "outline_review" and a.revision == state["outlineRevision"],
+             "Approve the current outline revision first")
+        need(1 <= a.sample_page <= len(state["outline"]), "Sample page is outside the outline")
+        state.update(stage="drafts", count=a.count, samplePage=a.sample_page)
+    elif a.cmd in {"add-draft", "render-draft"}:
+        need(stage in {"drafts", "style_review"}, "Confirm outline and draft quantity before adding designs")
+        need(1 <= a.number <= state["count"], "Candidate number is outside the approved quantity")
+        style = a.style.read_text(encoding="utf-8").strip()
+        need(0 < len(style) <= 12000, "Provide the candidate's visual specification")
+        path = f"assets/explore/design-{a.number:02}.png"
+        if a.cmd == "render-draft":
+            page = state["outline"][state["samplePage"] - 1]
+            prompt = (f"Create a finished single {state['ratio']} slide style sample using this exact text."
+                      f" Use a full canvas with safe margins. Title: {page['title']}. "
+                      f"Content: {page['content']}. Layout: {page.get('layout', '')}. "
+                      f"Required assets: {page.get('assets', '')}. Visual specification: {style}")
+            provider_render(root, prompt, a.ref, state, inside(root, path), a)
+        else:
+            canvas_image(a.image, inside(root, path), state["ratio"])
+        entries = [x for x in state["candidates"] if x["number"] != a.number]
+        entries.append(dict(number=a.number, path=path, sha256=digest(inside(root, path)), style=style))
+        state["candidates"] = sorted(entries, key=lambda x: x["number"])
+        state["stage"] = "style_review" if len(entries) == state["count"] else "drafts"
+    elif a.cmd == "approve-style":
+        need(stage == "style_review", "Show the approved number of same-page candidates before choosing one")
+        draft = next((x for x in state["candidates"] if x["number"] == a.number), None)
+        need(draft is not None and draft["sha256"] == a.sha256, "Select the current version of a displayed design")
+        source = inside(root, draft["path"])
+        data = source.read_bytes()
+        need(hashlib.sha256(data).hexdigest() == a.sha256, "Selected design changed on disk")
+        sample = state["samplePage"]
+        ref = f"assets/reference/s{sample}.png"
+        atomic_write(inside(root, ref), data)
+        state.update(stage="production", approved=draft, pages={str(sample): {"path":ref,"sha256":a.sha256}})
+    elif a.cmd == "page-prompt":
+        need(stage == "production", "Confirm a visual draft before producing pages")
+        return production_prompt(root, state, a.number)
+    elif a.cmd in {"add-page", "render-page"}:
+        need(stage == "production", "Confirm a visual draft before recording final images")
+        job = production_prompt(root, state, a.number)
+        rel = f"assets/reference/s{a.number}.png"
+        p = inside(root, rel)
+        if a.cmd == "render-page":
+            refs = [Path(job["reference"]).relative_to(root), *a.ref]
+            provider_render(root, job["prompt"], refs, state, p, a)
+        else:
+            canvas_image(a.image, p, state["ratio"])
+        state["pages"][str(a.number)] = dict(path=rel, sha256=digest(p))
+    elif a.cmd == "export-images":
+        need(stage in {"production", "image_ready", "converting", "editable_ready"}, "Finish image production first")
+        pages = checked_pages(root, state)
+        assemble(root, state, pages)
+        if stage == "production":
+            state["stage"] = "image_ready"
+    elif a.cmd == "approve-images":
+        need(stage == "image_ready", "The image PPTX must be available and reviewed before conversion")
+        checked_pages(root, state)
+        need(inside(root, IMAGE_PPTX).is_file(), "Re-export the missing image PPTX before conversion")
+        state["stage"] = "converting"
+    elif a.cmd == "revise-pages":
+        need(stage == "image_ready", "Revisions are allowed before starting editable conversion")
+        need(all(1 <= n <= len(state["outline"]) and n != state["samplePage"] for n in a.number),
+             "Choose valid pages other than the locked design sample")
+        for number in a.number:
+            state["pages"].pop(str(number), None)
+        state["stage"] = "production"
+    elif a.cmd == "editable-prepare":
+        need(stage == "converting", "Confirm the image deck and request editable PPTX first")
+        pages = checked_pages(root, state)
+        target = run_path(root)
+        if not (target / "deck_manifest.json").is_file():
+            command = ["prepare", inside(root, IMAGE_PPTX), "--job-dir", target, "--serial-local"]
+            if a.backend:
+                command += ["--image-backend", a.backend]
+            editppt(command)
+        return dict(run=str(target), pages=len(pages),
+                    next=["editppt", "run", "next", str(target), "--json"])
+    elif a.cmd == "editable-finalize":
+        need(stage == "converting", "Approve image conversion before finalizing an editable PPTX")
+        pages = checked_pages(root, state)
+        target = run_path(root)
+        out = inside(root, EDITABLE_PPTX)
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            editppt(["run", "finalize", target])
+            manifest = json.loads((target / "deck_manifest.json").read_text(encoding="utf-8"))
+            result = inside(target.resolve(), manifest["output"])
+            need(result.is_file(), "Converter did not produce an editable PPTX")
+            staged = Path(tmp) / "result.pptx"
+            shutil.copyfile(result, staged)
+            check_editable(staged, pages)
+            staged.replace(out)
+        state["stage"] = "editable_ready"
+    atomic_write(file, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    return state
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--deck", required=True, type=Path)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for cmd in ["status", "export-images", "approve-images", "editable-finalize"]:
+        sub.add_parser(cmd)
+    sub.add_parser("revise-pages").add_argument("--number", required=True, type=int, action="append")
+    outline = sub.add_parser("outline")
+    outline.add_argument("--file", required=True, type=Path)
+    outline.add_argument("--ratio", choices=CANVASES, default="16:9")
+    confirm = sub.add_parser("approve-outline")
+    confirm.add_argument("--revision", required=True)
+    confirm.add_argument("--count", required=True, type=int, choices=(1, 2, 3))
+    confirm.add_argument("--sample-page", required=True, type=int)
+    def render_args(command):
+        command.add_argument("--model", default=os.environ.get("CODEX_PPT_IMAGE_MODEL", "gpt-image-2"))
+        command.add_argument("--size", help="Override API size, e.g. auto on providers with fixed sizes")
+        command.add_argument("--quality", choices=["low", "medium", "high", "auto"], default="high")
+        command.add_argument("--ref", action="append", default=[], help="Task-local asset, relative to deck")
+
+    for cmd in ("add-draft", "render-draft"):
+        draft = sub.add_parser(cmd)
+        draft.add_argument("--number", required=True, type=int)
+        draft.add_argument("--style", required=True, type=Path)
+        if cmd == "add-draft":
+            draft.add_argument("--image", required=True, type=Path)
+        else:
+            render_args(draft)
+    choose = sub.add_parser("approve-style")
+    choose.add_argument("--number", required=True, type=int)
+    choose.add_argument("--sha256", required=True)
+    for cmd in ("page-prompt", "add-page", "render-page"):
+        p2 = sub.add_parser(cmd)
+        p2.add_argument("--number", required=True, type=int)
+        if cmd == "add-page":
+            p2.add_argument("--image", required=True, type=Path)
+        elif cmd == "render-page":
+            render_args(p2)
+    sub.add_parser("editable-prepare").add_argument("--backend", choices=["builtin-imagegen", "editppt-image-cli"])
+    return p
+
+
+def main():
+    args = parser().parse_args()
+    root = args.deck.resolve()
+    try:
+        if args.cmd in {"status", "page-prompt"}:
+            result = update(root, args)
+        else:
+            with lock(root):
+                result = update(root, args)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    except (ValueError, OSError, ImportError, subprocess.CalledProcessError) as e:
+        print(f"Oil Slide: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

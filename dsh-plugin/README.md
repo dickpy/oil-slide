@@ -16,16 +16,10 @@ Oil Slide 的 DeepSeek Harness 官方插件：在右侧栏提供与 Oil Slide St
 
 Replace `web` with your profile name if needed, then restart Harness to open the **Oil Slide** right-sidebar panel.
 
-From npm (recommended once published):
+Install this fork with its prebuilt plugin and bundled skills:
 
 ```bash
-dsh plugin --profile web add dsh-oil-slide
-```
-
-Or directly from GitHub:
-
-```bash
-dsh plugin --profile web add "github:oil-oil/oil-slide#path:/dsh-plugin"
+dsh plugin --profile web add "github:dickpy/oil-slide#path:/dsh-plugin"
 ```
 
 ## What It Provides
@@ -39,6 +33,10 @@ dsh plugin --profile web add "github:oil-oil/oil-slide#path:/dsh-plugin"
   - `oil_slide_doctor`: Checks Python 3.10+, Pillow, `python-pptx`, Playwright/Chromium, `oil-slide` scripts, and Oil Slide image login status.
   - `oil_slide_compile_pptx`: Compiles `web/index.html` into an editable `.pptx` via `scripts/html_to_pptx.py --audit` (with optional background job execution).
   - `oil_slide_open_preview`: Expands and refreshes the right-sidebar panel on the `reference` or `canvas` tab.
+
+## Staged PPTX creation
+
+Ask the DSH agent to create a PowerPoint with the Oil Slide skill. Once the agent creates the outline, the panel lets you choose the sample slide and 1–3 design images, then request the next step from the same conversation. The selected image becomes the exact final image for that slide. The original image PPTX is available first; optional conversion uses the pinned `editppt` skill with native object and page validation. Both PPTX files remain separately accessible through the DSH file viewer. Workflow buttons submit the requested step to the active DSH conversation. If its composer already contains text or attachments, the request is copied instead, without overwriting your draft. See the [workflow](../oil-slide/references/staged-pptx.md) for requirements.
 
 ## Image Sign-In & Credits
 

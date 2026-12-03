@@ -472,3 +472,34 @@ im.save(${JSON.stringify(pngAbs)}, format="PNG")`,
     expect(webpHtml.html.length).toBeLessThan(rawHtml.html.length);
   });
 });
+
+it("discovers an outline without assets and exposes image/editable outputs separately", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "dsh-oil-staged-"));
+  tempDirs.push(ws);
+  const deck = join(ws, "staged");
+  await mkdir(join(deck, "dist"), { recursive: true });
+  const state = {
+    version: 1, stage: "outline_review", outlineRevision: "1234abcd5678",
+    outline: [{ title: "Outline only", content: "Confirm before any generation" }],
+    approved: null, candidates: [], pages: {},
+  };
+  const save = (stage: string) => writeFile(join(deck, "slide-workflow.json"), JSON.stringify({ ...state, stage }));
+  await save("outline_review");
+  expect((await scanWorkspaceDecks(ws))[0]?.workflow).toMatchObject({
+    stage: "outline_review", imagePptxRelPath: null, editablePptxRelPath: null,
+  });
+  await writeFile(join(deck, "dist", "deck-images.pptx"), "test image artifact");
+  await writeFile(join(deck, "dist", "deck-editable.pptx"), "test editable artifact");
+  await save("image_ready");
+  const imageOnly = (await scanWorkspaceDecks(ws))[0];
+  expect(imageOnly?.pptxRelPath).toBeNull();
+  expect(imageOnly?.workflow).toMatchObject({
+    imagePptxRelPath: "staged/dist/deck-images.pptx", editablePptxRelPath: null,
+  });
+  await save("editable_ready");
+  const both = (await scanWorkspaceDecks(ws))[0];
+  expect(both?.workflow).toMatchObject({
+    imagePptxRelPath: "staged/dist/deck-images.pptx",
+    editablePptxRelPath: "staged/dist/deck-editable.pptx",
+  });
+});

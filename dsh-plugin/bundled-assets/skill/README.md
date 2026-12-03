@@ -7,7 +7,7 @@
 使用 Skill CLI 安装：
 
 ```bash
-npx skills add oil-oil/oil-slide
+npx skills add dickpy/oil-slide --skill oil-slide
 ```
 
 也可以将本目录（`oil-slide/`）直接复制到宿主对应的 Skill 目录。随后安装本地脚本所需的 Python 依赖与 Chromium 内核：
@@ -19,7 +19,8 @@ playwright install chromium
 
 ## 执行模式
 
-- **默认两段式（推荐）**：先调研、定调并交付 1K 设计组图与 2×2 总览，等你确认后再还原 HTML 与按需导出 `.pptx`。
+- **默认 PPTX 流程**：确认大纲和 1–3 张样稿数量 → 选择实际设计图 → 用已选图生成纯图 PPTX → 可选地转换为可编辑 PPTX。详见[分阶段 PPTX](references/staged-pptx.md)。
+- **传统组图 / HTML**：交付设计组图与总览，再按需还原 HTML。
 - **一步到位全交付**：连续跑完调研、生图、HTML 还原、原生 `.pptx` 编译与并排核验。
 - **仅网页演示**：通过 HTML 核验（`--skip-pptx`）即结束，不编译 `.pptx`。
 

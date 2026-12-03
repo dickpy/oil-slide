@@ -56,6 +56,7 @@ export interface OilSlideClientFace {
     afterSeq: number,
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ) => Promise<WaitPreviewSignalResult>;
+  requestWorkflow?: (sessionId: string | undefined, text: string) => Promise<"requested" | "clipboard" | "none">;
   prefillComposer: (
     sessionId: string | undefined,
     text: string,
@@ -126,6 +127,37 @@ export function readCtxService(ctx: unknown, name: string): unknown {
     return cur;
   }
   return record[name];
+}
+
+interface ScopedComposer {
+  setDraft?: (value: string) => void;
+  focus?: () => void;
+  submit?: (mode: "queue", source: "click") => void;
+  state?: { getSnapshot?: () => { draft: string; attachmentIds: readonly unknown[]; phase: string } };
+}
+
+function scopedComposer(ctx: unknown, sessionId: string | undefined): ScopedComposer | undefined {
+  if (sessionId === undefined) return undefined;
+  const sessions = readCtxService(ctx, "sessions") as { scope?: (id: string) => unknown } | undefined;
+  const actx = sessions?.scope?.(sessionId);
+  if (actx === undefined || actx === null) return undefined;
+  const conversation = readCtxService(actx, "conversation") as
+    | { input?: { for?: (scope: unknown) => ScopedComposer } }
+    | undefined;
+  return conversation?.input?.for?.(actx);
+}
+
+export function dispatchWorkflowRequest(input: ScopedComposer | undefined, text: string): boolean {
+  const state = input?.state?.getSnapshot?.();
+  if (!input?.setDraft || !input.submit || !state || state.phase !== "plain"
+    || state.draft.trim() !== "" || state.attachmentIds.length > 0) {
+    return false;
+  }
+  input.setDraft(text);
+  // Never submit if another value landed in this session or the editor is busy.
+  if (input.state?.getSnapshot?.().draft !== text) return false;
+  input.submit("queue", "click");
+  return true;
 }
 
 export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
@@ -218,29 +250,17 @@ export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
       }
       return answer.value;
     },
+    requestWorkflow: async (sessionId, text) => {
+      if (dispatchWorkflowRequest(scopedComposer(ctx, sessionId), text)) return "requested";
+      return await copyToClipboard(text) ? "clipboard" : "none";
+    },
     prefillComposer: async (sessionId, text) => {
       try {
-        if (sessionId !== undefined) {
-          const sessions = readCtxService(ctx, "sessions") as
-            | { scope?: (id: string) => unknown }
-            | undefined;
-          const actx = sessions?.scope?.(sessionId);
-          const conversation = readCtxService(actx, "conversation") as
-            | {
-                input?: {
-                  for?: (scope: unknown) => {
-                    setDraft?: (value: string) => void;
-                    focus?: () => void;
-                  };
-                };
-              }
-            | undefined;
-          const input = conversation?.input?.for?.(actx);
-          if (typeof input?.setDraft === "function") {
-            input.setDraft(text);
-            input.focus?.();
-            return "composer";
-          }
+        const input = scopedComposer(ctx, sessionId);
+        if (typeof input?.setDraft === "function") {
+          input.setDraft(text);
+          input.focus?.();
+          return "composer";
         }
       } catch {
         // Fall through to clipboard copy.

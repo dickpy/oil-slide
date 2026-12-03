@@ -7,6 +7,7 @@ import type {
   PreviewSignal,
 } from "../shared/types.ts";
 import { CanvasPreview } from "./CanvasPreview.tsx";
+import { DeckWorkflow } from "./DeckWorkflow.tsx";
 import { EmptyEasel } from "./EmptyEasel.tsx";
 import { tUi, type UiLocale } from "./i18n.ts";
 import {
@@ -265,6 +266,7 @@ export function OilSlideTab({
       activeExploreSlides.length > 0 ||
       activeDeck.overview !== null);
   const hasAnyVisual = activeDeck !== null && (hasHtml || hasRef || activeDeck.pptxRelPath !== null);
+  const hasDeck = hasAnyVisual || activeDeck?.workflow !== undefined;
 
   // Lazily mount each view on first visit and keep both mounted across tab switches for 0ms toggling.
   useEffect(() => {
@@ -359,6 +361,20 @@ export function OilSlideTab({
     }
   };
 
+  const requestWorkflow = async (text: string) => {
+    if (!activeDeck?.workflow) return;
+    const zh = locale === "zh";
+    const suffix = zh ? "工作区项目路径（JSON）：" : "Workspace deck path (JSON): ";
+    try {
+      const mode = await face.requestWorkflow?.(sessionId, `${text}\n\n${suffix}${JSON.stringify(activeDeck.relPath)}`);
+      showToast(zh
+        ? (mode === "requested" ? "已在当前对话请求，请查看对话进度" : mode === "clipboard" ? "已复制请求，未覆盖草稿；请在当前对话粘贴发送" : "请在当前对话里发送确认")
+        : (mode === "requested" ? "Requested in this chat. Follow the progress there." : mode === "clipboard" ? "Copied without replacing your draft. Paste and send in this chat." : "Confirm in this chat to continue."));
+    } catch {
+      showToast(zh ? "未能确认请求状态，请先检查当前对话" : "Request status unknown. Check the active chat.");
+    }
+  };
+
   const exportPptxLabel = compiling
     ? tUi(locale, "exportingPptx")
     : activeDeck?.pptxRelPath !== null && !activeDeck?.pptxStale
@@ -386,7 +402,7 @@ export function OilSlideTab({
       data-workspace-root={resolvedWorkspace ?? ""}
     >
       {/* Single 48px Studio Internal Toolbar — ONLY shown once deck visuals exist */}
-      {hasAnyVisual && activeDeck !== null && (
+      {hasDeck && activeDeck !== null && (
         <div className="os-toolbar" data-testid="oil-slide-toolbar">
           <div className="os-segmented" role="tablist" aria-label={tUi(locale, "viewSwitchAria")}>
             <button
@@ -506,7 +522,7 @@ export function OilSlideTab({
             )}
 
             {/* Native PPTX export — sole solid cobalt primary CTA in the viewport */}
-            {(hasHtml || activeDeck.pptxRelPath !== null) && (
+            {activeDeck.workflow === undefined && (hasHtml || activeDeck.pptxRelPath !== null) && (
               <button
                 type="button"
                 className="os-btn-primary os-btn-sm"
@@ -554,10 +570,20 @@ export function OilSlideTab({
         </div>
       )}
 
+      {activeDeck?.workflow && (
+        <DeckWorkflow
+          key={`${activeDeck.id}:${activeDeck.workflow.outlineRevision}`}
+          workflow={activeDeck.workflow}
+          locale={locale}
+          onRequest={(prompt) => void requestWorkflow(prompt)}
+          onOpen={(path) => { if (!openResourceFile(path)) showToast(tUi(locale, "toastReadyPptx", { path })); }}
+        />
+      )}
+
       {/* Main Content Stage — keep visited Canvas & Reference views mounted for instant tab switching */}
       <div className="os-content">
         {!hasAnyVisual || activeDeck === null ? (
-          <EmptyEasel brand={brand} locale={locale} />
+          activeDeck?.workflow ? null : <EmptyEasel brand={brand} locale={locale} />
         ) : (
           <>
             {(mountedTabs.canvas || (activeTab === "canvas" && hasHtml)) && hasHtml && (
@@ -595,6 +621,7 @@ export function OilSlideTab({
                   workspaceRoot={workspaceRoot}
                   isActive={activeTab === "reference" || !hasHtml}
                   fullscreenTrigger={refFullscreenTrigger}
+                  onApproveDesign={(prompt) => void requestWorkflow(prompt)}
                   onRequestRedraw={(slide, pageNum) => void handleEditSlidePrompt(pageNum, slide)}
                   onToast={showToast}
                 />

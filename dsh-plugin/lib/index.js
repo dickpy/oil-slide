@@ -6,9 +6,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
+import { z } from "zod";
 import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { z } from "zod";
 import { BUNDLED_SKILL_RANK } from "@deepseek-ai/dsh-skill";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 // src/host/assets.ts
@@ -95,6 +95,168 @@ async function loadBrandAssets(brandDir) {
 	brandCache.set(brandDir, result);
 	return result;
 }
+// src/shared/schemas.ts
+const emptyRequestSchema = z.object({});
+const brandAssetsResultSchema = z.object({
+	markDataUrl: z.string(),
+	emptyDeckCobaltDataUrl: z.string().default("")
+});
+const deckSlideInfoSchema = z.object({
+	name: z.string(),
+	relPath: z.string(),
+	label: z.string(),
+	slideNumber: z.number().nullable(),
+	kind: z.enum([
+		"slide",
+		"overview",
+		"verify",
+		"explore"
+	]),
+	sizeBytes: z.number(),
+	mtimeMs: z.number()
+});
+const workflowStageSchema = z.enum([
+	"outline_review",
+	"drafts",
+	"style_review",
+	"production",
+	"image_ready",
+	"converting",
+	"editable_ready"
+]);
+const workflowOutlineSchema = z.array(z.object({
+	title: z.string(),
+	content: z.string()
+})).min(1).max(60);
+const workflowCandidatesSchema = z.array(z.object({
+	number: z.number().int().min(1).max(3),
+	sha256: z.string().regex(/^[a-f0-9]{64}$/),
+	style: z.string().max(12e3)
+})).max(3);
+const workflowStateOnDiskSchema = z.object({
+	version: z.literal(1),
+	stage: workflowStageSchema,
+	outline: workflowOutlineSchema,
+	outlineRevision: z.string().regex(/^[a-f0-9]{12}$/),
+	count: z.number().int().min(1).max(3).optional(),
+	samplePage: z.number().int().min(1).max(60).optional(),
+	candidates: workflowCandidatesSchema,
+	approved: z.object({ number: z.number().int().min(1).max(3) }).nullable(),
+	pages: z.record(z.string().regex(/^\d{1,2}$/), z.unknown())
+});
+const deckWorkflowSummarySchema = z.object({
+	stage: workflowStageSchema,
+	outline: workflowOutlineSchema,
+	outlineRevision: z.string(),
+	candidateCount: z.number().optional(),
+	samplePage: z.number().optional(),
+	candidates: workflowCandidatesSchema,
+	selected: z.number().optional(),
+	produced: z.number().int().nonnegative(),
+	imagePptxRelPath: z.string().nullable(),
+	editablePptxRelPath: z.string().nullable()
+});
+const deckSummarySchema = z.object({
+	id: z.string(),
+	name: z.string(),
+	relPath: z.string(),
+	absPath: z.string(),
+	workflow: deckWorkflowSummarySchema.optional(),
+	slides: z.array(deckSlideInfoSchema),
+	exploreSlides: z.array(deckSlideInfoSchema).default([]),
+	overview: deckSlideInfoSchema.nullable(),
+	verifyImages: z.array(deckSlideInfoSchema),
+	htmlRelPath: z.string().nullable(),
+	pptxRelPath: z.string().nullable(),
+	htmlUpdatedAt: z.string().nullable(),
+	pptxUpdatedAt: z.string().nullable(),
+	pptxStale: z.boolean(),
+	updatedAt: z.string()
+});
+const scanDecksRequestSchema = z.object({ workspaceRoot: z.string().optional() });
+const scanDecksResultSchema = z.object({
+	workspaceRoot: z.string().nullable(),
+	decks: z.array(deckSummarySchema)
+});
+const deckHtmlPreviewRequestSchema = z.object({
+	workspaceRoot: z.string().optional(),
+	deckRelPath: z.string()
+});
+const deckHtmlPreviewResultSchema = z.object({
+	found: z.boolean(),
+	deckRelPath: z.string(),
+	htmlRelPath: z.string(),
+	slideCount: z.number(),
+	html: z.string(),
+	error: z.string().optional()
+});
+const workspaceImageRequestSchema = z.object({
+	workspaceRoot: z.string().optional(),
+	relPath: z.string().min(1),
+	maxWidth: z.number().int().min(64).max(4096).optional(),
+	quality: z.number().int().min(40).max(100).optional()
+});
+const workspaceImageResultSchema = z.object({
+	found: z.boolean(),
+	relPath: z.string(),
+	mime: z.string(),
+	dataUrl: z.string(),
+	error: z.string().optional()
+});
+const compileDeckPptxRequestSchema = z.object({
+	workspaceRoot: z.string().optional(),
+	deckRelPath: z.string(),
+	outRelPath: z.string().optional()
+});
+const compileDeckPptxResultSchema = z.object({
+	ok: z.boolean(),
+	deckRelPath: z.string(),
+	htmlPath: z.string(),
+	outPath: z.string(),
+	pptxRelPath: z.string(),
+	durationMs: z.number(),
+	stdout: z.string(),
+	stderr: z.string(),
+	error: z.string().optional()
+});
+const doctorRequestSchema = z.object({ workspaceRoot: z.string().optional() });
+const doctorCheckSchema = z.object({
+	id: z.string(),
+	label: z.string(),
+	status: z.enum([
+		"ok",
+		"warn",
+		"missing"
+	]),
+	detail: z.string(),
+	fixHint: z.string().optional()
+});
+const previewSignalSchema = z.object({
+	seq: z.number(),
+	deckRelPath: z.string().nullable(),
+	tab: z.enum([
+		"auto",
+		"canvas",
+		"reference"
+	]),
+	workspaceRoot: z.string().nullable(),
+	emittedAt: z.string()
+});
+const waitPreviewSignalRequestSchema = z.object({
+	afterSeq: z.number().int().min(-1),
+	timeoutMs: z.number().int().min(100).max(3e4).optional()
+});
+const waitPreviewSignalResultSchema = z.object({
+	changed: z.boolean(),
+	seq: z.number(),
+	signal: previewSignalSchema.nullable()
+});
+const doctorReportSchema = z.object({
+	ok: z.boolean(),
+	pythonBin: z.string().nullable(),
+	skillDir: z.string(),
+	checks: z.array(doctorCheckSchema)
+});
 // src/host/credentials.ts
 const IMAGE_TOKEN_REFS = ["OIL_SLIDE_TOKEN", "OIL_TOKEN"];
 const OIL_SLIDE_CONFIG_LABEL = "oil-slide/config.json";
@@ -821,6 +983,49 @@ async function findPptxInDist(workspaceRoot, deckDir) {
 		mtimeMs: top.mtimeMs
 	} : null;
 }
+async function inspectWorkflow(workspaceRoot, deckDir) {
+	const rootRel = toPosix$1(relative(workspaceRoot, deckDir));
+	const read = async (path) => {
+		const relPath = rootRel ? `${rootRel}/${path}` : path;
+		const abs = await resolveConfinedWorkspacePath(workspaceRoot, relPath);
+		const info = await stat(abs).catch(() => null);
+		return info?.isFile() ? {
+			abs,
+			relPath,
+			info
+		} : null;
+	};
+	try {
+		const file = await read("slide-workflow.json");
+		if (file === null || file.info.size > 1048576) return null;
+		const parsed = workflowStateOnDiskSchema.safeParse(JSON.parse(await readFile(file.abs, "utf8")));
+		if (!parsed.success) return null;
+		const state = parsed.data;
+		const image = [
+			"image_ready",
+			"converting",
+			"editable_ready"
+		].includes(state.stage) ? await read("dist/deck-images.pptx") : null;
+		const editable = state.stage === "editable_ready" ? await read("dist/deck-editable.pptx") : null;
+		return {
+			mtimeMs: file.info.mtimeMs,
+			workflow: {
+				stage: state.stage,
+				outline: state.outline,
+				outlineRevision: state.outlineRevision,
+				...state.count !== void 0 ? { candidateCount: state.count } : {},
+				...state.samplePage !== void 0 ? { samplePage: state.samplePage } : {},
+				candidates: state.candidates,
+				...state.approved !== null ? { selected: state.approved.number } : {},
+				produced: Object.keys(state.pages).length,
+				imagePptxRelPath: image?.relPath ?? null,
+				editablePptxRelPath: editable?.relPath ?? null
+			}
+		};
+	} catch {
+		return null;
+	}
+}
 async function inspectDeckDir(workspaceRoot, deckDir) {
 	const refDirs = [join(deckDir, "assets", "reference"), join(deckDir, "reference")];
 	let rawRefImages = [];
@@ -834,8 +1039,9 @@ async function inspectDeckDir(workspaceRoot, deckDir) {
 	const exploreSlides = await listImagesInDir(workspaceRoot, join(deckDir, "assets", "explore"), "explore");
 	const htmlAbs = join(deckDir, "web", "index.html");
 	const htmlInfo = existsSync(htmlAbs) ? await stat(htmlAbs).catch(() => null) : null;
-	const pptx = await findPptxInDist(workspaceRoot, deckDir);
-	if (rawRefImages.length === 0 && exploreSlides.length === 0 && htmlInfo === null && pptx === null) return null;
+	const workflow = await inspectWorkflow(workspaceRoot, deckDir);
+	const pptx = workflow === null ? await findPptxInDist(workspaceRoot, deckDir) : null;
+	if (rawRefImages.length === 0 && exploreSlides.length === 0 && htmlInfo === null && pptx === null && workflow === null) return null;
 	const overview = rawRefImages.find((img) => img.kind === "overview") ?? null;
 	const slides = rawRefImages.filter((img) => img.kind === "slide");
 	const verifyImages = await listImagesInDir(workspaceRoot, join(deckDir, "verify"), "verify");
@@ -848,12 +1054,14 @@ async function inspectDeckDir(workspaceRoot, deckDir) {
 	for (const img of verifyImages) mtimes.push(img.mtimeMs);
 	if (htmlInfo !== null) mtimes.push(htmlInfo.mtimeMs);
 	if (pptx !== null) mtimes.push(pptx.mtimeMs);
+	if (workflow !== null) mtimes.push(workflow.mtimeMs);
 	const latestMs = mtimes.length > 0 ? Math.max(...mtimes) : Date.now();
 	const htmlRelPath = htmlInfo !== null ? toPosix$1(relative(workspaceRoot, htmlAbs)) : null;
 	const pptxRelPath = pptx?.relPath ?? null;
 	const pptxStale = htmlInfo !== null && pptx !== null ? htmlInfo.mtimeMs > pptx.mtimeMs + 1e3 : false;
 	return {
 		id: relPath,
+		...workflow !== null ? { workflow: workflow.workflow } : {},
 		name,
 		relPath,
 		absPath: deckDir,
@@ -890,7 +1098,7 @@ async function scanWorkspaceDecks(workspaceRoot) {
 		for (const entry of entries) {
 			if (!entry.isDirectory()) continue;
 			if (entry.name.startsWith(".") || IGNORED_DIRS.has(entry.name)) continue;
-			if (entry.name === "assets" || entry.name === "reference" || entry.name === "media" || entry.name === "derived" || entry.name === "web" || entry.name === "dist" || entry.name === "verify" || entry.name === "brand" || entry.name === "plates" || entry.name === "spec") continue;
+			if (entry.name === "assets" || entry.name === "reference" || entry.name === "media" || entry.name === "derived" || entry.name === "web" || entry.name === "dist" || entry.name === "verify" || entry.name === "editable-run" || entry.name === "brand" || entry.name === "plates" || entry.name === "spec") continue;
 			await walk(join(dir, entry.name), depth + 1);
 		}
 	}
@@ -1384,126 +1592,6 @@ async function compileDeckToPptx(options) {
 		};
 	}
 }
-// src/shared/schemas.ts
-const emptyRequestSchema = z.object({});
-const brandAssetsResultSchema = z.object({
-	markDataUrl: z.string(),
-	emptyDeckCobaltDataUrl: z.string().default("")
-});
-const deckSlideInfoSchema = z.object({
-	name: z.string(),
-	relPath: z.string(),
-	label: z.string(),
-	slideNumber: z.number().nullable(),
-	kind: z.enum([
-		"slide",
-		"overview",
-		"verify",
-		"explore"
-	]),
-	sizeBytes: z.number(),
-	mtimeMs: z.number()
-});
-const deckSummarySchema = z.object({
-	id: z.string(),
-	name: z.string(),
-	relPath: z.string(),
-	absPath: z.string(),
-	slides: z.array(deckSlideInfoSchema),
-	exploreSlides: z.array(deckSlideInfoSchema).default([]),
-	overview: deckSlideInfoSchema.nullable(),
-	verifyImages: z.array(deckSlideInfoSchema),
-	htmlRelPath: z.string().nullable(),
-	pptxRelPath: z.string().nullable(),
-	htmlUpdatedAt: z.string().nullable(),
-	pptxUpdatedAt: z.string().nullable(),
-	pptxStale: z.boolean(),
-	updatedAt: z.string()
-});
-const scanDecksRequestSchema = z.object({ workspaceRoot: z.string().optional() });
-const scanDecksResultSchema = z.object({
-	workspaceRoot: z.string().nullable(),
-	decks: z.array(deckSummarySchema)
-});
-const deckHtmlPreviewRequestSchema = z.object({
-	workspaceRoot: z.string().optional(),
-	deckRelPath: z.string()
-});
-const deckHtmlPreviewResultSchema = z.object({
-	found: z.boolean(),
-	deckRelPath: z.string(),
-	htmlRelPath: z.string(),
-	slideCount: z.number(),
-	html: z.string(),
-	error: z.string().optional()
-});
-const workspaceImageRequestSchema = z.object({
-	workspaceRoot: z.string().optional(),
-	relPath: z.string().min(1),
-	maxWidth: z.number().int().min(64).max(4096).optional(),
-	quality: z.number().int().min(40).max(100).optional()
-});
-const workspaceImageResultSchema = z.object({
-	found: z.boolean(),
-	relPath: z.string(),
-	mime: z.string(),
-	dataUrl: z.string(),
-	error: z.string().optional()
-});
-const compileDeckPptxRequestSchema = z.object({
-	workspaceRoot: z.string().optional(),
-	deckRelPath: z.string(),
-	outRelPath: z.string().optional()
-});
-const compileDeckPptxResultSchema = z.object({
-	ok: z.boolean(),
-	deckRelPath: z.string(),
-	htmlPath: z.string(),
-	outPath: z.string(),
-	pptxRelPath: z.string(),
-	durationMs: z.number(),
-	stdout: z.string(),
-	stderr: z.string(),
-	error: z.string().optional()
-});
-const doctorRequestSchema = z.object({ workspaceRoot: z.string().optional() });
-const doctorCheckSchema = z.object({
-	id: z.string(),
-	label: z.string(),
-	status: z.enum([
-		"ok",
-		"warn",
-		"missing"
-	]),
-	detail: z.string(),
-	fixHint: z.string().optional()
-});
-const previewSignalSchema = z.object({
-	seq: z.number(),
-	deckRelPath: z.string().nullable(),
-	tab: z.enum([
-		"auto",
-		"canvas",
-		"reference"
-	]),
-	workspaceRoot: z.string().nullable(),
-	emittedAt: z.string()
-});
-const waitPreviewSignalRequestSchema = z.object({
-	afterSeq: z.number().int().min(-1),
-	timeoutMs: z.number().int().min(100).max(3e4).optional()
-});
-const waitPreviewSignalResultSchema = z.object({
-	changed: z.boolean(),
-	seq: z.number(),
-	signal: previewSignalSchema.nullable()
-});
-const doctorReportSchema = z.object({
-	ok: z.boolean(),
-	pythonBin: z.string().nullable(),
-	skillDir: z.string(),
-	checks: z.array(doctorCheckSchema)
-});
 // src/shared/remote-contract.ts
 const PACKAGE_NAME = "dsh-oil-slide";
 const REMOTE_NAMESPACE = "oilSlide";

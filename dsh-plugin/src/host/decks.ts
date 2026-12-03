@@ -3,6 +3,7 @@ import { lstat, readdir, readFile, readlink, realpath, stat } from "node:fs/prom
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { ResolvedPluginAssets } from "./assets.ts";
+import { workflowStateOnDiskSchema } from "../shared/schemas.ts";
 import {
   buildOptimizeKey,
   optimizeImagesBatch,
@@ -14,6 +15,7 @@ import type {
   DeckHtmlPreviewResult,
   DeckSlideInfo,
   DeckSummary,
+  DeckWorkflowSummary,
   WorkspaceImageResult,
 } from "../shared/types.ts";
 
@@ -278,6 +280,44 @@ async function findPptxInDist(
   return top !== undefined ? { relPath: top.relPath, mtimeMs: top.mtimeMs } : null;
 }
 
+async function inspectWorkflow(workspaceRoot: string, deckDir: string): Promise<{
+  workflow: DeckWorkflowSummary;
+  mtimeMs: number;
+} | null> {
+  const rootRel = toPosix(relative(workspaceRoot, deckDir));
+  const read = async (path: string) => {
+    const relPath = rootRel ? `${rootRel}/${path}` : path;
+    const abs = await resolveConfinedWorkspacePath(workspaceRoot, relPath);
+    const info = await stat(abs).catch(() => null);
+    return info?.isFile() ? { abs, relPath, info } : null;
+  };
+  try {
+    const file = await read("slide-workflow.json");
+    if (file === null || file.info.size > 1024 * 1024) return null;
+    const parsed = workflowStateOnDiskSchema.safeParse(JSON.parse(await readFile(file.abs, "utf8")));
+    if (!parsed.success) return null;
+    const state = parsed.data;
+    const hasImage = ["image_ready", "converting", "editable_ready"].includes(state.stage);
+    const image = hasImage ? await read("dist/deck-images.pptx") : null;
+    const editable = state.stage === "editable_ready" ? await read("dist/deck-editable.pptx") : null;
+    return {
+      mtimeMs: file.info.mtimeMs,
+      workflow: {
+        stage: state.stage, outline: state.outline, outlineRevision: state.outlineRevision,
+        ...(state.count !== undefined ? { candidateCount: state.count } : {}),
+        ...(state.samplePage !== undefined ? { samplePage: state.samplePage } : {}),
+        candidates: state.candidates,
+        ...(state.approved !== null ? { selected: state.approved.number } : {}),
+        produced: Object.keys(state.pages).length,
+        imagePptxRelPath: image?.relPath ?? null,
+        editablePptxRelPath: editable?.relPath ?? null,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function inspectDeckDir(
   workspaceRoot: string,
   deckDir: string,
@@ -300,13 +340,15 @@ async function inspectDeckDir(
 
   const htmlAbs = join(deckDir, "web", "index.html");
   const htmlInfo = existsSync(htmlAbs) ? await stat(htmlAbs).catch(() => null) : null;
-  const pptx = await findPptxInDist(workspaceRoot, deckDir);
+  const workflow = await inspectWorkflow(workspaceRoot, deckDir);
+  const pptx = workflow === null ? await findPptxInDist(workspaceRoot, deckDir) : null;
 
   if (
     rawRefImages.length === 0 &&
     exploreSlides.length === 0 &&
     htmlInfo === null &&
-    pptx === null
+    pptx === null &&
+    workflow === null
   ) {
     return null;
   }
@@ -325,6 +367,7 @@ async function inspectDeckDir(
   for (const img of verifyImages) mtimes.push(img.mtimeMs);
   if (htmlInfo !== null) mtimes.push(htmlInfo.mtimeMs);
   if (pptx !== null) mtimes.push(pptx.mtimeMs);
+  if (workflow !== null) mtimes.push(workflow.mtimeMs);
   const latestMs = mtimes.length > 0 ? Math.max(...mtimes) : Date.now();
 
   const htmlRelPath = htmlInfo !== null ? toPosix(relative(workspaceRoot, htmlAbs)) : null;
@@ -334,6 +377,7 @@ async function inspectDeckDir(
 
   return {
     id: relPath,
+    ...(workflow !== null ? { workflow: workflow.workflow } : {}),
     name,
     relPath,
     absPath: deckDir,
@@ -383,6 +427,7 @@ export async function scanWorkspaceDecks(workspaceRoot: string): Promise<DeckSum
         entry.name === "web" ||
         entry.name === "dist" ||
         entry.name === "verify" ||
+      entry.name === "editable-run" ||
         entry.name === "brand" ||
         entry.name === "plates" ||
         entry.name === "spec"

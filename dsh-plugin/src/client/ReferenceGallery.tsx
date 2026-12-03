@@ -25,6 +25,7 @@ interface ReferenceGalleryProps {
   workspaceRoot: string | undefined;
   isActive?: boolean;
   fullscreenTrigger?: number;
+  onApproveDesign?: (prompt: string) => void;
   onRequestRedraw: (slide: DeckSlideInfo, pageNum: number) => void;
   onToast: (message: string) => void;
 }
@@ -48,6 +49,7 @@ export function ReferenceGallery({
   workspaceRoot,
   isActive = true,
   fullscreenTrigger = 0,
+  onApproveDesign,
   onRequestRedraw,
   onToast,
 }: ReferenceGalleryProps) {
@@ -106,7 +108,7 @@ export function ReferenceGallery({
         getCachedImageDataUrl(buildImageCacheKey(workspaceRoot, item.relPath, item.mtimeMs, "full"));
       if (cached !== undefined) {
         fetchedRef.current.add(key);
-        cacheHits[item.relPath] = cached;
+        cacheHits[key] = cached;
       } else {
         toFetch.push(item);
       }
@@ -132,7 +134,7 @@ export function ReferenceGallery({
             if (!cancelled && res.found && res.dataUrl !== "") {
               setCachedImageDataUrl(key, res.dataUrl);
               fetchedRef.current.add(key);
-              setImageMap((prev) => ({ ...prev, [item.relPath]: res.dataUrl }));
+              setImageMap((prev) => ({ ...prev, [key]: res.dataUrl }));
             }
           } catch {
             // Leave unfetched so retry/remount can load it.
@@ -177,6 +179,11 @@ export function ReferenceGallery({
       ? lightboxItems[lightboxIdx] ?? null
       : null;
 
+  const lightboxImage = activeLightbox && (
+    fullImageMap[buildImageCacheKey(workspaceRoot, activeLightbox.relPath, activeLightbox.mtimeMs, "full")]
+    ?? imageMap[buildImageCacheKey(workspaceRoot, activeLightbox.relPath, activeLightbox.mtimeMs, "thumb")]
+  );
+
   // Tier 2: lazily upgrade the currently open Lightbox image to full-res WebP (~60 KB)
   useEffect(() => {
     if (!isActive || activeLightbox === null) return;
@@ -190,7 +197,7 @@ export function ReferenceGallery({
     const cached = getCachedImageDataUrl(key);
     if (cached !== undefined) {
       fetchedFullRef.current.add(key);
-      setFullImageMap((prev) => ({ ...prev, [activeLightbox.relPath]: cached }));
+      setFullImageMap((prev) => ({ ...prev, [key]: cached }));
       return;
     }
     let cancelled = false;
@@ -202,7 +209,7 @@ export function ReferenceGallery({
         if (!cancelled && res.found && res.dataUrl !== "") {
           setCachedImageDataUrl(key, res.dataUrl);
           fetchedFullRef.current.add(key);
-          setFullImageMap((prev) => ({ ...prev, [activeLightbox.relPath]: res.dataUrl }));
+          setFullImageMap((prev) => ({ ...prev, [key]: res.dataUrl }));
         }
       })
       .catch(() => {
@@ -289,7 +296,7 @@ export function ReferenceGallery({
           <div className="os-gallery-grid">
             {slides.map((slide, idx) => {
               const pageNum = slide.slideNumber ?? idx + 1;
-              const src = imageMap[slide.relPath];
+              const src = imageMap[buildImageCacheKey(workspaceRoot, slide.relPath, slide.mtimeMs, "thumb")];
               const isCopied = copiedIdx === idx;
 
               return (
@@ -377,7 +384,10 @@ export function ReferenceGallery({
             <div className="os-explore-grid">
               {exploreSlides.map((item, eIdx) => {
                 const lbIdx = slides.length + eIdx;
-                const src = imageMap[item.relPath];
+                const src = imageMap[buildImageCacheKey(workspaceRoot, item.relPath, item.mtimeMs, "thumb")];
+                const candidate = deck.workflow?.candidates.find(
+                  (entry) => item.name === `design-${String(entry.number).padStart(2, "0")}.png`,
+                );
                 return (
                   <div key={item.relPath} className="os-ref-card">
                     <button
@@ -392,10 +402,18 @@ export function ReferenceGallery({
                       )}
                     </button>
                     <div className="os-ref-footer">
-                      <span className="os-explore-name">{item.name}</span>
-                      <span className="os-explore-opt">
-                        {tUi(locale, "exploreOption", { idx: eIdx + 1 })}
+                      <span className="os-explore-name">
+                        {candidate ? `${locale === "zh" ? "设计稿" : "Design"} ${candidate.number}` : item.name}
                       </span>
+                      {candidate && deck.workflow?.stage === "style_review" && onApproveDesign ? (
+                        <button className="os-btn-primary os-btn-sm" type="button" disabled={!src}
+                          title={candidate.style}
+                          onClick={() => onApproveDesign(locale === "zh"
+                            ? `我确认设计稿 ${candidate.number}（校验 ${candidate.sha256}）。保留样稿原图，以它为参考生成其余页面，先输出纯图 PPTX。`
+                            : `I approve design ${candidate.number} (SHA-256 ${candidate.sha256}). Keep this slide unchanged, use it as the reference for other pages, and export the image PPTX first.`)}>
+                          {locale === "zh" ? "采用设计稿" : "Use design"}
+                        </button>
+                      ) : <span className="os-explore-opt">{tUi(locale, "exploreOption", { idx: eIdx + 1 })}</span>}
                     </div>
                   </div>
                 );
@@ -429,10 +447,9 @@ export function ReferenceGallery({
 
           <div className="os-lightbox-stage" onClick={(e) => e.stopPropagation()}>
             <div className="os-lightbox-frame">
-              {(fullImageMap[activeLightbox.relPath] ?? imageMap[activeLightbox.relPath]) !==
-              undefined ? (
+              {lightboxImage ? (
                 <img
-                  src={fullImageMap[activeLightbox.relPath] ?? imageMap[activeLightbox.relPath]}
+                  src={lightboxImage}
                   alt={activeLightbox.label}
                   className="os-lightbox-img"
                 />

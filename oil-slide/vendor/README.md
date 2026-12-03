@@ -1,0 +1,4 @@
+# Third-party integrations (MIT)
+
+- [ningzimu/codex-ppt-skill](https://github.com/ningzimu/codex-ppt-skill/tree/781c3cc1a29fe91bda3392b684d104a13342dace) at `781c3cc1a29fe91bda3392b684d104a13342dace`: adapted outline/sample review approach; bundled style documents, image provider CLI, and image PPTX assembler. The assembler adds Oil Slide's ratios and a lossless input mode. Source files are kept in `codex-ppt/`, with the original LICENSE.
+- [ningzimu/image-to-editable-ppt-skill](https://github.com/ningzimu/image-to-editable-ppt-skill/tree/b7be494e31a0ed56ef98716891db5474606b8cdf) at `b7be494e31a0ed56ef98716891db5474606b8cdf`: reference implementation and worker guide in `image-to-editable-ppt/` with its original LICENSE. Oil Slide supplies the exact approved pages and uses `editppt` to orchestrate and validate conversion. This fork adds `prepare --serial-local` for hosts that reconstruct every page in the same conversation.

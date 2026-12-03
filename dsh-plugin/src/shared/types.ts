@@ -10,8 +10,22 @@ export interface DeckSlideInfo {
   mtimeMs: number;
 }
 
+export interface DeckWorkflowSummary {
+  stage: "outline_review" | "drafts" | "style_review" | "production" | "image_ready" | "converting" | "editable_ready";
+  outline: Array<{ title: string; content: string }>;
+  outlineRevision: string;
+  candidateCount?: number;
+  samplePage?: number;
+  candidates: Array<{ number: number; sha256: string; style: string }>;
+  selected?: number;
+  produced: number;
+  imagePptxRelPath: string | null;
+  editablePptxRelPath: string | null;
+}
+
 export interface DeckSummary {
   id: string;
+  workflow?: DeckWorkflowSummary;
   name: string;
   relPath: string;
   absPath: string;

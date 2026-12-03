@@ -1,11 +1,11 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-60675f?style=flat-square)](LICENSE) ![Version](https://img.shields.io/badge/version-0.10.0-3A83EF?style=flat-square) [![Oil Slide](https://img.shields.io/badge/Oil%20Slide-slide.oiloil.org-292e2b?style=flat-square)](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)
 
-**Oil Slide** 是给 AI Agent 用的演示文稿 Skill。它先像设计师一样画出整套设计稿（16:9 演示文稿，或 3:4 小红书图文），你确认方向后，再把每一页还原成能直接改字的网页幻灯片，需要时导出原生 `.pptx`。
+**Oil Slide** 是给 AI Agent 用的演示文稿工具。这个 fork 先给你逐页大纲，确认后按你选的数量生成 1–3 张同页设计图。选中的样稿原样进入成稿，其他页用它作 GPT Image 参考。你可以先下载纯图 PPTX，再决定是否逐页重建可编辑版。
 
-> **不想装任何东西？** 打开 **[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)**，在浏览器里说一句话就能做：先挑画风，再下载 PPTX 或整套图片。新账号送 100 积分。
+新版流程可在支持 Skill 的 Agent 或 DeepSeek Harness 插件中使用。
 
 ```bash
-npx skills add oil-oil/oil-slide
+npx skills add dickpy/oil-slide --skill oil-slide
 ```
 
 **适用于：** Claude Code、Codex、Cursor、Antigravity、OpenCode、DeepSeek Harness（[dsh 插件](dsh-plugin/README.md)），以及任何支持 `SKILL.md` 的 Agent。
@@ -37,13 +37,13 @@ DeepSeek 开源推理模型解读（8 页）：原创日系赛璐璐角色配清
 在终端运行：
 
 ```bash
-npx skills add oil-oil/oil-slide
+npx skills add dickpy/oil-slide --skill oil-slide
 ```
 
 或者把这句话发给能安装 Skill 的 Agent：
 
 ```text
-帮我安装这个 Skill：运行 npx skills add oil-oil/oil-slide
+帮我安装这个 Skill：运行 npx skills add dickpy/oil-slide --skill oil-slide
 ```
 
 **DeepSeek Harness 插件**
@@ -51,17 +51,21 @@ npx skills add oil-oil/oil-slide
 安装后重启 Harness，就能在右侧的 Oil Slide 面板查看设计稿、预览幻灯片和导出 PPTX。如果你用的是其他 profile，把 `web` 换成对应名称。
 
 ```bash
-dsh plugin --profile web add "github:oil-oil/oil-slide#path:/dsh-plugin"
+dsh plugin --profile web add "github:dickpy/oil-slide#path:/dsh-plugin"
 ```
 
-## 网页版
+## 上游托管网页版
 
-同一个 Agent 也做成了网页工作台：**[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)**。不用装 Skill、不用配 Python，登录就能用：
+上游项目提供独立的网页工作台：**[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)**。不用装 Skill、不用配 Python，登录就能用：
 
 - 说清主题和场合，它会先问两三个问题、给出大纲和三个截然不同的画风方向，选一个再出整套。
 - 画幅可选横版 16:9、竖版 3:4（小红书图文）、竖屏 9:16 和方形 1:1。
 - 只想发图文就直接下载整套图片；要改字就还原成可编辑幻灯片，再导出 PPTX 或网页。
 - 积分和 Skill、dsh 插件共用一个账号，支持支付宝、微信和银行卡充值。
+
+## 分阶段生成与双 PPTX 下载
+
+Agent Skill 与 DSH 插件支持新的 PPTX 路径：确认逐页大纲及样稿数量（1–3）→ 对照同一页面的实际设计图 → 锁定原样稿并用它为参考生成其余页面 → 先交付纯图 PPTX → 按需生成独立的可编辑 PPTX。可编辑版由 `editppt` 逐页重建，照片和复杂插画可能保留为独立图片。详见[工作流与安装](oil-slide/references/staged-pptx.md)。官方托管 Studio 不在这套开源实现中。
 
 ## 怎么用
 
