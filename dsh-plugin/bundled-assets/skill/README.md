@@ -1,6 +1,6 @@
 # Oil Slide (`oil-slide`)
 
-16:9 演示文稿创作 Skill：先调研真实资料并生成整套设计稿供确认，再量测坐标与配色还原为每个字都能改的网页画布，需要时导出原生可编辑 `.pptx`。
+面向支持 `SKILL.md` 的 Agent。先确认逐页大纲和 1–3 张实际设计稿，再交付纯图 PPTX。也可以从已确认的图片逐页重建可编辑版，或单独使用 HTML 演示流程。
 
 ## 安装
 
@@ -10,12 +10,13 @@
 npx skills add dickpy/oil-slide --skill oil-slide
 ```
 
-也可以将本目录（`oil-slide/`）直接复制到宿主对应的 Skill 目录。随后安装本地脚本所需的 Python 依赖与 Chromium 内核：
+也可以将本目录（`oil-slide/`）直接复制到宿主对应的 Skill 目录。纯图 PPTX 需要以下 Python 依赖。
 
 ```bash
-pip install python-pptx pillow requests playwright
-playwright install chromium
+python3 -m pip install python-pptx pillow requests
 ```
+
+可编辑 PPTX 需先[安装随附的 editppt](references/staged-pptx.md#4-optional-separate-editable-pptx)。HTML 渲染和编译还需要 `playwright` 和 Chromium。
 
 ## 执行模式
 
@@ -32,12 +33,13 @@ playwright install chromium
 
 ## 随附脚本清单
 
-与 [`SKILL.md`](SKILL.md) 保持一致，共 9 个本地确定性脚本：
+核心脚本的调用方式见 [`SKILL.md`](SKILL.md)。
 
 | 脚本 | 用途 |
 | --- | --- |
+| [`scripts/slide_workflow.py`](scripts/slide_workflow.py) | 记录大纲与设计稿确认，生成纯图成稿并调用可编辑重建流程 |
 | [`scripts/brand_ref.py`](scripts/brand_ref.py) | 生成透明 Logo（深浅双版）与 `1280×720` 品牌参考卡 |
-| [`scripts/oiloil-image.mjs`](scripts/oiloil-image.mjs) | 可选生图 CLI（Node 22+ 零依赖，支持 `--size` / `--ref` / `--background transparent`） |
+| [`scripts/oiloil-image.mjs`](scripts/oiloil-image.mjs) | 调用自定义渠道的生图 CLI（Node 22+，复用本地 Python 生图依赖） |
 | [`scripts/oiloil-connect.mjs`](scripts/oiloil-connect.mjs) | 本机文件夹连接器与本地 MCP stdio 服务（Node 22+ 零依赖，支持 `connect <folder> [--allow-write]` 与 `--mcp-stdio`） |
 | [`scripts/crop_asset.py`](scripts/crop_asset.py) | 本地坐标裁切，支持遮罩、去底与边缘渐隐 |
 | [`scripts/prepare_plate.py`](scripts/prepare_plate.py) | 压缩 >2 MiB 参考图（`prepare-ref`）、提取无构图色卡（`style-swatch`）与拼总览图（`stitch`） |
@@ -51,9 +53,9 @@ playwright install chromium
 
 - **Python 与渲染**：Python 3.10+、`Pillow`、`python-pptx`、`Playwright` + Chromium；PPTX 视觉核验优先 LibreOffice（`soffice`），macOS 可回退 Keynote + `pdftoppm`。
 - **字体回退**：`deck_shell.py` 优先匹配本机已安装的阿里巴巴普惠体 3.0、阿里妈妈数黑体、朱雀仿宋、思源宋体与 Plus Jakarta Sans / Space Grotesk / IBM Plex Mono，未安装时自动回退系统字体，无需额外联网下载。
-- **生图渠道**：打开 Oil Slide 面板的「生图设置」，填写 Base URL、模型名和可选 API Key。独立安装可通过 OPENAI_BASE_URL、CODEX_PPT_IMAGE_MODEL 和 OPENAI_API_KEY 指定。生图依赖 Pillow 和 requests。
+- **生图渠道**：在 DSH 的「生图设置」添加 API 渠道，通过检测或手动录入选择模型，再设置默认与备用顺序。独立安装可通过 `OPENAI_BASE_URL`、`CODEX_PPT_IMAGE_MODEL` 和可选的 `OPENAI_API_KEY` 配置。
 
 ## 适用边界与许可
 
-- 面向 16:9 演示文稿；不用于纵向滚动官网、普通文档撰写，或直接编辑任意来源的复杂存量 `.pptx` 文件。
+- 支持 16:9 演示、3:4 图文、9:16 竖屏和 1:1 方形画布。
 - 本 Skill 基于 [MIT License](LICENSE) 开源。

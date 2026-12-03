@@ -1,165 +1,143 @@
-[![License: MIT](https://img.shields.io/badge/license-MIT-60675f?style=flat-square)](LICENSE) ![Version](https://img.shields.io/badge/version-0.10.0-3A83EF?style=flat-square) [![Oil Slide](https://img.shields.io/badge/Oil%20Slide-slide.oiloil.org-292e2b?style=flat-square)](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)
+# Oil Slide
 
-**Oil Slide** 是给 AI Agent 用的演示文稿工具。这个 fork 先给你逐页大纲，确认后按你选的数量生成 1–3 张同页设计图。选中的样稿原样进入成稿，其他页用它作 GPT Image 参考。你可以先下载纯图 PPTX，再决定是否逐页重建可编辑版。
+[![MIT 许可证](https://img.shields.io/badge/license-MIT-60675f?style=flat-square)](LICENSE)
 
-新版流程可在支持 Skill 的 Agent 或 DeepSeek Harness 插件中使用。
+**在 AI Agent 里做 PPT，先确认大纲和设计稿，再下载纯图版或可编辑版。** 支持接入自己的 GPT Image 或 OpenAI 兼容生图渠道，可配置多个模型和备用顺序。生图费用由所选渠道结算，无需 Oil 积分。
 
-```bash
-npx skills add dickpy/oil-slide --skill oil-slide
-```
+[快速开始](#快速开始) · [生图渠道配置](#生图渠道配置) · [输出文件](#输出文件) · [上游与致谢](#上游与致谢)
 
-**适用于：** Claude Code、Codex、Cursor、Antigravity、OpenCode、DeepSeek Harness（[dsh 插件](dsh-plugin/README.md)），以及任何支持 `SKILL.md` 的 Agent。
+## 从需求到 PPTX
 
-<p align="center">
-  <img src="./docs/assets/hero.webp" width="100%" alt="Oil Slide：先画好整套设计稿，再变成能改字的幻灯片。右侧是三套示例的封面：Oil Studio 发布会、Oil UI 开发者分享、Oil Book 课程介绍">
-</p>
+| 阶段 | 你可以做什么 |
+| --- | --- |
+| 确认大纲 | 告诉 Agent 主题、受众和页数，确认逐页大纲。可附品牌资料、真实照片或旧 PPT。 |
+| 选择设计稿 | 选一页作为样稿，决定生成 1–3 张。对照同一页的实际设计图，选定希望整套沿用的风格。 |
+| 审阅图片成稿 | 选中的样稿直接成为对应页，其余页面以它作为实际图片参考生成。可单独重做未锁定的页面，再下载纯图 PPTX。 |
+| 转成可编辑版 | 图片成稿确认后，按需生成独立的可编辑 PPTX。文字、基础图形和适合的表格会尽量重建为 PowerPoint 原生对象，照片和复杂插画可保留为独立图片。 |
 
-<p align="center">
-  <img src="./docs/assets/showcase.webp" width="100%" alt="三套示例：Oil Studio 新版本发布会（银盐黑白里的陶土小人），Oil Book 直播课程介绍（小黄书小人走完课程），Oil UI 开发者大会分享（画廊纸面上的贝雷帽小人与莫奈睡莲）">
-</p>
+## 快速开始
 
-上面每一页都是还原后的网页幻灯片截图，文字都能直接改。
-
-<p align="center">
-  <img src="./docs/assets/showcase-deepseek-anime.webp" width="100%" alt="DeepSeek 开源推理模型解读（8 页全套）：原创日系赛璐璐吉祥物角色 + 清爽冷白信息版面，品牌蓝作为唯一强调色，每页角色换不同动作与体量">
-</p>
-
-DeepSeek 开源推理模型解读（8 页）：原创日系赛璐璐角色配清爽浅色信息版，品牌蓝作唯一强调色，角色在每页换不同动作与大小。
-
-<p align="center">
-  <img src="./docs/assets/showcase-xhs-3x4.webp" width="100%" alt="三套 3:4 竖版小红书图文：双色孔版网点漫画、满版钴蓝丝网版画、暗调哑光手办加爆炸图，主角都是 Oil Slide 吉祥物">
-</p>
-
-同一个主题的三套 3:4 竖版小红书图文，每套 5 页，确认设计稿后直接下载图片就能发。想试试？[在网页版里做一套](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)。
-
-## 安装
-
-在终端运行：
+分阶段生图和纯图 PPTX 需要 Python 3.10+。在 Agent 使用的 Python 环境中安装依赖。
 
 ```bash
-npx skills add dickpy/oil-slide --skill oil-slide
+python3 -m pip install pillow requests python-pptx
 ```
 
-或者把这句话发给能安装 Skill 的 Agent：
+### DeepSeek Harness 插件
 
-```text
-帮我安装这个 Skill：运行 npx skills add dickpy/oil-slide --skill oil-slide
-```
-
-**DeepSeek Harness 插件**
-
-安装后重启 Harness，就能在右侧的 Oil Slide 面板查看设计稿、预览幻灯片和导出 PPTX。如果你用的是其他 profile，把 `web` 换成对应名称。
+适合在右侧面板里看大纲、选设计稿和下载 PPTX。安装后重启 Harness，打开右侧的 **Oil Slide**。如果使用其他 profile，将 `web` 换成对应名称。
 
 ```bash
 dsh plugin --profile web add "github:dickpy/oil-slide#path:/dsh-plugin"
 ```
 
-## 上游托管网页版
+在面板里[配置生图渠道](#生图渠道配置)，然后在对话中发出 PPT 需求。面板里的按钮会把你确认的操作带到当前对话。安装要求和工具列表见 [DSH 插件文档](dsh-plugin/README.md)。
 
-上游项目提供独立的网页工作台：**[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)**。不用装 Skill、不用配 Python，登录就能用：
+### 通用 Agent Skill
 
-- 说清主题和场合，它会先问两三个问题、给出大纲和三个截然不同的画风方向，选一个再出整套。
-- 画幅可选横版 16:9、竖版 3:4（小红书图文）、竖屏 9:16 和方形 1:1。
-- 只想发图文就直接下载整套图片；要改字就还原成可编辑幻灯片，再导出 PPTX 或网页。
-- 上游网页工作台使用 Oil 账号计费。本 fork 的本地 Skill 和 DSH 插件直接使用你配置的生图渠道。
-
-## 分阶段生成与双 PPTX 下载
-
-Agent Skill 与 DSH 插件支持新的 PPTX 路径：确认逐页大纲及样稿数量（1–3）→ 对照同一页面的实际设计图 → 锁定原样稿并用它为参考生成其余页面 → 先交付纯图 PPTX → 按需生成独立的可编辑 PPTX。可编辑版由 `editppt` 逐页重建，照片和复杂插画可能保留为独立图片。详见[工作流与安装](oil-slide/references/staged-pptx.md)。官方托管 Studio 不在这套开源实现中。
-
-## 怎么用
-
-告诉 Agent 主题、场合和大概页数就行。需求比较宽泛时，它会先问两三个问题，给你看大纲和三个画风方向，你挑一个再开始：
-
-- 「下周给全公司讲新上线的家庭共享相册，做 6 页内部发布会 PPT。」
-- 「帮我做一份《人类简史》读书分享，午休讲 20 分钟，8 页。」
-- 「初二物理《浮力》课件，10 页，要有实验示意，学生看得懂就行。」
-- 「这是我们的 logo 和官网截图，帮我做新品发布会 PPT，风格要贴着品牌。」
-- 「做一组 3:4 竖版小红书图文，5 页，讲周末在家做早午餐，只要图片。」
-
-有品牌资料、真实照片或旧 PPT，直接一起发过去。默认做成静态幻灯片；想要转场和入场动画时直接说。
-
-## 它怎样设计
-
-1. **先认清主题再画。** 讲到有名字的人、品牌或产品时，先查资料、找真实图片和 logo；有品牌时，画风迁就品牌色，logo 用真实文件，不重画。
-2. **画风是一个有名字的流派，不是「扁平插画」。** 每套从 UPA 现代主义卡通、颗粒剪影插画、编辑插画式夸张肖像、蓝晒、银盐黑白、双色调网点摄影等流派里选一个，写清它的标志特征和一种真实质感，压掉 AI 味的光滑渐变。
-3. **每页画一个正在发生的场景。** 主角在做一件和这一页有关的事：剪掉一段时间线、沿着桌面走完四个学习阶段、对着一幅莫奈学画。只有一个符号或一排图标的页面会被重画。
-4. **整套从同一张母图派生。** 封面定稿后就是母图，后面每页都以它为参考，保留同一个世界、同一个角色和画法，只换镜头：全景、细节特写、俯视、角色的一个动作、夜景。
-5. **还原成真正能改的幻灯片。** 按设计稿量出配色和坐标，标题、正文、数字、图表都变成真文字；角色和物件用图生图重画成干净的透明素材，不从设计稿上裁。
-
-<p align="center">
-  <img src="./docs/assets/pipeline.webp" width="100%" alt="同一页的三个阶段：生图模型画出的设计稿、每个字都能改的网页幻灯片、在 Keynote 里继续编辑的原生 PPTX">
-</p>
-
-完整规则见 [`oil-slide/SKILL.md`](oil-slide/SKILL.md)，画风怎么选见 [`references/art-directions.md`](oil-slide/references/art-directions.md)。
-
-## 配置生图 API
-
-打开 DSH 右侧 **Oil Slide → 生图设置 → 添加渠道**，填 API 根地址（如 `https://gateway.example.com/v1`）和可选 API Key。点击「检测模型」读取 `GET /models`，勾选要用的模型并保存。渠道未提供列表，或模型在网关里用了自定义部署名时，可以手动添加。检测只读取列表，实际生图需渠道支持 `POST /images/generations` 和接收参考图的 `POST /images/edits`。
-
-在「调用顺序」设默认模型和备用模型。同一渠道可以配置多个模型，也可跨渠道备用。默认模型在连接、授权、额度或服务方面不可用时，自动按顺序尝试已选备用模型。备用渠道收到同样的提示词和参考图，并按自身规则计费。旧配置会自动带入默认模型。保存的渠道设置优先于独立 Skill 的 `OPENAI_BASE_URL`、`CODEX_PPT_IMAGE_MODEL` 和 `OPENAI_API_KEY` 环境变量。生图依赖 Python 3.10+、Pillow 和 requests。
-
-## 连接工作区（网页版与 MCP）
-
-在网页版 **[slide.oiloil.org](https://slide.oiloil.org/?utm_source=github&utm_medium=readme)** 做 PPT 时，可以直接在页面上点「选择工作区」选择你用来制作 PPT 的文件夹，或在终端进入该文件夹后运行一条命令连接。Agent 就能直接读取里面的文档、图片、品牌素材和旧 `.pptx`，也能新建、修改、移动或删除工作区内的文件。
+适用于 Codex、Claude Code 和其他支持 `SKILL.md` 的 Agent。安装后可以在对话里逐步确认大纲和设计稿。
 
 ```bash
-npx -y github:oil-oil/oil-slide connect .
+npx skills add dickpy/oil-slide --skill oil-slide
 ```
 
-连接只从你的电脑往外发起，不用开端口；Agent 只能访问你选的这个工作区文件夹，`.git`、`.env*` 和私钥文件会被自动跳过。按 Ctrl-C 随时断开。
+可将这条需求发给 Agent 试用。
 
-同一个脚本也支持 `--mcp-stdio` 本地 MCP 模式（提供 `oil_list_files`、`oil_read_file`、`oil_write_file`、`oil_delete_file`、`oil_move_file` 五个工具），可在 Claude Code（`.mcp.json`）或 Cursor 中配置：
+> 帮我做一份 8 页的制造业 AI 项目汇报，面向公司管理层，重点讲已经落地的场景、实际收益和下一步计划。先给我看大纲。确认后用同一页出 2 张设计稿，等我选好风格再生成整套。
+
+## 生图渠道配置
+
+在 **Oil Slide → 生图设置 → 添加渠道** 填写 API 根地址（例如 `https://gateway.example.com/v1`）和可选 API Key。点击「检测模型」，勾选要用的模型并保存。渠道未提供模型列表，或网关使用了自定义部署别名时，可以手动填写模型名。
+
+在「调用顺序」选择默认模型，再加入和排序备用模型。遇到连接失败、限流或模型不可用时，系统按顺序尝试已配置的备用模型。切换时，同一份提示词和参考图会发给备用渠道。设计稿、成稿和可编辑版补图共用这套设置，均由你选的渠道计费。升级时，原来的单渠道设置会带入为默认模型。
+
+| API 路径 | 用途 |
+| --- | --- |
+| `GET /models` | 读取模型列表。可选，实际生图能力以调用结果为准。 |
+| `POST /images/generations` | 根据提示词生成图片。 |
+| `POST /images/edits` | 上传参考图生成其余页面，或为可编辑版重绘素材。 |
+
+纯 Skill 环境可设置 `OPENAI_BASE_URL`、`CODEX_PPT_IMAGE_MODEL` 和可选的 `OPENAI_API_KEY`。本机已保存的渠道设置优先。
+
+<details>
+<summary>查看生图设置示例</summary>
+
+<img src="docs/assets/image-settings.png" width="460" alt="Oil Slide 生图设置。调用顺序列出默认和备用模型，API 渠道支持添加、编辑和移除。">
+
+</details>
+
+## 输出文件
+
+| 文件 | 用途 |
+| --- | --- |
+| `dist/deck-images.pptx` | 每页使用审阅过的整页图片。适合保留每一页的视觉效果，可先下载使用。 |
+| `dist/deck-editable.pptx` | 可选交付。适合继续改字、调版式和修改原生图形。 |
+
+DSH 面板会在对应阶段显示下载入口。可编辑版按页重建并校验，两份 PPTX 分别保存。
+
+首次生成可编辑版前，使用 `pipx` 安装随附的 `editppt`。命令中的路径相对于已安装的 `oil-slide` Skill 目录。使用 DSH 时，也可以从仓库的 `oil-slide/` 目录安装。
+
+```bash
+pipx install --force --editable ./vendor/image-to-editable-ppt/cli
+editppt doctor
+```
+
+审批、改稿和续跑命令见[分阶段 PPTX 工作流](oil-slide/references/staged-pptx.md)。
+
+## 其他使用方式
+
+- 支持 16:9、3:4、9:16 和 1:1 画幅。可单独请求设计组图，或按需生成可编辑 HTML 演示。[Skill 使用说明](oil-slide/README.md)
+- HTML 渲染和 HTML 转 PPTX 路径需要 Playwright 和 Chromium。按需做 PPTX 视觉核验时，可使用 LibreOffice，或在 macOS 使用 Keynote 与 `pdftoppm`。[HTML 还原与导出说明](oil-slide/references/restore-and-pptx.md)
+- 运行 `npx -y github:dickpy/oil-slide connect .` 可把当前工作区连接到上游托管网页。网页使用上游账号和计费。[Oil Slide Studio](https://slide.oiloil.org/)
+
+<details>
+<summary>本地 MCP 配置</summary>
+
+在 Agent 的 MCP 配置里加入以下内容。将路径替换为要授权访问的工作区。
 
 ```json
 {
   "mcpServers": {
     "oil-slide-folder": {
       "command": "npx",
-      "args": [
-        "-y",
-        "github:oil-oil/oil-slide",
-        "connect",
-        "/path/to/my-workspace",
-        "--mcp-stdio"
-      ]
+      "args": ["-y", "github:dickpy/oil-slide", "connect", "/path/to/my-workspace", "--mcp-stdio"]
     }
   }
 }
 ```
 
-## 需要什么环境
+</details>
 
-在 Agent 里出设计稿不需要额外安装。还原网页和导出 PPTX 时，本地脚本需要：
+<details>
+<summary>查看上游设计示例</summary>
 
-| 环境 | 用途 |
-| --- | --- |
-| Python 3.10+、`Pillow`、`python-pptx` | 图片处理、量测坐标、生成 `.pptx` |
-| `Playwright` + Chromium | 渲染网页幻灯片做核对，把网页编译成 PPTX |
-| Node.js 22+ | 只在使用随附生图工具时需要 |
-| LibreOffice 或 macOS Keynote + `pdftoppm` | 只在需要逐页核对 PPTX 效果时需要 |
+![上游 Oil Slide 横版设计示例](docs/assets/showcase.webp)
 
-```bash
-pip install python-pptx pillow requests playwright
-playwright install chromium
-```
+![上游 Oil Slide 竖版图文示例](docs/assets/showcase-xhs-3x4.webp)
 
-## 仓库结构
-
-| 目录 | 说明 |
-| --- | --- |
-| [`oil-slide/`](oil-slide/README.md) | Skill 本体：`SKILL.md`、`references/` 和本地脚本 |
-| [`dsh-plugin/`](dsh-plugin/README.md) | DeepSeek Harness 插件 `dsh-oil-slide`，直接复用 `oil-slide/` |
-| `tests/` | Skill 脚本的自动化测试 |
-| `docs/assets/` | README 用图 |
+</details>
 
 ## 开发与校验
 
+| 路径 | 内容 |
+| --- | --- |
+| [`oil-slide/`](oil-slide/README.md) | 通用 Skill、提示词规则和本地脚本 |
+| [`dsh-plugin/`](dsh-plugin/README.md) | DeepSeek Harness 插件、界面和宿主服务 |
+| [`oil-slide/vendor/`](oil-slide/vendor/README.md) | 组装和可编辑重建所用的第三方代码 |
+| [`tests/`](tests/) | Python 脚本和 PPTX 工作流测试 |
+
+修改 Skill 或插件代码后，重新同步资产并构建插件。
+
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py"
-pnpm --dir dsh-plugin run sync:assets && pnpm --dir dsh-plugin run check
+pnpm --dir dsh-plugin run release:build
+pnpm --dir dsh-plugin run check
 ```
 
-## License
+## 上游与致谢
 
-[MIT](LICENSE)
+- 原始 Skill、DSH 插件、HTML 还原和导出基础来自 [oil-oil/oil-slide](https://github.com/oil-oil/oil-slide)。
+- 风格参考和纯图 PPTX 组装代码来自 [ningzimu/codex-ppt-skill](https://github.com/ningzimu/codex-ppt-skill)。
+- 可编辑对象重建、逐页校验和合并使用 [ningzimu/image-to-editable-ppt-skill](https://github.com/ningzimu/image-to-editable-ppt-skill) 的 `editppt`。
+
+第三方提交版本和集成细节见[集成记录](oil-slide/vendor/README.md)。本项目使用 [MIT 许可证](LICENSE)。

@@ -1,16 +1,16 @@
 # dsh-oil-slide
 
-DeepSeek Harness (`dsh`) plugin for **[Oil Slide](https://slide.oiloil.org)** (`oil-slide`) — designs the whole presentation as visual drafts first, then rebuilds every slide as an interactive HTML deck and editable native PowerPoint (`.pptx`).
+Oil Slide plugin for DeepSeek Harness. Review an outline, pick from 1–3 design samples, then download the image PPTX. Generate an editable PPTX separately when you need native text and shapes. The sidebar also includes the existing HTML preview and export tools.
 
-Oil Slide 的 DeepSeek Harness 官方插件：在右侧栏提供与 Oil Slide Studio 对齐的设计稿画廊、实时 HTML 幻灯片画布、设计稿拉帘对比、离线单文件 HTML 导出与原生可编辑 PPTX 编译导出。
-
-![Oil Slide Showcase](https://raw.githubusercontent.com/oil-oil/oil-slide/main/docs/assets/showcase.webp)
+在 DSH 右侧面板审阅大纲、选择实际设计稿、下载纯图版和按需生成可编辑版。「生图设置」支持自定义 API、多渠道、模型检测与备用顺序。[项目首页](../README.md)
 
 ## Requirements
 
 - **DeepSeek Harness**: `>=0.2.1-rc.2 <0.3.0-0` (Web UI / Desktop profile, e.g. `web`)
 - **Node.js**: `>=22.19.0`
-- **Optional local PPTX compilation**: Python `3.10+`, `Pillow`, `python-pptx`, and `playwright` / Chromium (check with the built-in `oil_slide_doctor` tool)
+- **Staged image PPTX**: Python `3.10+`, Pillow, requests, and python-pptx
+- **Optional editable reconstruction**: The bundled `editppt` CLI, installed from `oil-slide/vendor/image-to-editable-ppt/cli`. See [setup and verification](../oil-slide/references/staged-pptx.md#4-optional-separate-editable-pptx).
+- **Optional HTML preview and compilation**: Playwright with Chromium. Run `oil_slide_doctor` in DSH for the environment check.
 
 ## Install
 
