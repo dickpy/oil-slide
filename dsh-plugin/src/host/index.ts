@@ -6,7 +6,7 @@ import { resolvePluginAssets } from "./assets.ts";
 import { OilSlideService, type OilSlideConfig } from "./service.ts";
 import { registerOilSlideSkill } from "./skillProvider.ts";
 import { registerOilSlideTools } from "./tools.ts";
-import { TYPERT } from "./typert.host.ts";
+import { registerOilSlideRoutes } from "./typert.host.ts";
 import { PACKAGE_NAME } from "../shared/remote-contract.ts";
 
 export const name = PACKAGE_NAME;
@@ -25,7 +25,7 @@ export function apply(ctx: Context, config: OilSlideConfig = {}): void {
 
   // Own the same lifetime as the service, including mounts outside the Typert Loader.
   ctx.inject(["typert"], (typertCtx) => {
-    typertCtx.effect(() => typertCtx.typert.register(TYPERT), "oil-slide: host remote routes");
+    typertCtx.effect(() => registerOilSlideRoutes(typertCtx.typert), "oil-slide: host remote routes");
   });
 
   ctx.inject(["skills"], (skillsCtx) => {

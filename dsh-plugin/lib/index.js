@@ -2263,6 +2263,16 @@ const TYPERT = {
 	},
 	invocations: OIL_SLIDE_INVOCATIONS
 };
+function registerOilSlideRoutes(registry) {
+	if (!registry.getPackage("dsh-oil-slide", "host")) return registry.register(TYPERT);
+	const invocations = TYPERT.invocations.filter(({ namespace, method }) => registry.local.get(`${namespace}/${method}`) === void 0);
+	if (invocations.length === 0) return () => {};
+	return registry.register({
+		...TYPERT,
+		package: `${PACKAGE_NAME}-additional-routes`,
+		invocations
+	});
+}
 // src/host/index.ts
 const name = PACKAGE_NAME;
 const Config = Schema.object({ defaultWorkspaceRoot: Schema.string().description("Optional fallback workspace directory when no session cwd is provided.") });
@@ -2270,7 +2280,7 @@ function apply(ctx, config = {}) {
 	const assets = resolvePluginAssets();
 	const service = new OilSlideService(ctx, config, assets);
 	ctx.inject(["typert"], (typertCtx) => {
-		typertCtx.effect(() => typertCtx.typert.register(TYPERT), "oil-slide: host remote routes");
+		typertCtx.effect(() => registerOilSlideRoutes(typertCtx.typert), "oil-slide: host remote routes");
 	});
 	ctx.inject(["skills"], (skillsCtx) => {
 		registerOilSlideSkill(skillsCtx, assets);

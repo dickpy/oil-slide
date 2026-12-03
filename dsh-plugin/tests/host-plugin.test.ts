@@ -6,10 +6,11 @@ import { Context } from "@deepseek-ai/cordis";
 import { SkillRegistry } from "@deepseek-ai/dsh-skill";
 import { TypertRegistry } from "@deepseek-ai/dsh-typert-registry";
 import type { ToolDefinition, ToolRunContext } from "@deepseek-ai/dsh-tools";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as hostPlugin from "../src/host/index.ts";
 import type { OilSlideService } from "../src/host/service.ts";
+import { TYPERT } from "../src/host/typert.host.ts";
 import { REMOTE_NAMESPACE } from "../src/shared/remote-contract.ts";
 
 const tempDirs: string[] = [];
@@ -123,5 +124,30 @@ describe("Cordis Host plugin registration & runtime wiring", () => {
     for (const method of settingsEndpoints) {
       expect(typert.local.get(`${REMOTE_NAMESPACE}/${method}`)).toBeUndefined();
     }
+  });
+
+  it("adds missing settings routes when a hot upgrade retains the old host manifest", async () => {
+    const ctx = new Context();
+    const typert = new TypertRegistry(ctx);
+    const brand = TYPERT.invocations.find(route => route.method === "getBrandAssets")!;
+    const disposeCached = typert.register({
+      ...TYPERT,
+      invocations: [brand],
+    });
+    const fiber = ctx.plugin(hostPlugin);
+    const settingsMethods = ["getImageChannels", "saveImageChannels", "discoverImageModels"];
+    await vi.waitFor(() => {
+      for (const method of settingsMethods) {
+        expect(typert.local.get(`${REMOTE_NAMESPACE}/${method}`)?.method).toBe(method);
+      }
+    });
+    expect(typert.local.get(`${REMOTE_NAMESPACE}/getBrandAssets`)).toBe(brand);
+
+    await fiber.dispose();
+    for (const method of settingsMethods) {
+      expect(typert.local.get(`${REMOTE_NAMESPACE}/${method}`)).toBeUndefined();
+    }
+    expect(typert.local.get(`${REMOTE_NAMESPACE}/getBrandAssets`)).toBe(brand);
+    await disposeCached();
   });
 });
