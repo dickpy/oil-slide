@@ -196,15 +196,17 @@ Approved visual direction: {draft['style']}
 
 
 def provider_render(root, prompt, refs, state, out, a):
-    engine = VENDOR / "codex-ppt" / "image_gen.py"
+    engine = VENDOR / "image-to-editable-ppt/cli/editppt/runtime/image_gen.py"
     with tempfile.TemporaryDirectory() as tmp:
         ask = Path(tmp) / "prompt.txt"
         response = Path(tmp) / "image.png"
         ask.write_text(prompt, encoding="utf-8")
         size = a.size or "x".join(str(x) for x in CANVASES[state["ratio"]])
         command = [sys.executable, str(engine), "edit" if refs else "generate",
-                   "--model", a.model, "--size", size, "--quality", a.quality,
-                   "--prompt-file", str(ask), "--no-augment", "--out", str(response)]
+                   "--size", size, "--quality", a.quality,
+                   "--prompt-file", str(ask), "--out", str(response)]
+        if a.model:
+            command += ["--model", a.model]
         for ref in refs:
             source = inside(root, ref)
             need(source.is_file(), f"Missing reference image: {ref}")
@@ -302,9 +304,12 @@ def update(root, a):
         target = run_path(root)
         if not (target / "deck_manifest.json").is_file():
             command = ["prepare", inside(root, IMAGE_PPTX), "--job-dir", target, "--serial-local"]
-            if a.backend:
-                command += ["--image-backend", a.backend]
+            command += ["--image-backend", "openai-compatible-api"]
             editppt(command)
+        else:
+            manifest = json.loads((target / "deck_manifest.json").read_text(encoding="utf-8"))
+            if (manifest.get("image_backend") or {}).get("backend_id") != "openai-compatible-api":
+                editppt(["run", "backend", target, "--mode", "openai-compatible-api"])
         return dict(run=str(target), pages=len(pages),
                     next=["editppt", "run", "next", str(target), "--json"])
     elif a.cmd == "editable-finalize":
@@ -341,7 +346,7 @@ def parser():
     confirm.add_argument("--count", required=True, type=int, choices=(1, 2, 3))
     confirm.add_argument("--sample-page", required=True, type=int)
     def render_args(command):
-        command.add_argument("--model", default=os.environ.get("CODEX_PPT_IMAGE_MODEL", "gpt-image-2"))
+        command.add_argument("--model", help="Model alias for an explicitly configured environment channel")
         command.add_argument("--size", help="Override API size, e.g. auto on providers with fixed sizes")
         command.add_argument("--quality", choices=["low", "medium", "high", "auto"], default="high")
         command.add_argument("--ref", action="append", default=[], help="Task-local asset, relative to deck")
@@ -364,7 +369,7 @@ def parser():
             p2.add_argument("--image", required=True, type=Path)
         elif cmd == "render-page":
             render_args(p2)
-    sub.add_parser("editable-prepare").add_argument("--backend", choices=["builtin-imagegen", "editppt-image-cli"])
+    sub.add_parser("editable-prepare").add_argument("--backend", choices=["openai-compatible-api", "editppt-image-cli"])
     return p
 
 

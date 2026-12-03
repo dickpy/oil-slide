@@ -253,14 +253,9 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
       platform: "darwin",
       homeDir: fakeHome,
     });
-    const warnToken = warnReport.checks.find((c) => c.id === "token");
-    expect(warnToken?.label).toBe("Oil Slide 生图登录");
+    const warnToken = warnReport.checks.find(c => c.id === "image-channel");
     expect(warnToken?.status).toBe("warn");
-    expect(warnToken?.fixHint).toBe(
-      "运行 node <skill>/scripts/oiloil-image.mjs login（或使用宿主自带的生图工具）",
-    );
-    expect(warnToken?.detail).toContain("宿主自带生图工具");
-    expect(warnToken?.detail).not.toContain("ZENMUX");
+    expect(warnToken?.fixHint).toContain("生图设置");
     expect(warnToken?.detail).not.toContain(unrelatedKey);
 
     // The status check uses the config file without exposing its token.
@@ -306,13 +301,8 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
       platform: "linux",
       homeDir: fakeHome,
     });
-    const okToken = okReport.checks.find((c) => c.id === "token");
-    expect(okToken?.label).toBe("Oil Slide 生图登录");
-    expect(okToken?.status).toBe("ok");
-    expect(okToken?.detail).toContain("OIL_SLIDE_TOKEN");
-    expect(okToken?.detail).toContain("oil-slide/config.json");
-    expect(okToken?.detail).not.toContain(slideToken);
-    expect(okToken?.detail).not.toContain("super-secret-config-token");
+    expect(okReport.checks.find(c => c.id === "image-channel")?.status).toBe("warn");
+
   });
 
   it("runs structured environment doctor checks", async () => {
@@ -323,10 +313,10 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
       "scripts",
       "python",
       "python-deps",
-      "token",
+      "image-channel",
     ]);
     expect(report.checks.find((c) => c.id === "scripts")?.status).toBe("ok");
-    expect(report.checks.find((c) => c.id === "token")?.label).toBe("Oil Slide 生图登录");
+    expect(report.checks.find((c) => c.id === "image-channel")?.label).toBe("自定义生图渠道");
   });
 
   it("auto-rebuilds web/index.html from web/slides/ when missing or stale", async () => {

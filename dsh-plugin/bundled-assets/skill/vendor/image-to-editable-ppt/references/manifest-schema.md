@@ -37,25 +37,11 @@ Key fields:
   "input_type": "image|images|pdf|pptx",
   "max_concurrent_pages": 6,
   "image_backend": {
-    "backend_id": "builtin-imagegen",
-    "tool_name": "image_gen.imagegen",
-    "required_parameters": {
-      "generate": ["prompt"],
-      "edit": ["prompt", "referenced_image_paths"]
-    },
-    "input_context_policy": "generate with prompt; before editing, view_image each input, then use prompt plus absolute local referenced_image_paths",
-    "save_path_policy": "use only an explicit valid local result/output_hint path, then editppt image import; never scan for a newest file",
-    "fallback_command": "editppt image generate/edit",
-    "fallback_order": ["codex-oauth", "openai-compatible-api"],
-    "fallback_policy": {
-      "on": [
-        "tool-unavailable",
-        "tool-error",
-        "input-unreadable",
-        "no-valid-local-output"
-      ],
-      "missing_optional_parameters": false
-    }
+    "backend_id": "openai-compatible-api",
+    "tool_name": "editppt image",
+    "tool_call": "editppt image generate/edit",
+    "requires_openai_api_key": false,
+    "input_context_policy": "pass every visual reference via editppt image edit --image"
   },
   "pages": [],
   "notes_manifest": "notes_manifest.json",
@@ -65,18 +51,7 @@ Key fields:
 
 `image_backend` is written by `editppt prepare` and may be overwritten by `editppt run backend` when needed. Parent-level backend selection policy lives in `SKILL.md` subsection "Image Backend Selection".
 
-For `backend_id: "builtin-imagegen"`, these fields are required and have fixed meanings:
-
-- `tool_name`: `image_gen.imagegen`, an agent tool rather than a Python or shell API.
-- `required_parameters`: the complete required argument sets. Generation needs `prompt`; editing needs `prompt` plus absolute local paths in `referenced_image_paths`.
-- `input_context_policy`: requires `view_image` on every edit input before the built-in call; generation has no image input.
-- `save_path_policy`: permits only an explicit valid local result path, including `output_hint`, followed by `editppt image import`; newest-file directory scanning is forbidden.
-- `fallback_command`: the CLI surface used only after the fallback policy matches.
-- `fallback_order`: the CLI's internal order, Codex OAuth before a configured OpenAI-compatible API.
-- `fallback_policy.on`: the only events that permit leaving the built-in tool: it is unavailable/not callable, its call errors, an edit input is unreadable, or it returns no valid local image.
-- `fallback_policy.missing_optional_parameters`: always `false`; absent optional controls never authorize fallback.
-
-Other backend metadata may describe model labels, runtime homes, or handoff text, but it does not change this order. Parent-level tool selection and user-interaction policy live in `SKILL.md` subsection "Image Backend Selection"; page reconstructors execute the copied contract above.
+New runs record the user-configured Images API. If a request fails, keep the page pending until the channel is available. The manifest contains neither the endpoint credentials nor a fallback account.
 
 ## `page_jobs.json`
 
@@ -416,14 +391,14 @@ Each imported job records at least the selected output and the backend that actu
       "source_image": "/absolute/path/from/tool-output.png",
       "output": "assets/icon-sheet.png",
       "output_sha256": "...",
-      "backend": "builtin-imagegen",
+      "backend": "openai-compatible-api",
       "fallback_reason": null
     }
   ]
 }
 ```
 
-`backend` is the actual producer: `builtin-imagegen`, `codex-oauth`, or `openai-compatible-api`; `unknown` is reserved for legacy page directories that have no `image_backend` contract. `editppt image import` requires an explicit producer, rejects files that are not readable images, and checks `backend`/`fallback_reason` against the page contract. `fallback_reason` is `null` when the preferred backend succeeded or the run selected a CLI contract directly; when a built-in contract enters its CLI fallback, it records the matching event from `image_backend.fallback_policy.on`.
+Record `openai-compatible-api` for images from the configured provider. `editppt image import` checks that the output is a readable image and that the recorded producer matches the page contract. Historical runs may retain their original provenance.
 
 State and provenance record rules are described in the State Principles section of `SKILL.md` and in the asset processing examples in `cli-helper.md`.
 

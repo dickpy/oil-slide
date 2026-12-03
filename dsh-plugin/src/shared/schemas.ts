@@ -161,3 +161,12 @@ export const doctorReportSchema = z.object({
   skillDir: z.string(),
   checks: z.array(doctorCheckSchema),
 });
+
+export const imageChannelUpdateSchema = z.object({
+  baseUrl: z.string().min(1).max(2048),
+  model: z.string().min(1).max(256),
+  apiKey: z.string().max(8192).optional(),
+});
+export const imageChannelSettingsSchema = z.object({
+  baseUrl: z.string(), model: z.string(), hasKey: z.boolean(), fromEnv: z.boolean(),
+});

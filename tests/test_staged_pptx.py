@@ -101,8 +101,9 @@ class StagedPptxTest(unittest.TestCase):
         env = os.environ.copy()
         env.update(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root))
         env.pop("PADDLE_OCR_TOKEN", None)
-        prepared = self.call("editable-prepare", "--backend", "builtin-imagegen", env=env)
+        prepared = self.call("editable-prepare", "--backend", "editppt-image-cli", env=env)
         run = Path(prepared["run"])
+        self.assertEqual(json.loads((run / "deck_manifest.json").read_text())["image_backend"]["backend_id"], "openai-compatible-api")
         def edit(*args):
             result = subprocess.run(["editppt", *map(str, args)], text=True, capture_output=True, env=env)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)

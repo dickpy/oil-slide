@@ -13,7 +13,7 @@ npx skills add dickpy/oil-slide --skill oil-slide
 也可以将本目录（`oil-slide/`）直接复制到宿主对应的 Skill 目录。随后安装本地脚本所需的 Python 依赖与 Chromium 内核：
 
 ```bash
-pip install python-pptx pillow playwright
+pip install python-pptx pillow requests playwright
 playwright install chromium
 ```
 
@@ -51,7 +51,7 @@ playwright install chromium
 
 - **Python 与渲染**：Python 3.10+、`Pillow`、`python-pptx`、`Playwright` + Chromium；PPTX 视觉核验优先 LibreOffice（`soffice`），macOS 可回退 Keynote + `pdftoppm`。
 - **字体回退**：`deck_shell.py` 优先匹配本机已安装的阿里巴巴普惠体 3.0、阿里妈妈数黑体、朱雀仿宋、思源宋体与 Plus Jakarta Sans / Space Grotesk / IBM Plex Mono，未安装时自动回退系统字体，无需额外联网下载。
-- **生图与积分**：优先使用宿主自带生图工具；无内置工具时可用 `scripts/oiloil-image.mjs`（需 Node.js 22+）。登录运行 `node scripts/oiloil-image.mjs login`，查余额运行 `node scripts/oiloil-image.mjs balance`，可以在网站[查看余额或充值](https://slide.oiloil.org/credits?utm_source=github&utm_medium=readme)。随附生图工具消耗的是你的 Oil Slide 积分，新账号赠送 100 积分；若宿主 Agent 自带生图工具，则无需登录。切勿将令牌写入项目或 Skill 文件。
+- **生图渠道**：打开 Oil Slide 面板的「生图设置」，填写 Base URL、模型名和可选 API Key。独立安装可通过 OPENAI_BASE_URL、CODEX_PPT_IMAGE_MODEL 和 OPENAI_API_KEY 指定。生图依赖 Pillow 和 requests。
 
 ## 适用边界与许可
 

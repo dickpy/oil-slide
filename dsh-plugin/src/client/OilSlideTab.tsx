@@ -8,6 +8,7 @@ import type {
 } from "../shared/types.ts";
 import { CanvasPreview } from "./CanvasPreview.tsx";
 import { DeckWorkflow } from "./DeckWorkflow.tsx";
+import { ImageChannelSettings } from "./ImageChannelSettings.tsx";
 import { EmptyEasel } from "./EmptyEasel.tsx";
 import { tUi, type UiLocale } from "./i18n.ts";
 import {
@@ -71,6 +72,7 @@ export function OilSlideTab({
   onBindRefresh,
   onOpenResource,
 }: OilSlideTabProps) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [resolvedWorkspace, setResolvedWorkspace] = useState<string | null>(null);
   const [brand, setBrand] = useState<BrandAssetsResult>({
     markDataUrl: "",
@@ -401,6 +403,10 @@ export function OilSlideTab({
       data-testid="oil-slide-root"
       data-workspace-root={resolvedWorkspace ?? ""}
     >
+      <div className="os-channel-tools"><button type="button" className="os-btn-surface os-btn-sm" aria-expanded={settingsOpen}
+        onClick={() => setSettingsOpen(open => !open)}>{locale === "zh" ? "生图设置" : "Image API settings"}</button></div>
+      {settingsOpen && <ImageChannelSettings face={face} locale={locale} onClose={() => setSettingsOpen(false)}
+        onSaved={() => { setSettingsOpen(false); showToast(locale === "zh" ? "已保存生图渠道" : "Image API settings saved"); }} />}
       {/* Single 48px Studio Internal Toolbar — ONLY shown once deck visuals exist */}
       {hasDeck && activeDeck !== null && (
         <div className="os-toolbar" data-testid="oil-slide-toolbar">

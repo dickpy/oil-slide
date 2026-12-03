@@ -62,7 +62,7 @@ export function registerOilSlideTools(
       defineTool({
         name: "oil_slide_doctor",
         description:
-          "Check local Oil Slide (oil-slide) environment readiness: Python 3.10+, Pillow, python-pptx, Playwright/Chromium, oil-slide scripts, and Oil Slide image login availability (optional when host provides an image tool).",
+          "Check local Oil Slide (oil-slide) environment readiness: Python 3.10+, Pillow, python-pptx, Playwright/Chromium, oil-slide scripts, and the custom image channel configuration.",
         parameters: {},
         isConcurrencySafe: () => true,
         output: {

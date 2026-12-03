@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import type { ResolvedPluginAssets } from "./assets.ts";
-import { inspectImageTokenStatus } from "./credentials.ts";
+import { getImageChannel } from "./imageChannel.ts";
 import type { DoctorCheck, DoctorReport } from "../shared/types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -22,6 +22,7 @@ interface PythonProbeOutput {
   major: number;
   minor: number;
   pillow: boolean;
+  requests: boolean;
   pptx: boolean;
   playwright: boolean;
   chromiumPath: string | null;
@@ -34,6 +35,7 @@ out = {
   "major": sys.version_info.major,
   "minor": sys.version_info.minor,
   "pillow": False,
+  "requests": False,
   "pptx": False,
   "playwright": False,
   "chromiumPath": None,
@@ -41,6 +43,11 @@ out = {
 try:
   import PIL
   out["pillow"] = True
+except Exception:
+  pass
+try:
+  import requests
+  out["requests"] = True
 except Exception:
   pass
 try:
@@ -158,7 +165,7 @@ export async function resolveBestPython(
     const probe = await probePython(bin, signal);
     if (probe === null) continue;
     const isPy310 = probe.major > 3 || (probe.major === 3 && probe.minor >= 10);
-    if (isPy310 && probe.pillow && probe.pptx && probe.playwright) {
+    if (isPy310 && probe.pillow && probe.requests && probe.pptx && probe.playwright) {
       const result = { bin, probe };
       cachedBestPython = { key, value: result, expiresAt: now + 60_000 };
       return result;
@@ -218,7 +225,7 @@ export async function runEnvironmentDoctor(options: {
       label: "Pillow / python-pptx / Playwright",
       status: "missing",
       detail: "因缺少 Python 运行时跳过依赖检查",
-      fixHint: "pip install pillow python-pptx playwright && playwright install chromium",
+      fixHint: "pip install pillow requests python-pptx playwright && playwright install chromium",
     });
   } else {
     const pyOk = py.probe.major > 3 || (py.probe.major === 3 && py.probe.minor >= 10);
@@ -232,6 +239,7 @@ export async function runEnvironmentDoctor(options: {
 
     const missingLibs: string[] = [];
     if (!py.probe.pillow) missingLibs.push("Pillow");
+    if (!py.probe.requests) missingLibs.push("requests");
     if (!py.probe.pptx) missingLibs.push("python-pptx");
     if (!py.probe.playwright) missingLibs.push("playwright");
 
@@ -241,7 +249,7 @@ export async function runEnvironmentDoctor(options: {
         label: "渲染与 PPTX 依赖",
         status: "missing",
         detail: `缺少: ${missingLibs.join(", ")}`,
-        fixHint: `${py.bin} -m pip install pillow python-pptx playwright && ${py.bin} -m playwright install chromium`,
+        fixHint: `${py.bin} -m pip install pillow requests python-pptx playwright && ${py.bin} -m playwright install chromium`,
       });
     } else if (py.probe.chromiumPath === null) {
       checks.push({
@@ -261,25 +269,13 @@ export async function runEnvironmentDoctor(options: {
     }
   }
 
-  // 3. Oil Slide image login / token (OIL_SLIDE_TOKEN, OIL_TOKEN, or oil-slide/config.json)
-  const token = await inspectImageTokenStatus(ctx, { env, platform, homeDir });
-  checks.push(
-    token.configured
-      ? {
-          id: "token",
-          label: "Oil Slide 生图登录",
-          status: "ok",
-          detail: `已检测到 ${token.foundKeys.join(", ")}（来源：${token.source}；若宿主自带生图工具也可直接使用）`,
-        }
-      : {
-          id: "token",
-          label: "Oil Slide 生图登录",
-          status: "warn",
-          detail:
-            "未检测到 OIL_SLIDE_TOKEN、OIL_TOKEN 或本机 oil-slide/config.json（可选：若宿主自带生图工具则无需登录）",
-          fixHint: "运行 node <skill>/scripts/oiloil-image.mjs login（或使用宿主自带的生图工具）",
-        },
-  );
+  const channel = await getImageChannel({env, platform, homeDir}).catch(() => null);
+  const configured = Boolean(channel?.baseUrl && channel.model);
+  checks.push({
+    id: "image-channel", label: "自定义生图渠道", status: configured ? "ok" : "warn",
+    detail: configured ? `已配置模型 ${channel?.model}` : "尚未配置可用的生图渠道",
+    ...(!configured && {fixHint: "打开 Oil Slide → 生图设置，填写 Base URL 和模型名。"}),
+  });
 
   const ok = checks.every((c) => c.status !== "missing");
 

@@ -161,6 +161,17 @@ const doctorReportSchema = z.object({
 	skillDir: z.string(),
 	checks: z.array(doctorCheckSchema)
 });
+const imageChannelUpdateSchema = z.object({
+	baseUrl: z.string().min(1).max(2048),
+	model: z.string().min(1).max(256),
+	apiKey: z.string().max(8192).optional()
+});
+const imageChannelSettingsSchema = z.object({
+	baseUrl: z.string(),
+	model: z.string(),
+	hasKey: z.boolean(),
+	fromEnv: z.boolean()
+});
 // src/shared/remote-contract.ts
 const PACKAGE_NAME = "dsh-oil-slide";
 const REMOTE_NAMESPACE = "oilSlide";
@@ -207,6 +218,8 @@ const TYPERT = {
 		objects: []
 	},
 	invocations: [
+		invocation("getImageChannel", emptyRequestSchema, imageChannelSettingsSchema),
+		invocation("saveImageChannel", imageChannelUpdateSchema, imageChannelSettingsSchema),
 		invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema),
 		invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema),
 		invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),

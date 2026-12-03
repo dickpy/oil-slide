@@ -1,3 +1,5 @@
+import { getImageChannel, saveImageChannel } from "./imageChannel.ts";
+import type { ImageChannelUpdate } from "../shared/types.ts";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 
@@ -58,6 +60,10 @@ export class OilSlideService extends TypertRemoteService {
     this.assets = assets ?? resolvePluginAssets();
     this.defaultWorkspaceRoot = config.defaultWorkspaceRoot;
   }
+
+  getImageChannel() { return getImageChannel(); }
+
+  saveImageChannel(request: ImageChannelUpdate) { return saveImageChannel(request); }
 
   notifyPreview(options?: {
     deckRelPath?: string | null;

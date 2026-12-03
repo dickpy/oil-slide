@@ -1,14 +1,14 @@
 import Schema from "@deepseek-ai/schemastery";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, readdir, readlink, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path, { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createHash, randomUUID } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { createHash } from "node:crypto";
-import { homedir, tmpdir } from "node:os";
 import { BUNDLED_SKILL_RANK } from "@deepseek-ai/dsh-skill";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 // src/host/assets.ts
@@ -94,6 +94,86 @@ async function loadBrandAssets(brandDir) {
 	};
 	brandCache.set(brandDir, result);
 	return result;
+}
+// src/host/credentials.ts
+function resolveOilSlideConfigPath(options = {}) {
+	const env = options.env ?? process.env;
+	const platform = options.platform ?? process.platform;
+	const home = options.homeDir ?? homedir();
+	const p = platform === "win32" ? path.win32 : path.posix;
+	const root = platform === "win32" ? env.APPDATA?.trim() || p.join(home, "AppData", "Roaming") : env.XDG_CONFIG_HOME?.trim() || p.join(home, ".config");
+	return p.join(root, "oil-slide", "config.json");
+}
+// src/host/imageChannel.ts
+function filePath(options) {
+	const p = (options.platform ?? process.platform) === "win32" ? path.win32 : path.posix;
+	return p.join(p.dirname(resolveOilSlideConfigPath(options)), "image-channel.json");
+}
+function normalize(baseUrl) {
+	const u = new URL(baseUrl.trim());
+	if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw new Error("Base URL 必须是 HTTP(S) 接口根地址，密钥请填写在 API Key 字段。");
+	return u.href.replace(/\/+$/, "");
+}
+async function readStored(options) {
+	try {
+		const data = JSON.parse(await readFile(filePath(options), "utf8"));
+		if (typeof data.baseUrl !== "string" || typeof data.model !== "string" || data.apiKey !== void 0 && typeof data.apiKey !== "string") throw new Error("invalid");
+		return {
+			baseUrl: normalize(data.baseUrl),
+			model: data.model,
+			apiKey: data.apiKey
+		};
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw new Error("无法读取本机生图渠道配置，请检查 image-channel.json。");
+	}
+}
+async function getImageChannel(options = {}) {
+	const stored = await readStored(options);
+	const env = options.env ?? process.env;
+	let baseUrl = stored?.baseUrl ?? "";
+	if (!stored && env.OPENAI_BASE_URL) try {
+		baseUrl = normalize(env.OPENAI_BASE_URL);
+	} catch {}
+	const model = stored?.model ?? env.CODEX_PPT_IMAGE_MODEL ?? env.IMAGE_TO_EDITABLE_PPT_IMAGE_MODEL ?? "";
+	return {
+		baseUrl,
+		model,
+		hasKey: Boolean(stored?.apiKey),
+		fromEnv: !stored && Boolean(baseUrl && model)
+	};
+}
+async function saveImageChannel(input, options = {}) {
+	const baseUrl = normalize(input.baseUrl);
+	const model = input.model.trim();
+	if (!model) throw new Error("请填写渠道提供的模型名。");
+	const previous = await readStored(options);
+	const apiKey = input.apiKey === void 0 && previous?.baseUrl === baseUrl ? previous.apiKey : input.apiKey?.trim();
+	const target = filePath(options);
+	const temp = target + "." + randomUUID() + ".tmp";
+	await mkdir(path.dirname(target), {
+		recursive: true,
+		mode: 448
+	});
+	try {
+		await writeFile(temp, JSON.stringify({
+			baseUrl,
+			model,
+			apiKey: apiKey || void 0
+		}), {
+			mode: 384,
+			flag: "wx"
+		});
+		await rename(temp, target);
+	} finally {
+		await rm(temp, { force: true });
+	}
+	return {
+		baseUrl,
+		model,
+		hasKey: Boolean(apiKey),
+		fromEnv: false
+	};
 }
 // src/shared/schemas.ts
 const emptyRequestSchema = z.object({});
@@ -257,65 +337,17 @@ const doctorReportSchema = z.object({
 	skillDir: z.string(),
 	checks: z.array(doctorCheckSchema)
 });
-// src/host/credentials.ts
-const IMAGE_TOKEN_REFS = ["OIL_SLIDE_TOKEN", "OIL_TOKEN"];
-const OIL_SLIDE_CONFIG_LABEL = "oil-slide/config.json";
-function resolveOilSlideConfigPath(options = {}) {
-	const env = options.env ?? process.env;
-	const platform = options.platform ?? process.platform;
-	const home = options.homeDir ?? homedir();
-	const p = platform === "win32" ? path.win32 : path.posix;
-	const root = platform === "win32" ? env.APPDATA?.trim() || p.join(home, "AppData", "Roaming") : env.XDG_CONFIG_HOME?.trim() || p.join(home, ".config");
-	return p.join(root, "oil-slide", "config.json");
-}
-function getCredentialsService(ctx) {
-	const value = ctx?.get?.("credentials");
-	if (typeof value !== "object" || value === null) return void 0;
-	const candidate = value;
-	if (typeof candidate.resolve !== "function" || typeof candidate.describe !== "function") return;
-	return candidate;
-}
-/**
-* Inspect whether Oil Slide image credentials are available, in precedence order:
-* OIL_SLIDE_TOKEN, OIL_TOKEN (via DSH Credentials or env), then oil-slide/config.json
-* (file existence only). Never reads or returns secret plaintext.
-*/
-async function inspectImageTokenStatus(ctx, options = {}) {
-	const env = options.env ?? process.env;
-	const credentials = getCredentialsService(ctx);
-	const foundKeys = [];
-	const sources = /* @__PURE__ */ new Set();
-	for (const ref of IMAGE_TOKEN_REFS) {
-		let foundInCredentials = false;
-		if (credentials !== void 0) try {
-			const info = await credentials.describe(ref);
-			if (info.configured) {
-				foundKeys.push(ref);
-				sources.add(info.source ?? "dsh-credentials");
-				foundInCredentials = true;
-			}
-		} catch {}
-		if (!foundInCredentials) {
-			const envVal = env[ref]?.trim();
-			if (envVal !== void 0 && envVal !== "") {
-				foundKeys.push(ref);
-				sources.add("env");
-			}
-		}
-	}
-	const configPath = resolveOilSlideConfigPath(options);
-	try {
-		if ((await stat(configPath)).isFile()) {
-			foundKeys.push(OIL_SLIDE_CONFIG_LABEL);
-			sources.add("config-file");
-		}
-	} catch {}
-	return {
-		configured: foundKeys.length > 0,
-		foundKeys,
-		source: sources.size > 0 ? [...sources].join(", ") : "none"
-	};
-}
+const imageChannelUpdateSchema = z.object({
+	baseUrl: z.string().min(1).max(2048),
+	model: z.string().min(1).max(256),
+	apiKey: z.string().max(8192).optional()
+});
+const imageChannelSettingsSchema = z.object({
+	baseUrl: z.string(),
+	model: z.string(),
+	hasKey: z.boolean(),
+	fromEnv: z.boolean()
+});
 // src/host/doctor.ts
 const execFileAsync$1 = promisify(execFile);
 const REQUIRED_SCRIPTS = [
@@ -332,6 +364,7 @@ out = {
   "major": sys.version_info.major,
   "minor": sys.version_info.minor,
   "pillow": False,
+  "requests": False,
   "pptx": False,
   "playwright": False,
   "chromiumPath": None,
@@ -339,6 +372,11 @@ out = {
 try:
   import PIL
   out["pillow"] = True
+except Exception:
+  pass
+try:
+  import requests
+  out["requests"] = True
 except Exception:
   pass
 try:
@@ -429,7 +467,7 @@ async function resolveBestPython(assets, signal, options) {
 	for (const bin of candidatePythonBins(assets)) {
 		const probe = await probePython(bin, signal);
 		if (probe === null) continue;
-		if ((probe.major > 3 || probe.major === 3 && probe.minor >= 10) && probe.pillow && probe.pptx && probe.playwright) {
+		if ((probe.major > 3 || probe.major === 3 && probe.minor >= 10) && probe.pillow && probe.requests && probe.pptx && probe.playwright) {
 			const result = {
 				bin,
 				probe
@@ -483,7 +521,7 @@ async function runEnvironmentDoctor(options) {
 			label: "Pillow / python-pptx / Playwright",
 			status: "missing",
 			detail: "因缺少 Python 运行时跳过依赖检查",
-			fixHint: "pip install pillow python-pptx playwright && playwright install chromium"
+			fixHint: "pip install pillow requests python-pptx playwright && playwright install chromium"
 		});
 	} else {
 		const pyOk = py.probe.major > 3 || py.probe.major === 3 && py.probe.minor >= 10;
@@ -496,6 +534,7 @@ async function runEnvironmentDoctor(options) {
 		});
 		const missingLibs = [];
 		if (!py.probe.pillow) missingLibs.push("Pillow");
+		if (!py.probe.requests) missingLibs.push("requests");
 		if (!py.probe.pptx) missingLibs.push("python-pptx");
 		if (!py.probe.playwright) missingLibs.push("playwright");
 		if (missingLibs.length > 0) checks.push({
@@ -503,7 +542,7 @@ async function runEnvironmentDoctor(options) {
 			label: "渲染与 PPTX 依赖",
 			status: "missing",
 			detail: `缺少: ${missingLibs.join(", ")}`,
-			fixHint: `${py.bin} -m pip install pillow python-pptx playwright && ${py.bin} -m playwright install chromium`
+			fixHint: `${py.bin} -m pip install pillow requests python-pptx playwright && ${py.bin} -m playwright install chromium`
 		});
 		else if (py.probe.chromiumPath === null) checks.push({
 			id: "python-deps",
@@ -519,22 +558,18 @@ async function runEnvironmentDoctor(options) {
 			detail: "Pillow、python-pptx、Playwright & Chromium 均已就绪"
 		});
 	}
-	const token = await inspectImageTokenStatus(ctx, {
+	const channel = await getImageChannel({
 		env,
 		platform,
 		homeDir
-	});
-	checks.push(token.configured ? {
-		id: "token",
-		label: "Oil Slide 生图登录",
-		status: "ok",
-		detail: `已检测到 ${token.foundKeys.join(", ")}（来源：${token.source}；若宿主自带生图工具也可直接使用）`
-	} : {
-		id: "token",
-		label: "Oil Slide 生图登录",
-		status: "warn",
-		detail: "未检测到 OIL_SLIDE_TOKEN、OIL_TOKEN 或本机 oil-slide/config.json（可选：若宿主自带生图工具则无需登录）",
-		fixHint: "运行 node <skill>/scripts/oiloil-image.mjs login（或使用宿主自带的生图工具）"
+	}).catch(() => null);
+	const configured = Boolean(channel?.baseUrl && channel.model);
+	checks.push({
+		id: "image-channel",
+		label: "自定义生图渠道",
+		status: configured ? "ok" : "warn",
+		detail: configured ? `已配置模型 ${channel?.model}` : "尚未配置可用的生图渠道",
+		...!configured && { fixHint: "打开 Oil Slide → 生图设置，填写 Base URL 和模型名。" }
 	});
 	return {
 		ok: checks.every((c) => c.status !== "missing"),
@@ -1627,7 +1662,7 @@ function invocation(method, request, result) {
 		}
 	};
 }
-invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema), invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema), invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getStandaloneDeckHtml", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema), invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema), invocation("runDoctor", doctorRequestSchema, doctorReportSchema), invocation("waitForPreviewSignal", waitPreviewSignalRequestSchema, waitPreviewSignalResultSchema);
+invocation("getImageChannel", emptyRequestSchema, imageChannelSettingsSchema), invocation("saveImageChannel", imageChannelUpdateSchema, imageChannelSettingsSchema), invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema), invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema), invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getStandaloneDeckHtml", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema), invocation("getWorkspaceImageDataUrl", workspaceImageRequestSchema, workspaceImageResultSchema), invocation("compileDeckPptx", compileDeckPptxRequestSchema, compileDeckPptxResultSchema), invocation("runDoctor", doctorRequestSchema, doctorReportSchema), invocation("waitForPreviewSignal", waitPreviewSignalRequestSchema, waitPreviewSignalResultSchema);
 // src/host/service.ts
 var OilSlideService = class extends TypertRemoteService {
 	hostCtx;
@@ -1641,6 +1676,12 @@ var OilSlideService = class extends TypertRemoteService {
 		this.hostCtx = ctx;
 		this.assets = assets ?? resolvePluginAssets();
 		this.defaultWorkspaceRoot = config.defaultWorkspaceRoot;
+	}
+	getImageChannel() {
+		return getImageChannel();
+	}
+	saveImageChannel(request) {
+		return saveImageChannel(request);
 	}
 	notifyPreview(options) {
 		this.previewSeq += 1;
@@ -1836,7 +1877,7 @@ const DSH_PLUGIN_APPENDIX = `
 ## DeepSeek Harness 插件工具与宿主适配（dsh-oil-slide）
 
 - **反问工具映射**：需要前期澄清少量关键前提时，使用宿主原生 \`ask_user_question\` 工具结构化提问，无需长段文字追问。
-- **生图执行路径**：DSH 插件本身不内置专有生图工具；按 \`oil_slide_doctor\` 检测到的本机环境，通过终端执行 \`node <skillDir>/scripts/oiloil-image.mjs image ...\`（未登录时运行 \`node <skillDir>/scripts/oiloil-image.mjs login\`，或调用宿主自带/已安装的生图工具）产出阶段一 \`assets/reference/s1..sN.png\`；若未登录且无宿主生图工具，自动退回「仅提示词」交付。
+- **生图执行路径**：PPT 样稿与成稿通过 slide_workflow.py render-draft / render-page 请求「生图设置」中的渠道，转换素材使用 editppt image。未配置或调用失败时提示用户检查渠道，保留当前进度。
 - **自动展开右侧预览栏（重要）**：每当生成或更新参考设计稿（如 \`s1.png\` / \`deck-2x2.png\`）、组装或更新 \`web/index.html\`、或导出 \`.pptx\` 后，**必须立即调用 \`oil_slide_open_preview\`**（传入 \`deckRelPath\` 和 \`tab: "reference"\` 或 \`"canvas"\`），自动展开并刷新右侧 Oil Slide 预览面板给用户查看。
 - 执行脚本前若不确定本机依赖，可调用 \`oil_slide_doctor\` 检查 Python 3.10+、Pillow、python-pptx、Playwright/Chromium 与生图凭据状态。
 - 需要将 \`web/index.html\` 编译为原生可编辑 \`.pptx\` 时，可直接调用 \`oil_slide_compile_pptx\`（支持 \`background: true\` 托管至后台任务，完成后会自动刷新右侧预览）。
@@ -1913,7 +1954,7 @@ function registerOilSlideTools(ctx, service) {
 	const disposers = [];
 	disposers.push(ctx.tools.register(defineTool({
 		name: "oil_slide_doctor",
-		description: "Check local Oil Slide (oil-slide) environment readiness: Python 3.10+, Pillow, python-pptx, Playwright/Chromium, oil-slide scripts, and Oil Slide image login availability (optional when host provides an image tool).",
+		description: "Check local Oil Slide (oil-slide) environment readiness: Python 3.10+, Pillow, python-pptx, Playwright/Chromium, oil-slide scripts, and the custom image channel configuration.",
 		parameters: {},
 		isConcurrencySafe: () => true,
 		output: {

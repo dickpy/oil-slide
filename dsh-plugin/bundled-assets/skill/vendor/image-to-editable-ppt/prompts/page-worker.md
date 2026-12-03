@@ -19,10 +19,10 @@ Read references by task, before acting on their rules. All reference paths below
 - Use cli-helper.md for the commands needed now: "Page Build Commands", and "Image Backend Commands", "Asset Processing Commands", or "Formula Commands" when applicable. Do not load unrelated install or orchestration instructions.
 
 Hard rules (reminders; authoritative details remain in the references):
-1. Separate foreground visuals through image editing; backend fallback never permits source crops or approximate substitutes — page-decision-tree.md section 2.
+1. Separate foreground visuals through image editing; use the configured image API for these edits — page-decision-tree.md section 2.
 2. Decide background, then foreground, then native elements; consume text hints only after steps 1-2 decisions — page-decision-tree.md introduction and section 3.1.
 3. Build from manifest.json with the deterministic runtime; preserve source-pixel geometry and request canvas — manifest-schema.md's page_request.json and manifest.json contracts.
-4. Execute the recorded image backend contract, including built-in first, valid result import, and permitted fallback events — manifest-schema.md's image_backend contract.
+4. Execute the recorded image backend contract, using editppt image generate/edit for the Oil Slide custom channel; record openai-compatible-api and stop on provider failure — manifest-schema.md's image_backend contract.
 5. Structural validation never waives object-source rules — page-decision-tree.md "Common Failure Mode: False Progress".
 
 Recovery: read any previous validation failure before editing. Verify reusable artifacts against the current source, page request/backend contract, manifest links, and imagegen-jobs.json provenance (paths/hashes); inspect their visual content where relevant. Reuse compliant artifacts and repair only failed or dependent parts. Rebuild from the inventory only when the source or object-source decisions are invalid. Never flip leftover validation to passed or return stale outputs without validating the current artifact set.
@@ -35,7 +35,7 @@ Execution:
 
 Required outputs: manifest.json, imagegen-jobs.json, page.pptx, preview.png, split_assets_contact.png, validation.json, page_result.json. Validation and page-result shapes are owned by manifest-schema.md; success requires top-level validation `passed: true` and the required outputs.
 
-Routine repairs and recorded backend fallbacks require no extra user confirmation. Respect runtime-required approvals; the parent owns the OCR confirmation exception. Do not retry the same failing tool with unchanged inputs and conditions. If a hard requirement remains blocked after applicable fallbacks, write validation.json with `passed: false` and the concrete cause/error, plus page_result.json referencing only artifacts that exist. Preserve progress; do not fabricate outputs, substitute an approximate page, or request an unconditional fresh reconstruction.
+Keep the configured image channel for all repairs. Respect runtime-required approvals; the parent owns the OCR confirmation exception. Do not retry the same failing tool with unchanged inputs and conditions. If a hard requirement remains blocked after applicable fallbacks, write validation.json with `passed: false` and the concrete cause/error, plus page_result.json referencing only artifacts that exist. Preserve progress; do not fabricate outputs, substitute an approximate page, or request an unconditional fresh reconstruction.
 
 Return only available artifact paths (omit missing artifacts on failure):
 page_manifest=`<absolute path>`

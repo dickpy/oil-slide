@@ -146,12 +146,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         argparse.Namespace(
             run=str(deck_path.parent),
             mode=args.image_backend,
-            tool_name=None,
-            tool_call=None,
             model=None,
-            fallback_command=None,
-            runtime_home=None,
-            input_context_policy=None,
         )
     )
 
@@ -160,18 +155,8 @@ def cmd_backend(args: argparse.Namespace) -> int:
     argv = [args.run]
     if args.mode:
         argv.extend(["--backend-id", args.mode])
-    if args.tool_name:
-        argv.extend(["--tool-name", args.tool_name])
-    if args.tool_call:
-        argv.extend(["--tool-call", args.tool_call])
     if args.model:
         argv.extend(["--model", args.model])
-    if args.fallback_command:
-        argv.extend(["--fallback-command", args.fallback_command])
-    if args.runtime_home:
-        argv.extend(["--runtime-home", args.runtime_home])
-    if args.input_context_policy:
-        argv.extend(["--input-context-policy", args.input_context_policy])
     return run_script("configure_image_backend.py", argv)
 
 
@@ -396,7 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
   - prepare creates a run directory and writes the selected image backend contract.
   - run manages deterministic workflow state, dispatch records, result records, and finalization.
   - page measures text geometry: hints reports text line boxes and font sizes from source ink.
-  - image is the Codex OAuth/OpenAI-compatible CLI fallback and processes image files.
+  - image is the configured Images API and processes image files.
   - formula renders LaTeX formulas into PPT image assets and manifest fragments.
 
 Examples:
@@ -440,8 +425,7 @@ unless --check-api is passed.
         description="""Check the local editppt environment.
 
 Doctor reports the CLI Python path, importable dependencies, config home/file,
-and CLI fallback readiness when --check-api is passed. It cannot detect the
-Agent-only image_gen.imagegen tool and does not perform a network API probe.
+and the configured Images API when --check-api is passed. This check is offline.
 """,
         formatter_class=HELP_FORMATTER,
         epilog="""Examples:
@@ -450,7 +434,7 @@ Agent-only image_gen.imagegen tool and does not perform a network API probe.
   editppt doctor --check-api
 """,
     )
-    doctor.add_argument("--check-api", action="store_true", help="Require Codex OAuth or OpenAI-compatible API credentials for the CLI fallback.")
+    doctor.add_argument("--check-api", action="store_true", help="Require an explicit image API root and model.")
     doctor.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
     doctor.add_argument("--timeout", type=int, help="Reserved timeout value for future network probes.")
     doctor.set_defaults(func=cmd_doctor)
@@ -460,12 +444,11 @@ Agent-only image_gen.imagegen tool and does not perform a network API probe.
         help="Write or update ~/.editppt/config.yaml.",
         description="""Configure API fallback values used by editppt image commands.
 
-Values are written to ~/.editppt/config.yaml. Environment variables still win at
-runtime. API keys are masked in command output.
+Settings in Oil Slide take precedence over environment variables and this legacy
+CLI configuration. API keys are masked in command output.
 """,
         formatter_class=HELP_FORMATTER,
         epilog="""Examples:
-  editppt config --api-key "your-api-key" --model gpt-image-2.5-sunburst
   editppt config --api-key "your-api-key" --base-url https://example.test/v1 --model openai/gpt-image-2.5-sunburst
   editppt config --clear-base-url
 """,
@@ -485,12 +468,12 @@ runtime. API keys are masked in command output.
 
 This command creates the run directory, copies inputs, writes deck/page manifests,
 extracts note metadata when applicable, and records the selected image backend
-contract. The standalone CLI default is editppt-image-cli.
+contract. The standalone CLI uses the configured Images API.
 """,
         formatter_class=HELP_FORMATTER,
         epilog="""Examples:
   editppt prepare slide.png
-  editppt prepare slide.png --image-backend builtin-imagegen
+  editppt prepare slide.png --image-backend openai-compatible-api
   editppt prepare deck.pdf --max-concurrent-pages 3
   editppt prepare a.png b.png --out-root output/image-to-editable-ppt
 """,
@@ -502,9 +485,9 @@ contract. The standalone CLI default is editppt-image-cli.
     prepare.add_argument("--max-concurrent-pages", type=int, metavar="N", help="Maximum concurrent page dispatch slots. Default: 6.")
     prepare.add_argument(
         "--image-backend",
-        choices=["builtin-imagegen", "editppt-image-cli"],
-        default="editppt-image-cli",
-        help="Run-level image backend contract. Defaults to editppt-image-cli; parent agents can select builtin-imagegen.",
+        choices=["openai-compatible-api", "editppt-image-cli"],
+        default="openai-compatible-api",
+        help="Run-level image backend contract. Uses the configured Images API.",
     )
     prepare.add_argument("--serial-local", action="store_true", help="Rebuild and validate one page at a time in the current agent.")
     prepare.add_argument("--no-text-hints", action="store_true", help="Skip per-page text hint generation after preparing pages.")
@@ -548,28 +531,23 @@ record dispatch/result events, and assemble the final deck.
         description="""Configure deck_manifest.json.image_backend and copy it into page requests.
 
 Normally editppt prepare records the unified editppt image CLI backend automatically.
-Use this when a parent Agent selects image_gen.imagegen or when forcing other backend metadata.
+Use this to migrate pending page requests to the configured image channel.
 """,
         formatter_class=HELP_FORMATTER,
         epilog="""Examples:
   editppt run backend <run>
-  editppt run backend <run> --mode builtin-imagegen
+  editppt run backend <run> --mode openai-compatible-api
   editppt run backend <run> --mode openai-compatible-api --model openai/gpt-image-2.5-sunburst
 """,
     )
     backend.add_argument("run", metavar="RUN", help="Run directory or deck_manifest.json path.")
     backend.add_argument(
         "--mode",
-        choices=["builtin-imagegen", "editppt-image-cli", "openai-compatible-api"],
-        default="editppt-image-cli",
+        choices=["openai-compatible-api", "editppt-image-cli"],
+        default="openai-compatible-api",
         help="Image backend mode. Defaults to the unified editppt image CLI contract.",
     )
-    backend.add_argument("--tool-name", metavar="NAME", help="Override the tool name for non-builtin contracts.")
-    backend.add_argument("--tool-call", metavar="CALL", help="Override the tool call for non-builtin contracts.")
     backend.add_argument("--model", metavar="MODEL", help="Image model label for API/CLI fallback.")
-    backend.add_argument("--fallback-command", metavar="CMD", help="Override the fallback command for non-builtin contracts.")
-    backend.add_argument("--runtime-home", metavar="DIR", help="Shared config home. Defaults to ~/.editppt.")
-    backend.add_argument("--input-context-policy", metavar="TEXT", help="Override the input policy for non-builtin contracts.")
     backend.set_defaults(func=cmd_backend)
 
     dispatch = run_sub.add_parser(
@@ -746,19 +724,15 @@ comparison image.
         help="Generate/edit images and process image assets.",
         description="""Unified image generation/editing and deterministic image-file handling.
 
-Use generate/edit for Codex OAuth first, with OpenAI-compatible API fallback
-when local Codex auth is unavailable. Use process-sheet for deterministic
+Use generate/edit with the configured Images API. Use process-sheet for deterministic
 asset-sheet splitting inside page directories.
 """,
         formatter_class=HELP_FORMATTER,
         epilog="""Backend selection:
-  Codex OAuth uses ~/.codex/auth.json or CODEX_AUTH_FILE.
-  API fallback uses ~/.editppt/config.yaml or OPENAI_API_KEY, OPENAI_BASE_URL,
-  and IMAGE_TO_EDITABLE_PPT_IMAGE_MODEL.
+  Open Oil Slide → 生图设置 to set your Base URL, model and optional API key.
+  CLI users can set OPENAI_BASE_URL, CODEX_PPT_IMAGE_MODEL and OPENAI_API_KEY.
 
 Setup:
-  codex login
-  editppt config --api-key "your-api-key" --model gpt-image-2.5-sunburst
   editppt config --api-key "your-api-key" --base-url https://example.test/v1 --model openai/gpt-image-2.5-sunburst
 
 Parameter surface:

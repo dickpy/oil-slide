@@ -18,7 +18,7 @@ jobs:
           node-version: "22"
       - name: Install Python dependencies
         run: |
-          pip install pillow python-pptx playwright
+          pip install pillow python-pptx playwright requests
           playwright install chromium
       - name: Check bundled Node image CLI syntax
         run: node --check oil-slide/scripts/oiloil-image.mjs

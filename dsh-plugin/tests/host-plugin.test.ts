@@ -105,11 +105,9 @@ describe("Cordis Host plugin registration & runtime wiring", () => {
     const doctorOut = (await doctorTool.execute({}, fakeExec)) as {
       checks: Array<{ id: string; label: string; status: string; detail: string }>;
     };
-    const tokenCheck = doctorOut.checks.find((c) => c.id === "token");
-    expect(tokenCheck?.label).toBe("Oil Slide 生图登录");
-    expect(tokenCheck?.status).toBe("ok");
-    expect(tokenCheck?.detail).toContain("OIL_TOKEN");
-    expect(tokenCheck?.detail).not.toContain("mock-secret-token");
+    const channelCheck = doctorOut.checks.find(c => c.id === "image-channel");
+    expect(channelCheck?.label).toBe("自定义生图渠道");
+    expect(channelCheck?.detail).not.toContain("mock-secret-token");
 
     await fiber.dispose();
   });

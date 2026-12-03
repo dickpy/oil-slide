@@ -2,7 +2,7 @@
   "name": "oil-slide",
   "version": "0.10.0",
   "private": true,
-  "description": "Oil Slide CLI: connect a local folder to the web studio, sign in, and generate images with Oil Slide credits.",
+  "description": "Oil Slide CLI with a user-configured image API and an optional web studio connector.",
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -10,14 +10,16 @@
   },
   "files": [
     "bin/",
-    "oil-slide/scripts/*.mjs"
+    "oil-slide/scripts/*.mjs",
+    "oil-slide/vendor/image-to-editable-ppt/cli/editppt/runtime/image_gen.py",
+    "oil-slide/vendor/image-to-editable-ppt/cli/editppt/runtime/runtime_env.py"
   ],
   "engines": {
     "node": ">=22"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/oil-oil/oil-slide.git"
+    "url": "https://github.com/dickpy/oil-slide.git"
   },
   "homepage": "https://slide.oiloil.org"
 }

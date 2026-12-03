@@ -145,3 +145,16 @@ export interface DoctorReport {
   skillDir: string;
   checks: DoctorCheck[];
 }
+
+export interface ImageChannelUpdate {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+}
+
+export interface ImageChannelSettings {
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+  fromEnv: boolean;
+}

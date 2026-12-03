@@ -9,9 +9,7 @@ from pathlib import Path
 
 
 DEFAULT_CONFIG_HOME = "~/.editppt"
-DEFAULT_CODEX_AUTH_FILE = "~/.codex/auth.json"
 CODEX_PPT_RUNTIME_HOME = "~/.codex-ppt-skill"
-DEFAULT_IMAGE_MODEL = "gpt-image-2.5-sunburst"
 ENV_FIELDS = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "IMAGE_TO_EDITABLE_PPT_IMAGE_MODEL", "PADDLE_OCR_TOKEN")
 PADDLE_TOKEN_APPLY_URL = "https://aistudio.baidu.com/account/accessToken"
 CODEX_PPT_ENV_MAP = {
@@ -95,22 +93,6 @@ def mask_secret(value):
     return f"{value[:4]}...{value[-4:]}"
 
 
-def codex_auth_file():
-    return Path(os.getenv("CODEX_AUTH_FILE", DEFAULT_CODEX_AUTH_FILE)).expanduser()
-
-
-def codex_oauth_ready():
-    path = codex_auth_file()
-    if not path.exists():
-        return False
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return False
-    tokens = data.get("tokens")
-    return isinstance(tokens, dict) and bool(str(tokens.get("access_token") or "").strip())
-
-
 def import_codex_ppt_values(values):
     codex_ppt_env = Path(os.getenv("CODEX_PPT_HOME", CODEX_PPT_RUNTIME_HOME)).expanduser() / ".env"
     source = parse_env_file(codex_ppt_env)
@@ -130,6 +112,9 @@ def config(args):
     import_path = None
     if args.import_codex_ppt:
         imported, import_path = import_codex_ppt_values(values)
+    if (args.clear_base_url or (args.base_url is not None and
+            args.base_url.strip().rstrip("/") != str(values.get("OPENAI_BASE_URL", "")).rstrip("/"))):
+        values.pop("OPENAI_API_KEY", None)
     if args.api_key:
         values["OPENAI_API_KEY"] = args.api_key
     if args.base_url is not None:
@@ -172,18 +157,16 @@ def collect_status(check_api=False):
     for key in ENV_FIELDS:
         if os.getenv(key):
             values[key] = os.environ[key]
-    imported_codex_ppt = False
-    if not values.get("OPENAI_API_KEY"):
-        imported_codex_ppt, _ = import_codex_ppt_values(values)
-
     dependencies = {
         module: current_python_has_module(module)
         for module in ("fitz", "PIL", "openai", "yaml", "numpy", "requests")
     }
-    api_key = values.get("OPENAI_API_KEY", "")
-    api_ready = bool(api_key)
-    codex_ready = codex_oauth_ready()
-    cli_fallback_ready = codex_ready or api_ready
+    from image_gen import read_channel
+    try:
+        url, model, api_key = read_channel()
+    except (OSError, ValueError, TypeError):
+        url, model, api_key = "", "", ""
+    cli_fallback_ready = bool(url and model)
     ok = all(dependencies.values()) and (cli_fallback_ready if check_api else True)
     return {
         "ok": ok,
@@ -193,30 +176,9 @@ def collect_status(check_api=False):
         "cli_python": sys.executable,
         "dependencies": dependencies,
         "config_keys": sorted(key for key in ENV_FIELDS if config_values.get(key)),
-        "api_fallback": {
-            "ready": api_ready,
-            "OPENAI_API_KEY": "set" if api_key else "unset",
-            "OPENAI_BASE_URL": values.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
-            "IMAGE_TO_EDITABLE_PPT_IMAGE_MODEL": values.get(
-                "IMAGE_TO_EDITABLE_PPT_IMAGE_MODEL",
-                DEFAULT_IMAGE_MODEL,
-            ),
-            "imported_codex_ppt": imported_codex_ppt,
-        },
-        "codex_oauth": {
-            "ready": codex_ready,
-            "auth_file": str(codex_auth_file()),
-        },
-        "agent_builtin_imagegen": {
-            "checked": False,
-            "ready": None,
-            "tool_name": "image_gen.imagegen",
-            "reason": "CLI doctor cannot detect Agent tool availability",
-        },
         "image_backend": {
-            "scope": "cli-fallback-only",
-            "ready": cli_fallback_ready,
-            "selection": "codex-oauth" if codex_ready else ("openai-compatible-api" if api_ready else "missing"),
+            "ready": cli_fallback_ready, "selection": "custom" if cli_fallback_ready else "missing",
+            "base_url": url, "model": model, "has_key": bool(api_key),
         },
         "text_hints": {
             "selection": "paddleocr-vl" if values.get("PADDLE_OCR_TOKEN") else "builtin-ink",
@@ -240,7 +202,7 @@ def collect_status(check_api=False):
             ),
         },
         "next": "no action needed" if ok else (
-            "configure CLI fallback with `codex login` or `editppt config --api-key <key>`"
+            "configure the image API in Oil Slide → 生图设置"
             if check_api and not cli_fallback_ready
             else cli_reinstall_hint().strip("`")
         ),
@@ -253,19 +215,8 @@ def doctor(args):
         print(json.dumps(status, ensure_ascii=False, indent=2))
         return 0 if status["ok"] else 1
 
-    api = status["api_fallback"]
-    codex = status["codex_oauth"]
-    builtin = status["agent_builtin_imagegen"]
     image_backend = status["image_backend"]
-    print(f"config home: {status['config_home']}")
-    print(f"cli python: {status['cli_python']}")
-    print(f"config file: {status['config_file']} ({'exists' if status['config_exists'] else 'missing'})")
-    print(f"OPENAI_API_KEY={'set (' + mask_secret(os.getenv('OPENAI_API_KEY', '')) + ')' if os.getenv('OPENAI_API_KEY') else api['OPENAI_API_KEY']}")
-    print(f"OPENAI_BASE_URL={api['OPENAI_BASE_URL']}")
-    print(f"IMAGE_TO_EDITABLE_PPT_IMAGE_MODEL={api['IMAGE_TO_EDITABLE_PPT_IMAGE_MODEL']}")
-    print(f"Codex OAuth={'ready' if codex['ready'] else 'missing'} ({codex['auth_file']})")
-    print(f"built-in image backend=not checked ({builtin['tool_name']} is an Agent tool unavailable to CLI doctor)")
-    print(f"CLI fallback image backend={image_backend['selection']}")
+    print(f"Image channel: {image_backend['selection']}, model={image_backend['model']}")
     hints = status["text_hints"]
     print(f"text hints={hints['selection']} (PADDLE_OCR_TOKEN {hints['paddle_token']})")
     print(
@@ -296,7 +247,7 @@ def doctor(args):
         if image_backend["ready"]:
             print("CLI fallback image backend check: configured (network probe not performed by doctor)")
         else:
-            print("CLI fallback image backend check: Codex OAuth and OPENAI_API_KEY are both missing")
+            print("CLI fallback image backend check: configure the image channel in Oil Slide → 生图设置")
     print(f"next: {status['next']}")
     return 0 if status["ok"] else 1
 
@@ -311,7 +262,7 @@ def main():
     doc.add_argument(
         "--check-api",
         action="store_true",
-        help="Require Codex OAuth or OpenAI-compatible API credentials for the CLI fallback.",
+        help="Require an explicit Images API endpoint and model.",
     )
     doc.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
     doc.add_argument("--timeout", type=int, default=30, help="Reserved timeout value for future network probes.")

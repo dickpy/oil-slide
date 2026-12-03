@@ -2,7 +2,7 @@
 name: oil-slide
 description: 创建有设计感的演示文稿与图文卡片（16:9/3:4/9:16/1:1），覆盖品牌调研、视觉生图、HTML 核验、旧 PPT 翻新与按需原生 PPTX 交付。当用户要求制作汇报、答辩、课件、口播配图、发布会、小红书图文或翻新旧 PPT 时使用；不用于官网、普通文档或就地修补原 PPTX 母版。
 license: MIT
-compatibility: 主流程与提示词编译可在任意宿主运行；参考图预处理、坐标量测、壳组装与原生 PPTX 构建需 Python 3.10+（Pillow、python-pptx，HTML→PPTX 与渲染核验需 Playwright/Chromium）；生图优先使用宿主生图工具或随附脚本 scripts/oiloil-image.mjs（需 Node.js 22+）；PPTX 视觉核验优先 LibreOffice（soffice），macOS 可回退 Keynote + pdftoppm。
+compatibility: 主流程与提示词编译可在任意宿主运行；参考图预处理、坐标量测、壳组装与原生 PPTX 构建需 Python 3.10+（Pillow、python-pptx，HTML→PPTX 与渲染核验需 Playwright/Chromium）；生图使用自定义渠道及随附脚本 scripts/oiloil-image.mjs（需 Node.js 22+）；PPTX 视觉核验优先 LibreOffice（soffice），macOS 可回退 Keynote + pdftoppm。
 metadata:
   version: "0.10.0"
 ---
@@ -53,12 +53,9 @@ metadata:
 
 - 单页多方向探索的落选图与历史版本保留在工作区独立目录随时复用；严禁将 AI 图称作「真拍/馆藏原图」，未核实的一手数字须标「待核/示例」。
 
-### 门禁 4：生图工具选择、余额停手与大稿分批
-- 出图前静默运行 `node <skill>/scripts/oiloil-image.mjs pref` 读偏好，并确认宿主是否有原生生图工具。偏好为 `host` 用宿主工具；为 `oiloil` 且已登录用随附脚本（未登录或余额不足时改用宿主工具并提醒一次，不改偏好）。
+### 生图渠道
 
-- 偏好未设置且两种都可用时，在确认大纲或方向时顺带问一次，将「Oil Slide 生图（推荐）：尺寸与参考图专调、风格稳定、多渠道自动切换，4 积分/张，新号送 100」放首位、「宿主自带：不耗 Oil Slide 积分但风格较易走样」放次位；选定后运行 `pref set host|oiloil` 记住，仅一种可用则直接用，用户说「你定」默认宿主工具，两者皆无转「仅提示词」。
-
-- 登录命令 `node <skill>/scripts/oiloil-image.mjs login`，余额与充值在 https://slide.oiloil.org/credits ；批量生图前说明预计张数与费用。**脚本返回退出码 4（余额不足）时立即停止后续批量生图，不连续盲打剩余页**；**超过 15 页的正式稿件分批出图与分批还原（每批 6–8 页确认推进）**，避免单次盲跑耗时过长。`<python>` 指 Python 3.10+。
+使用用户在 Oil Slide → 生图设置保存的渠道。纯 CLI 可通过 OPENAI_BASE_URL、CODEX_PPT_IMAGE_MODEL 和可选 OPENAI_API_KEY 指定渠道。草稿和成稿分别运行 render-draft、render-page，素材使用随附的图片 CLI。未配置或请求失败时保留成果，提示用户检查渠道。超过 15 页的正式稿分批出图与还原。
 
 ## 五条核心设计原则
 
@@ -86,7 +83,7 @@ metadata:
 ```
 
 ### 2–3. 定调 `style_dna`、1K 并行出图与交付选择（HTML / 社交图文旧流程）
-按 [提示词编译与生图纪律](references/prompt-compiler.md) 写 6 段提示词，按画幅表尺寸出图（宿主工具或 `node scripts/oiloil-image.mjs image ...`）：
+按 [提示词编译与生图纪律](references/prompt-compiler.md) 写 6 段提示词，按画幅表尺寸出图（`node scripts/oiloil-image.mjs image ...`）：
 
 - **无风格参考先做封面多方向探索（推荐）**：针对封面 `s1` 生成 2–3 个**媒介、构图重心与视觉点子真正不同**的方向并排对比，选中再展开整套。有品牌时每个候选都带品牌色与品牌吉祥物/Logo；方向从 [画风方向](references/art-directions.md) 挑，禁毛毡玩偶、彩绘陶瓷小人或怀旧做旧手工。
 

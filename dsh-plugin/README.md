@@ -30,7 +30,7 @@ dsh plugin --profile web add "github:dickpy/oil-slide#path:/dsh-plugin"
   - **Live HTML Canvas (`幻灯片`)**: Scaled 1920×1080 (and portrait 3:4) deck preview with inlined local assets, lazy-mounted bottom thumbnail strip, split-curtain / full-page draft comparison, and fullscreen presentation mode.
   - **One-click Export**: Download offline single-file standalone `.html` (with interactive slide navigation intact) or compile & open native editable `.pptx`.
 - **Host tools**:
-  - `oil_slide_doctor`: Checks Python 3.10+, Pillow, `python-pptx`, Playwright/Chromium, `oil-slide` scripts, and Oil Slide image login status.
+  - `oil_slide_doctor`: Checks Python 3.10+, Pillow, `python-pptx`, Playwright/Chromium, `oil-slide` scripts, and custom image provider configuration.
   - `oil_slide_compile_pptx`: Compiles `web/index.html` into an editable `.pptx` via `scripts/html_to_pptx.py --audit` (with optional background job execution).
   - `oil_slide_open_preview`: Expands and refreshes the right-sidebar panel on the `reference` or `canvas` tab.
 
@@ -38,15 +38,9 @@ dsh plugin --profile web add "github:dickpy/oil-slide#path:/dsh-plugin"
 
 Ask the DSH agent to create a PowerPoint with the Oil Slide skill. Once the agent creates the outline, the panel lets you choose the sample slide and 1–3 design images, then request the next step from the same conversation. The selected image becomes the exact final image for that slide. The original image PPTX is available first; optional conversion uses the pinned `editppt` skill with native object and page validation. Both PPTX files remain separately accessible through the DSH file viewer. Workflow buttons submit the requested step to the active DSH conversation. If its composer already contains text or attachments, the request is copied instead, without overwriting your draft. See the [workflow](../oil-slide/references/staged-pptx.md) for requirements.
 
-## Image Sign-In & Credits
+## Image API settings
 
-Optional if your host already provides an image generation tool. To use the bundled Oil Slide image CLI:
-
-```bash
-node <skill>/scripts/oiloil-image.mjs login
-```
-
-Credentials are stored in `oil-slide/config.json` under your platform config directory (`$XDG_CONFIG_HOME` / `~/.config` / `%APPDATA%`). `OIL_SLIDE_TOKEN` and `OIL_TOKEN` environment overrides are also supported. Image generation uses **Oil Slide credits** — [check your balance or top up](https://slide.oiloil.org/credits?utm_source=github&utm_medium=readme).
+Open **Oil Slide → Image API settings (生图设置)** in the sidebar, including in an empty workspace. Enter the provider's Base URL (including its API prefix), exact model name and optional API key. The channel must support OpenAI-compatible image generation and multipart image edits. Samples, final slides and reconstruction assets share the channel. Requests use the provider's billing. The saved secret stays on the DSH host. Install Pillow and requests in the Python environment used for rendering.
 
 ## Development
 

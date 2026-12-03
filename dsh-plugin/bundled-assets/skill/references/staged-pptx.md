@@ -20,13 +20,7 @@ Show the actual outline with each page's title/content, ask for corrections, and
 
 Generate the approved count for **the same slide**, with the same approved content and canvas. Differ in palette (within brand guidelines), composition, art direction, or typography system. For inspiration see `art-directions.md` and `../vendor/codex-ppt/styles/`; do not force a single design template. Write each style specification to a short file recording palette, type hierarchy, illustration material, grid/margins and density. Bring necessary brand and source assets as reference inputs; never repaint an official logo or change factual labels.
 
-For a GPT Image-capable host, generate the image in the host then import it:
-
-```bash
-"${W[@]}" add-draft --number 1 --style style-a.txt --image /path/to/draft-a.png
-```
-
-For the bundled Codex PPT provider CLI, install `python3 -m pip install -r <skill>/vendor/codex-ppt/requirements.txt` inside the selected environment. Use `OPENAI_API_KEY` and optionally `OPENAI_BASE_URL` and `CODEX_PPT_IMAGE_MODEL` with credentials configured outside the deck. By default the wrapper requests `gpt-image-2`; `--model` and `--size` support an explicitly configured compatible deployment. Only send task-local assets to a user-approved configured provider. Each additional local `--ref assets/brand/brand-ref.png` is passed as an image input, not just named in the prompt.
+Use the DSH sidebar’s **生图设置** to configure the API base URL, model alias and optional API key. Standalone installs can instead set OPENAI_BASE_URL and CODEX_PPT_IMAGE_MODEL with an optional OPENAI_API_KEY. The saved channel takes precedence. Install Pillow and requests in the active Python. Additional local `--ref` inputs are sent as reference images. If configuration is missing or the channel fails, stop generation and keep recorded pages.
 
 ```bash
 "${W[@]}" render-draft --number 1 --style style-a.txt
@@ -40,11 +34,11 @@ Show the normalized `assets/explore/design-XX.png` images, not just text descrip
 
 ## 3. Image-only final first
 
-The approved sample is copied byte-for-byte as the final for its original page. Do not redraw it. Use that sample as actual image reference 1 on every other page, with the locked style rules. Change the layout to match the content rather than cloning the sample. Preserve the facts, numbers and source figures. `page-prompt` returns the complete prompt and the on-disk reference path for a host image tool. For the API path, `render-page` sends the reference as an actual input and records the page. The image model can still drift page to page: review visual consistency and text before export and redo only mismatches. On a provider failure keep already recorded pages and resume missing pages. Do not silently switch provider, model, or to a non-reference generation.
+The approved sample is copied byte-for-byte as the final for its original page. Do not redraw it. Use that sample as actual image reference 1 on every other page, with the locked style rules. Change the layout to match the content rather than cloning the sample. Preserve the facts, numbers and source figures. `page-prompt` returns the complete prompt and the on-disk reference path for inspection. For the API path, `render-page` sends the reference as an actual input and records the page. The image model can still drift page to page: review visual consistency and text before export and redo only mismatches. On a provider failure keep already recorded pages and resume missing pages. Do not silently switch provider, model, or to a non-reference generation.
 
 ```bash
 "${W[@]}" page-prompt --number 1
-"${W[@]}" add-page --number 1 --image /path/to/page-1.png   # host-generated path
+"${W[@]}" add-page --number 1 --image /path/to/page-1.png   # optional import of an existing user-provided image
 # or: "${W[@]}" render-page --number 1
 "${W[@]}" export-images
 ```
@@ -59,7 +53,7 @@ On explicit request after reviewing the image deck, record the approval. Read th
 "${W[@]}" approve-images
 pipx install --force --editable <skill>/vendor/image-to-editable-ppt/cli
 editppt doctor
-"${W[@]}" editable-prepare --backend builtin-imagegen  # omit backend if using the CLI provider
+"${W[@]}" editable-prepare
 editppt run next /path/to/deck/editable-run --json
 ```
 

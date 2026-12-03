@@ -50,9 +50,9 @@ editppt image edit --help
 editppt formula render-latex --help
 ```
 
-`editppt image` is the CLI fallback layer. Within that layer it automatically chooses Codex OAuth first, then OpenAI-compatible API credentials from `~/.editppt/config.yaml` or environment variables if OAuth is unavailable. See `manifest-schema.md` for the run/page backend field contract. `editppt doctor` checks CLI backend readiness; it cannot discover whether an agent runtime exposes the built-in tool.
+Use Oil Slide → 生图设置 to select the image API root, model alias and optional key. The same channel handles every generation and edit. To test configuration without generating an image, use `editppt doctor --check-api`.
 
-Public `editppt image generate/edit` parameters are intentionally narrow. Required request inputs are `--prompt` or `--prompt-file`, plus at least one `--image` for `edit`. CLI fallback calls should pass an explicit `--out`. Retained useful controls are `--model` (requested model; default `gpt-image-2.5-sunburst`, also accepts `gpt-image-2.5-flare`), `--size` (default `auto`), `--quality` (default `auto`; `xhigh` and `max` require either GPT Image 2.5 model), `--force`, `--dry-run`, `--timeout`, and edit-only `--mask`. The CLI does not pass any other image API options.
+Pass `--prompt` or `--prompt-file` and an explicit `--out`. For edits, pass every input via `--image` and an optional `--mask`. Size and quality must be supported by the provider.
 
 ## Skill Script Commands
 
@@ -110,7 +110,7 @@ editppt config --paddle-ocr-token "<token>"
 ```bash
 editppt prepare input.png
 editppt prepare input.pdf
-editppt prepare input.png --image-backend builtin-imagegen
+editppt prepare input.png --image-backend openai-compatible-api
 ```
 
 Purpose: normalize a single image, multiple images, a PDF, or an image-based PPTX into a run directory and generate `deck_manifest.json`, `page_jobs.json`, `notes_manifest.json`, plus per-page `pages/page_NNN/source.png`, `page_request.json`, and text hints. `--image-backend` records the requested run/page contract; selection policy lives in `SKILL.md` subsection "Image Backend Selection".
@@ -199,7 +199,7 @@ Purpose: detect the text lines on one page's `source.png` and write `text_hints.
 
 ## Image Backend Commands
 
-The commands below are the CLI image-generation surface; `image_gen.imagegen` is an agent tool and has no `editppt` subcommand. See `manifest-schema.md` for the backend field contract.
+Use the configured image API for the following commands.
 
 Generate a new image:
 
@@ -225,7 +225,7 @@ editppt image edit \
 
 When multiple fallback image outputs are required, run `editppt image generate` or `editppt image edit` calls serially. For foreground icons and small visual objects, prefer one sparse asset sheet with generous spacing; create a second sheet only when one sheet cannot fit the required objects cleanly.
 
-These commands select Codex OAuth first, then a configured OpenAI-compatible API fallback. In a network-restricted runtime, request approval before the call and state that only task-local prompts plus required page images/masks/references are uploaded for the current conversion.
+These commands call the configured Images API directly. In a network-restricted runtime, request approval before the call and state that only task-local prompts plus required page images/masks/references are uploaded for the current conversion.
 
 ## Asset Processing Commands
 
@@ -237,7 +237,7 @@ editppt image import pages/page_001 \
   --source-image /tmp/generated.png \
   --dest assets/icon-sheet.png \
   --role asset_sheet \
-  --backend builtin-imagegen
+  --backend openai-compatible-api
 ```
 
 `--source-image` must be an existing, readable local image. `--backend` records the actual producer and is required; `--fallback-reason` is accepted only when it is consistent with the page's backend contract. Field values and provenance rules live in `manifest-schema.md`.

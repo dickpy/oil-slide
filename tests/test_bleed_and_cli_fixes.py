@@ -1,4 +1,4 @@
-"""Regression tests for bleed_edges, floating-bleed-cutout, verify_deck --slides carry-over, and oiloil-image.mjs retry."""
+"""Regression tests for bleed_edges, floating-bleed-cutout, verify_deck --slides carry-over, and custom image channel routing."""
 from __future__ import annotations
 
 import base64
@@ -359,141 +359,67 @@ class TestBleedEdgeAndCliFixes(unittest.TestCase):
                 self.assertEqual(cim.format, "WEBP")
                 self.assertEqual(cim.mode, "RGBA")
 
-    def test_oiloil_image_retries_once_on_confirmed_unbilled_504_and_never_on_402_or_500(self):
+    def test_image_and_edit_commands_use_saved_channel_only(self):
         buf = io.BytesIO()
-        Image.new("RGB", (64, 64), (58, 131, 239)).save(buf, format="PNG")
-        png_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        Image.new("RGB", (64, 64), "navy").save(buf, format="PNG")
+        fixture = buf.getvalue()
+        calls = []
 
-        state: dict[str, object] = {"mode": "504_then_ok", "calls": [], "keys": []}
-
-        class _Handler(http.server.BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length") or "0")
-                _ = self.rfile.read(length)
-                keys = state["keys"]
-                assert isinstance(keys, list)
-                keys.append(self.headers.get("Idempotency-Key"))
-                calls = state["calls"]
-                assert isinstance(calls, list)
-                calls.append(len(calls) + 1)
-                mode = state["mode"]
-                if mode == "504_then_ok" and len(calls) == 1:
-                    body = json.dumps({"request_id": "req_a1b2c3", "error": {"code": "timeout"}}).encode("utf-8")
-                    self.send_response(504)
-                elif mode == "429_then_ok" and len(calls) == 1:
-                    body = json.dumps({"request_id": "req_r429", "error": {"code": "rate_limit_exceeded"}}).encode("utf-8")
-                    self.send_response(429)
-                elif mode in ("504_then_ok", "429_then_ok"):
-                    body = json.dumps(
-                        {
-                            "image": {"mime_type": "image/png", "data": png_b64},
-                            "usage": {"credits": 4, "balance": 96},
-                        }
-                    ).encode("utf-8")
-                    self.send_response(200)
-                elif mode == "402":
-                    body = json.dumps({"error": {"code": "insufficient_credits"}}).encode("utf-8")
-                    self.send_response(402)
-                elif mode == "503_unavailable":
-                    body = json.dumps({"request_id": "req_u503", "error": {"code": "unavailable"}}).encode("utf-8")
-                    self.send_response(503)
-                else:
-                    body = b"internal error"
-                    self.send_response(500)
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                calls.append((self.path, self.headers.get("Authorization"), raw))
+                if self.path.startswith("/broken/"):
+                    self.send_error(503)
+                    return
+                body = json.dumps({"data": [{"b64_json": base64.b64encode(fixture).decode()}]}).encode()
+                self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
-            def log_message(self, fmt: str, *args: object) -> None:
+            def log_message(self, *_):
                 pass
 
-        server = socketserver.TCPServer(("127.0.0.1", 0), _Handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with tempfile.TemporaryDirectory() as td:
-                env = {
-                    **os.environ,
-                    "OIL_SLIDE_TOKEN": "test-token",
-                    "OIL_IMAGE_API": f"http://127.0.0.1:{port}",
-                }
-                # Case 1: Confirmed unbilled 504 -> retries once with a fresh idempotency key and succeeds
-                out1 = Path(td) / "ok.png"
-                r1 = subprocess.run(
-                    ["node", str(SCRIPTS_DIR / "oiloil-image.mjs"), "image", "test prompt", "--out", str(out1)],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                )
-                self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-                self.assertTrue(out1.is_file())
-                self.assertEqual(len(state["calls"]), 2)
-                self.assertNotEqual(state["keys"][0], state["keys"][1])
-
-                # Case 2: 402 insufficient credits -> exit 4, zero retries
-                state["mode"] = "402"
-                state["calls"] = []
-                state["keys"] = []
-                r2 = subprocess.run(
-                    ["node", str(SCRIPTS_DIR / "oiloil-image.mjs"), "image", "test prompt", "--out", str(Path(td) / "no.png")],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                self.assertEqual(r2.returncode, 4, r2.stdout + r2.stderr)
-                self.assertEqual(len(state["calls"]), 1)
-
-                # Case 3: Ambiguous 500 -> exit 7, zero retries (safety invariant)
-                state["mode"] = "500"
-                state["calls"] = []
-                state["keys"] = []
-                r3 = subprocess.run(
-                    ["node", str(SCRIPTS_DIR / "oiloil-image.mjs"), "image", "test prompt", "--out", str(Path(td) / "err.png")],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                self.assertEqual(r3.returncode, 7, r3.stdout + r3.stderr)
-                self.assertEqual(len(state["calls"]), 1)
-
-                # Case 4: Confirmed unbilled 429 rate_limit_exceeded -> retries once with fresh key
-                state["mode"] = "429_then_ok"
-                state["calls"] = []
-                state["keys"] = []
-                out4 = Path(td) / "ok429.png"
-                r4 = subprocess.run(
-                    ["node", str(SCRIPTS_DIR / "oiloil-image.mjs"), "image", "test prompt", "--out", str(out4)],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                )
-                self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
-                self.assertTrue(out4.is_file())
-                self.assertEqual(len(state["calls"]), 2)
-                self.assertNotEqual(state["keys"][0], state["keys"][1])
-
-                # Case 5: 503 unavailable (unknownOutcome in image-wallet.ts) -> NEVER retries
-                state["mode"] = "503_unavailable"
-                state["calls"] = []
-                state["keys"] = []
-                r5 = subprocess.run(
-                    ["node", str(SCRIPTS_DIR / "oiloil-image.mjs"), "image", "test prompt", "--out", str(Path(td) / "err503.png")],
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                self.assertNotEqual(r5.returncode, 0, r5.stdout + r5.stderr)
-                self.assertEqual(len(state["calls"]), 1)
-        finally:
+        with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server, tempfile.TemporaryDirectory() as td:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            root = f"http://127.0.0.1:{server.server_port}"
+            cfg = Path(td) / "oil-slide/image-channel.json"
+            cfg.parent.mkdir()
+            env = dict(os.environ, XDG_CONFIG_HOME=td, APPDATA=td, OIL_SLIDE_PYTHON=sys.executable,
+                       OPENAI_BASE_URL=root + "/ignored", CODEX_PPT_IMAGE_MODEL="wrong-model",
+                       OPENAI_API_KEY="wrong-key", OIL_IMAGE_API=root + "/oil", OIL_SLIDE_TOKEN="old-token",
+                       NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+            def configure(url):
+                cfg.write_text(json.dumps({"baseUrl": url, "model": "my-image-alias", "apiKey": "channel-key"}))
+            entry = [sys.executable, str(REPO_ROOT / "oil-slide/vendor/image-to-editable-ppt/cli/editppt/runtime/image_gen.py")]
+            cli = ["node", str(SCRIPTS_DIR / "oiloil-image.mjs"), "image"]
+            def run(args):
+                return subprocess.run(args, env=env, text=True, capture_output=True, timeout=20)
+            configure(root + "/v1")
+            out = Path(td) / "sample.png"
+            result = run([*cli, "Sample", "--out", str(out)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(out.read_bytes(), fixture)
+            edit = run([*entry, "edit", "--prompt", "Match style", "--image", str(out), "--out", str(Path(td) / "edit.png")])
+            self.assertEqual(edit.returncode, 0, edit.stderr)
+            self.assertEqual([call[0] for call in calls], ["/v1/images/generations", "/v1/images/edits"])
+            self.assertEqual([call[1] for call in calls], ["Bearer channel-key"] * 2)
+            self.assertEqual(json.loads(calls[0][2])["model"], "my-image-alias")
+            self.assertIn(b"my-image-alias", calls[1][2])
+            self.assertIn(fixture, calls[1][2])
+            configure(root + "/broken")
+            failed = run([*cli, "Retry", "--out", str(Path(td) / "failed.png")])
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("503", failed.stderr)
+            self.assertNotIn("channel-key", failed.stderr)
+            cfg.unlink()
+            env.pop("OPENAI_BASE_URL")
+            self.assertNotEqual(run([*cli, "Missing config"]).returncode, 0)
+            self.assertEqual(len(calls), 3)
             server.shutdown()
-            server.server_close()
 
 
 if __name__ == "__main__":

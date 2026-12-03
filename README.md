@@ -61,7 +61,7 @@ dsh plugin --profile web add "github:dickpy/oil-slide#path:/dsh-plugin"
 - 说清主题和场合，它会先问两三个问题、给出大纲和三个截然不同的画风方向，选一个再出整套。
 - 画幅可选横版 16:9、竖版 3:4（小红书图文）、竖屏 9:16 和方形 1:1。
 - 只想发图文就直接下载整套图片；要改字就还原成可编辑幻灯片，再导出 PPTX 或网页。
-- 积分和 Skill、dsh 插件共用一个账号，支持支付宝、微信和银行卡充值。
+- 上游网页工作台使用 Oil 账号计费。本 fork 的本地 Skill 和 DSH 插件直接使用你配置的生图渠道。
 
 ## 分阶段生成与双 PPTX 下载
 
@@ -93,25 +93,11 @@ Agent Skill 与 DSH 插件支持新的 PPTX 路径：确认逐页大纲及样稿
 
 完整规则见 [`oil-slide/SKILL.md`](oil-slide/SKILL.md)，画风怎么选见 [`references/art-directions.md`](oil-slide/references/art-directions.md)。
 
-## 生图与积分
+## 配置生图 API
 
-用哪个生图工具由你决定。Agent 自带生图工具时，第一次出图前它会问你一次：
+打开 DSH 右侧 **Oil Slide → 生图设置**，填写渠道的 API 根地址（含版本路径，例如 `https://gateway.example.com/v1`）、完整模型名及可选 API Key。模型名可使用网关部署别名。渠道需同时支持 `POST /images/generations` 和支持上传参考图的 `POST /images/edits`。
 
-- **Oil Slide 生图（推荐）**：专为这个 Skill 调过尺寸和参考图，整套画风和角色更稳定，服务端会在多条生图渠道之间自动切换，更不容易失败。每张 4 积分，新账号送 100 积分。
-- **Agent 自带的生图工具**：不花 Oil Slide 积分，但各家对尺寸和参考图的支持不一样，整套更容易走样。
-
-选过就记住，随时可以改。
-
-用 Oil Slide 生图需要 Node.js 22+，先登录账号：
-
-```bash
-node oil-slide/scripts/oiloil-image.mjs login     # 登录
-node oil-slide/scripts/oiloil-image.mjs balance   # 查看余额
-node oil-slide/scripts/oiloil-image.mjs pref set host     # 以后固定用 Agent 自带的生图工具
-node oil-slide/scripts/oiloil-image.mjs pref set oiloil   # 以后固定用 Oil Slide 生图
-```
-
-生图消耗 Oil Slide 积分（每张图 4 积分），新账号送 100 积分，和网页版共用一个账号。[查看余额或充值](https://slide.oiloil.org/credits?utm_source=github&utm_medium=readme)
+保存后，样稿、其他成稿页和可编辑转换的素材均由该渠道生图，费用按渠道结算。更换接口地址时重新填写密钥。生图依赖 Python 3.10+、Pillow 和 requests。独立 Skill 也可设置 `OPENAI_BASE_URL`、`CODEX_PPT_IMAGE_MODEL`、`OPENAI_API_KEY`，本机保存的渠道优先。
 
 ## 连接工作区（网页版与 MCP）
 
@@ -154,7 +140,7 @@ npx -y github:oil-oil/oil-slide connect .
 | LibreOffice 或 macOS Keynote + `pdftoppm` | 只在需要逐页核对 PPTX 效果时需要 |
 
 ```bash
-pip install python-pptx pillow playwright
+pip install python-pptx pillow requests playwright
 playwright install chromium
 ```
 

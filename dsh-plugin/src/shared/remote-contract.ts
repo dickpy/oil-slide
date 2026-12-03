@@ -2,6 +2,8 @@ import type { InvocationDescriptor } from "@deepseek-ai/dsh-typert-protocol";
 import type { z } from "zod";
 
 import {
+  imageChannelSettingsSchema,
+  imageChannelUpdateSchema,
   brandAssetsResultSchema,
   compileDeckPptxRequestSchema,
   compileDeckPptxResultSchema,
@@ -57,6 +59,8 @@ function invocation(
 }
 
 export const OIL_SLIDE_INVOCATIONS: readonly InvocationDescriptor[] = [
+  invocation("getImageChannel", emptyRequestSchema, imageChannelSettingsSchema),
+  invocation("saveImageChannel", imageChannelUpdateSchema, imageChannelSettingsSchema),
   invocation("getBrandAssets", emptyRequestSchema, brandAssetsResultSchema),
   invocation("scanDecks", scanDecksRequestSchema, scanDecksResultSchema),
   invocation("getDeckHtmlPreview", deckHtmlPreviewRequestSchema, deckHtmlPreviewResultSchema),
