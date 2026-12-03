@@ -25,17 +25,14 @@ DSH's native update dialog. [DSH plugin index guide](https://github.com/deepseek
 
 ### From a terminal or the manual install field
 
-For Web / CLI, install the current verified version with this command. Replace
-`web` with the profile that already contains the plugin when upgrading.
+Use the [current pinned install command](https://github.com/dickpy/oil-slide#安装).
+For the desktop install dialog, paste only the quoted `git+https://…` package spec.
+For Web / CLI, use the same profile that already contains Oil Slide.
 
-```bash
-dsh plugin --profile web add "git+https://github.com/dickpy/oil-slide.git#da7a4a35d5b6a514407f2813cae012f187f6c0ed&path:/dsh-plugin"
-```
-
-In the desktop plugin install dialog, paste only the `git+https://…` spec
-inside the quotes. Enable Oil Slide if prompted. Restart the Harness host
-when DSH asks for it. This also refreshes the settings routes on hosts still
-serving a 404 from `/api/oilSlide/getImageChannels`.
+If version `0.2.1` is already enabled and image settings returns a 404, exit
+the desktop app from the system tray on Windows or press `⌘Q` on macOS, then
+open it again. Version `0.2.2` restores the missing settings routes during a
+hot upgrade from older releases.
 
 ### Upgrading an existing installation
 
@@ -43,7 +40,7 @@ serving a 404 from `/api/oilSlide/getImageChannels`.
   Discover when the index offers a newer compatible version.
 - **Installed with the older `github:dickpy/oil-slide#path:/dsh-plugin` address**.
   Reinstall over the existing package in the same profile with the pinned
-  command above. This records the exact commit DSH can return to during a
+  command on the project homepage. This records the exact commit DSH can return to during a
   future update. Image channels are stored separately on the DSH host and
   are retained by the upgrade.
 - **Discover or the Git update action is unavailable**. Use the pinned
