@@ -97,7 +97,7 @@ metadata:
     ```text
     <python> scripts/export_images.py --deck . --ratio 3:4 --json
     ```
-  - **「还原成可编辑网页 / PPTX」**（`16:9` 默认推荐，`3:4` 等竖屏仅在用户要求可编辑或二创时进入）：进入步骤 4–6；之后随时可从同一批设计稿启动还原。
+  - **「还原成可编辑网页 / PPTX」**（`16:9` 默认推荐，`3:4` 等竖屏仅在用户要求可编辑或二创时进入）：有可用无头浏览器时进入步骤 4–6；若宿主实测无法启动无头 Chromium，直接走 `html_to_pptx.py --from-manifest` 无浏览器直出原生 `.pptx` 回退路径（保留阶段一素材，详见 [HTML 还原与原生 PPTX 交付](references/restore-and-pptx.md)）。之后随时可从同一批设计稿启动还原。
 
 ### 4. 逐页看清原图、像素量测与四路素材路由
 写 HTML 前**必须先逐张分批看清 `s1..sN.png` 原图**（禁看 2×2 缩略图盲写），再运行 `measure_slide_layout.py`（`<0.5s`）量出底色与画布像素坐标，按四路路由准备素材（详见 [HTML 还原与原生 PPTX 交付](references/restore-and-pptx.md)）：
@@ -112,7 +112,7 @@ metadata:
 - **裁切边界与出血贴边硬约束**：纯色画布优先用不透明裁切（`crop_asset.py --remove-bg none`，需柔边时加 `--fade-edge ... --matte-bg "#HEX"` 防 PPTX 阴影色边），裁切前去净参考线与残字；原图触及画布边缘被截断的主体素材，必须用 `top:0`/`bottom:0`/`left:0`/`right:0` 贴死对应画布边或收进显式相框，禁止悬浮露出硬切刀口。
 
 ### 5–6. 多文件分片组装 HTML、核验与按需原生 `.pptx`
-**推荐先按页拆分为多文件，再由 `deck_shell.py` 确定性合并为 `web/index.html`**（避免长输出截断，并自动做 `.slide[data-slide="N"]` CSS 作用域隔离）：
+**推荐先按页拆分为多文件，再由 `deck_shell.py` 确定性合并为 `web/index.html`**（避免长输出截断，并自动做 `.slide[data-slide="N"]` CSS 作用域隔离）；若宿主实测无法启动无头 Chromium，改走 `html_to_pptx.py --from-manifest` 无浏览器直出原生 `.pptx` 回退路径（保留阶段一素材，详见 [HTML 还原与原生 PPTX 交付](references/restore-and-pptx.md)）：
 
 1. 写 `web/theme.json`（锁定 `title`、`ratio`、`font_style`、`bg`、`bg_image`、`ink`、`accent`、`motion` 与跨页共享的 `global_css`）；
 

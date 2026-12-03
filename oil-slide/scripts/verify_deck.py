@@ -36,7 +36,83 @@ import crop_asset as ca
 import measure_slide_layout as msl
 
 
-def find_chrome_binary() -> str | None:
+def _load_sibling_module(module_stem: str) -> Any | None:
+    cand_res = (Path(__file__).resolve().parent / f"{module_stem}.py").resolve()
+    private_name = f"_oil_slide_{module_stem.lstrip('_')}"
+    for mod_name in (private_name, module_stem):
+        mod = sys.modules.get(mod_name)
+        mod_file = getattr(mod, "__file__", None) if mod is not None else None
+        if mod_file:
+            try:
+                if Path(mod_file).resolve() == cand_res:
+                    return mod
+            except OSError:
+                pass
+    if not os.path.isfile(cand_res):
+        return None
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(private_name, cand_res)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[private_name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _load_runtime_utils() -> Any | None:
+    return _load_sibling_module("_runtime_utils")
+
+
+def _configure_utf8_stdio() -> None:
+    ru = _load_runtime_utils()
+    if ru is not None:
+        ru.configure_utf8_stdio()
+        return
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            try:
+                if not stream.isatty() and hasattr(stream, "reconfigure"):
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def _launch_chromium(
+    playwright_obj: Any,
+    *,
+    headless: bool = True,
+    args: list[str] | None = None,
+    executable_path: str | None = None,
+    discover_system: bool = False,
+) -> Any:
+    ru = _load_runtime_utils()
+    if ru is not None:
+        return ru.launch_chromium(
+            playwright_obj,
+            headless=headless,
+            args=args,
+            executable_path=executable_path,
+            discover_system=discover_system,
+        )
+    launch_kwargs: dict[str, Any] = {"headless": headless}
+    if args is not None:
+        launch_kwargs["args"] = list(args)
+    if executable_path:
+        launch_kwargs["executable_path"] = executable_path
+    return playwright_obj.chromium.launch(**launch_kwargs)
+
+
+def find_chrome_binary(explicit: str | None = None) -> str | None:
+    ru = _load_runtime_utils()
+    if ru is not None:
+        return ru.find_chrome_binary(explicit)
+    if explicit and Path(explicit).is_file():
+        return explicit
     env_bin = os.environ.get("CHROME_BIN") or os.environ.get("CHROMIUM_BIN")
     if env_bin and Path(env_bin).is_file():
         return env_bin
@@ -672,19 +748,19 @@ def capture_html_slides(
     results: list[dict[str, Any]] = []
     try:
         with sync_playwright() as p:
-            launch_kwargs: dict[str, Any] = {
-                "headless": True,
-                "args": [
+            browser = _launch_chromium(
+                p,
+                headless=True,
+                args=[
                     "--no-sandbox",
                     "--disable-gpu-sandbox",
                     "--disable-dev-shm-usage",
                     "--headless=new",
                     "--hide-scrollbars",
                 ],
-            }
-            if chrome_bin:
-                launch_kwargs["executable_path"] = chrome_bin
-            browser = p.chromium.launch(**launch_kwargs)
+                executable_path=chrome_bin,
+                discover_system=False,
+            )
             context = browser.new_context(
                 viewport={"width": width, "height": height},
                 device_scale_factor=1,
@@ -2273,6 +2349,17 @@ def audit_pptx(
             "verify Keynote/PowerPoint line wraps."
         )
 
+    try:
+        _h2p = _load_sibling_module("html_to_pptx")
+        if _h2p is None or not hasattr(_h2p, "audit_pptx_timing_xml"):
+            issues.append(
+                "pptx-timing-audit-unavailable — sibling html_to_pptx.audit_pptx_timing_xml could not be loaded."
+            )
+        else:
+            issues.extend(_h2p.audit_pptx_timing_xml(pptx_path))
+    except Exception as exc:
+        issues.append(f"pptx-timing-audit-error — failed to audit OOXML <p:timing>: {exc}")
+
     return {
         "ok": len(issues) == 0,
         "pptx_path": str(pptx_path),
@@ -3123,6 +3210,7 @@ def _infer_slide_count(spec_path: Path | None, html_path: Path | None, pptx_path
 
 
 def main() -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Verify HTML & PPTX visual/structural fidelity (works HTML-first or with deck-spec.json)."
     )

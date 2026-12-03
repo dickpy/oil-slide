@@ -148,6 +148,21 @@
 
 `verify_deck.py` 同时校验 HTML 可见 `<img>` 与 PPTX `<p:pic>` 数量一致（缺失图片以 `pptx-missing-image` 直接阻断），并对 `Arial Black` 字宽漂移风险、非常规字体回退及 `> 15 MB` 过大 `.pptx` 输出预警。用看图能力核对 `verify/compare-html-vs-pptx.png`，确认无意外折行、无字距粘连、无阴影色边、无图形错位。
 
+### 3. 无浏览器 / 无 Chromium 环境回退（`--from-manifest`）
+
+仅在实测无头 Chromium / Playwright 无法启动时启用本回退路径（优先先探测环境，能启动浏览器仍走上文完整 HTML 还原流程）：
+
+1. **完整保留阶段一视觉资产**：先按标准流程完成阶段一视觉设计稿、像素骨架量测（`measure_slide_layout.py`）、透底物件提取或精准裁切（`asset_sheet.py` / `crop_asset.py`）与无字净板准备，**不得因无浏览器而删减插画、底纹或降级为纯文字白底页**。
+2. **构建 `manifest_version: 1` 清单直出原生 `.pptx`**：将每页的 `backgroundColor` / `backgroundImageCss`、矢量 `box`、裁切或透底 `img` 路径与分层 `text` 项写入 `manifest.json`（含 `canvas: {width, height}` 与 `slides` 数组），不依赖浏览器直接编译：
+```text
+<python> scripts/html_to_pptx.py --from-manifest manifest.json --assets-dir . --out dist/deck.pptx --audit --json
+```
+3. **离线渲染与对照核验**：用 LibreOffice 导出 PDF 并转成逐页 PNG，对照阶段一参考图逐页核查对齐、字号、配色与图片完整性：
+```text
+soffice --headless --convert-to pdf dist/deck.pptx --outdir verify/
+pdftoppm -png -r 150 verify/deck.pdf verify/pptx-page
+```
+
 ## 五、高频还原踩坑对照表
 
 | 问题现象 | 根因 | 标准修复动作 |

@@ -102,46 +102,67 @@ class TestHeavyFontsAndCrossPlatformPptx(unittest.TestCase):
             self.assertIn(f"local('{face}')", num_heavy)
 
     def test_html_to_pptx_map_fonts_cross_platform(self) -> None:
-        # Heavy sans >= 800 -> Arial Black + Microsoft YaHei, bold=True
+        # Heavy generic/webfont sans >= 800 -> Arial Black + Microsoft YaHei, bold=True across profiles
+        for prof in ("macos", "windows", "cross-platform"):
+            self.assertEqual(
+                h2p.map_fonts("'AlibabaPuHuiTi3', sans-serif", 900, font_profile=prof),
+                ("Arial Black", "Microsoft YaHei", True),
+            )
+            self.assertEqual(
+                h2p.map_fonts("'Space Grotesk', sans-serif", 800, font_profile=prof),
+                ("Arial Black", "Microsoft YaHei", True),
+            )
+        # Semibold/Bold webfont sans 600..799 -> profile Latin + Microsoft YaHei, bold=True
         self.assertEqual(
-            h2p.map_fonts("'AlibabaPuHuiTi3', sans-serif", 900),
-            ("Arial Black", "Microsoft YaHei", True),
-        )
-        self.assertEqual(
-            h2p.map_fonts("'Space Grotesk', sans-serif", 800),
-            ("Arial Black", "Microsoft YaHei", True),
-        )
-        # Semibold/Bold sans 600..799 -> Helvetica Neue + Microsoft YaHei, bold=True
-        self.assertEqual(
-            h2p.map_fonts("'Plus Jakarta Sans', sans-serif", 700),
+            h2p.map_fonts("'Plus Jakarta Sans', sans-serif", 700, font_profile="macos"),
             ("Helvetica Neue", "Microsoft YaHei", True),
         )
         self.assertEqual(
-            h2p.map_fonts("'PingFang SC', sans-serif", 600),
-            ("Helvetica Neue", "Microsoft YaHei", True),
+            h2p.map_fonts("'Plus Jakarta Sans', sans-serif", 700, font_profile="windows"),
+            ("Segoe UI", "Microsoft YaHei", True),
         )
-        # Regular/Medium sans < 600 -> Helvetica Neue + Microsoft YaHei, bold=False
         self.assertEqual(
-            h2p.map_fonts("'PingFang SC', sans-serif", 400),
-            ("Helvetica Neue", "Microsoft YaHei", False),
+            h2p.map_fonts("'Plus Jakarta Sans', sans-serif", 700, font_profile="cross-platform"),
+            ("Arial", "Microsoft YaHei", True),
         )
-        # Serif preserved
+        # Explicit CJK font preserved as ea_typeface
         self.assertEqual(
-            h2p.map_fonts("'Noto Serif SC', Georgia, serif", 900),
+            h2p.map_fonts("'PingFang SC', sans-serif", 600, font_profile="macos"),
+            ("Helvetica Neue", "PingFang SC", True),
+        )
+        self.assertEqual(
+            h2p.map_fonts("'PingFang SC', sans-serif", 400, font_profile="windows"),
+            ("Segoe UI", "PingFang SC", False),
+        )
+        # Serif preserved (explicit CJK serif preserved; generic serif follows profile)
+        self.assertEqual(
+            h2p.map_fonts("'Noto Serif SC', Georgia, serif", 900, font_profile="macos"),
+            ("Georgia", "Noto Serif SC", True),
+        )
+        self.assertEqual(
+            h2p.map_fonts("'Fraunces', serif", 900, font_profile="macos"),
             ("Georgia", "STSongti-SC-Black", True),
         )
         self.assertEqual(
-            h2p.map_fonts("'Noto Serif SC', Georgia, serif", 500),
+            h2p.map_fonts("'Fraunces', serif", 500, font_profile="macos"),
             ("Georgia", "Songti SC", False),
         )
-        # Monospace preserved with Microsoft YaHei CJK
         self.assertEqual(
-            h2p.map_fonts("'JetBrains Mono', Menlo, monospace", 700),
+            h2p.map_fonts("'Fraunces', serif", 500, font_profile="windows"),
+            ("Georgia", "SimSun", False),
+        )
+        # Monospace preserved with Microsoft YaHei CJK (explicit Consolas respected)
+        self.assertEqual(
+            h2p.map_fonts("'JetBrains Mono', Menlo, monospace", 700, font_profile="macos"),
             ("Menlo", "Microsoft YaHei", True),
         )
         self.assertEqual(
-            h2p.map_fonts("Consolas, monospace", 400),
-            ("Menlo", "Microsoft YaHei", False),
+            h2p.map_fonts("'JetBrains Mono', Menlo, monospace", 700, font_profile="windows"),
+            ("Consolas", "Microsoft YaHei", True),
+        )
+        self.assertEqual(
+            h2p.map_fonts("Consolas, monospace", 400, font_profile="macos"),
+            ("Consolas", "Microsoft YaHei", False),
         )
 
     def test_add_native_textbox_heavy_width_buffer_and_canvas_clamp(self) -> None:

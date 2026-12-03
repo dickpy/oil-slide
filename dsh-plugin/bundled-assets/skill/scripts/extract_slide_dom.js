@@ -21,7 +21,7 @@
     const document = customDoc || globalThis.document;
     const win = (document && document.defaultView) || globalThis;
     const getComputedStyle = (el, pseudo) => win.getComputedStyle(el, pseudo);
-    const NodeFilter = win.NodeFilter || { SHOW_TEXT: 4 };
+    const NodeFilter = win.NodeFilter || { SHOW_ELEMENT: 1, SHOW_TEXT: 4 };
 
     const stage =
       document.querySelector('.deck-stage') ||
@@ -1025,6 +1025,36 @@
     const blockGroups = new Map();
     let blockSeq = 0;
     let hasVisibleText = false;
+    const slideCssToStageX = slide.offsetWidth > 0 ? (canvasW / slide.offsetWidth) : 1.0;
+    const slideCssToStageY = slide.offsetHeight > 0 ? (canvasH / slide.offsetHeight) : slideCssToStageX;
+
+    const isPreservingSpaces = (ws) => (
+      ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces'
+    );
+    const isPreservingNewlines = (ws) => (
+      ws === 'pre' || ws === 'pre-wrap' || ws === 'pre-line' || ws === 'break-spaces'
+    );
+    // Collapsible HTML ASCII whitespace only (excludes NBSP \u00A0, \u202F, \u2007, \u3000)
+    const isPureCollapsibleAsciiWs = (s) => /^[ \t\r\n\f]+$/.test(s);
+    const hasCollapsibleAsciiWs = (s) => /[ \t\r\n\f]/.test(s);
+
+    const getBlockContentWidth = (blockEl, bcs) => {
+      const padL = parseFloat(bcs.paddingLeft) || 0;
+      const padR = parseFloat(bcs.paddingRight) || 0;
+      const bL = parseFloat(bcs.borderLeftWidth) || 0;
+      const bR = parseFloat(bcs.borderRightWidth) || 0;
+      if (blockEl && typeof blockEl.getBoundingClientRect === 'function') {
+        const br = toStageRect(blockEl.getBoundingClientRect());
+        if (br.w > 0) {
+          const visualScaleX = blockEl.offsetWidth > 0 ? (br.w / blockEl.offsetWidth) : slideCssToStageX;
+          return Math.max(0, br.w - (padL + padR + bL + bR) * visualScaleX);
+        }
+      }
+      if (blockEl && blockEl.clientWidth > 0) {
+        return Math.max(0, (blockEl.clientWidth - padL - padR) * slideCssToStageX);
+      }
+      return 0;
+    };
 
     const walker = document.createTreeWalker(slide, NodeFilter.SHOW_TEXT);
     let textNode;
@@ -1037,9 +1067,26 @@
 
       const pcs = getComputedStyle(parentEl);
       const rawVal = textNode.nodeValue || '';
-      const isPre = pcs.whiteSpace === 'pre' || pcs.whiteSpace === 'pre-wrap' || pcs.whiteSpace === 'pre-line';
-      if (!isPre && !rawVal.trim()) continue;
-      if (isPre && rawVal.length === 0) continue;
+      const preservesSpaces = isPreservingSpaces(pcs.whiteSpace);
+      const preservesNewlines = isPreservingNewlines(pcs.whiteSpace);
+      if (rawVal.length === 0) continue;
+
+      const isCollapsibleAsciiOnly = !preservesSpaces && isPureCollapsibleAsciiWs(rawVal);
+      let wsProbeRect = null;
+      if (isCollapsibleAsciiOnly) {
+        if (preservesNewlines && /[\r\n]/.test(rawVal)) {
+          // Pure newline/space node in pre-line: breaks lines via seam scan, no visible glyph
+          continue;
+        }
+        const probeRange = document.createRange();
+        probeRange.setStart(textNode, 0);
+        probeRange.setEnd(textNode, rawVal.length);
+        const probeRects = probeRange.getClientRects();
+        if (!probeRects || probeRects.length === 0 || probeRects[0].width <= 0.2) continue;
+        const pr = toStageRect(probeRects[0]);
+        if (!(pr.w > 0.2 && pr.h > 0.2 && isVisibleRect(pr))) continue;
+        wsProbeRect = pr;
+      }
 
       const parentRect = toStageRect(parentEl.getBoundingClientRect());
       if (isVisibleRect(parentRect) && rawVal.trim().length > 0) {
@@ -1049,9 +1096,10 @@
       const blockEl = getBlockContainer(parentEl);
       if (!blockGroups.has(blockEl)) {
         const bcs = getComputedStyle(blockEl);
-        let align = (bcs.textAlign || 'left').toLowerCase();
-        if (align === 'start') align = 'left';
-        if (align === 'end') align = 'right';
+        const direction = (bcs.direction || 'ltr').toLowerCase() === 'rtl' ? 'rtl' : 'ltr';
+        let align = (bcs.textAlign || 'start').toLowerCase();
+        if (align === 'start') align = direction === 'rtl' ? 'right' : 'left';
+        if (align === 'end') align = direction === 'rtl' ? 'left' : 'right';
         // Check flex centering when textAlign is start/left inside centered flex pill/button
         if ((bcs.display === 'flex' || bcs.display === 'inline-flex') && bcs.justifyContent === 'center' && blockEl.children.length === 0) {
           align = 'center';
@@ -1060,6 +1108,8 @@
         blockGroups.set(blockEl, {
           blockEl,
           align,
+          direction,
+          blockWidth: getBlockContentWidth(blockEl, bcs),
           stackPath: blockStackInfo.stackPath,
           stackInfo: blockStackInfo,
           domOrder: 100000 + (++blockSeq),
@@ -1069,12 +1119,65 @@
       }
       const group = blockGroups.get(blockEl);
 
-      const fontSize = parseFloat(pcs.fontSize) || 24.0;
+      const parseScaleToken = (tok) => {
+        if (!tok) return NaN;
+        const v = parseFloat(tok);
+        if (!Number.isFinite(v)) return NaN;
+        return tok.endsWith('%') ? (v / 100.0) : v;
+      };
+      const getVisualTextScale = (el) => {
+        let cur = el;
+        let sx = slideCssToStageX;
+        let sy = slideCssToStageY;
+        while (cur && cur !== slide) {
+          const cs = getComputedStyle(cur);
+          // Per CSS Transforms spec, non-replaced inline / display:contents boxes are not transformable.
+          const isTransformable = cs.display !== 'inline' && cs.display !== 'contents';
+          if (isTransformable) {
+            const sc = (cs.scale || '').trim();
+            if (sc && sc !== 'none') {
+              const parts = sc.split(/\s+/);
+              const fx = Math.abs(parseScaleToken(parts[0]));
+              const fy = parts.length >= 2 ? Math.abs(parseScaleToken(parts[1])) : fx;
+              if (Number.isFinite(fx) && fx > 0) sx *= fx;
+              if (Number.isFinite(fy) && fy > 0) sy *= fy;
+            }
+            const t = cs.transform;
+            if (t && t !== 'none') {
+              const m2 = t.match(/^matrix\(([^)]+)\)$/);
+              if (m2) {
+                const p = m2[1].split(',').map((v) => parseFloat(v.trim()));
+                if (p.length === 6 && p.every(Number.isFinite)) {
+                  const fx = Math.hypot(p[0], p[1]);
+                  const fy = Math.hypot(p[2], p[3]);
+                  if (fx > 0) sx *= fx;
+                  if (fy > 0) sy *= fy;
+                }
+              } else {
+                const m3 = t.match(/^matrix3d\(([^)]+)\)$/);
+                if (m3) {
+                  const p = m3[1].split(',').map((v) => parseFloat(v.trim()));
+                  if (p.length === 16 && p.every(Number.isFinite)) {
+                    const fx = Math.hypot(p[0], p[1], p[2]);
+                    const fy = Math.hypot(p[4], p[5], p[6]);
+                    if (fx > 0) sx *= fx;
+                    if (fy > 0) sy *= fy;
+                  }
+                }
+              }
+            }
+          }
+          cur = cur.parentElement;
+        }
+        return { sx, sy };
+      };
+      const visualScale = getVisualTextScale(parentEl);
+      const fontSize = (parseFloat(pcs.fontSize) || 24.0) * visualScale.sy;
       let fontWeight = parseInt(pcs.fontWeight, 10);
       if (Number.isNaN(fontWeight)) {
         fontWeight = pcs.fontWeight === 'bold' ? 700 : 400;
       }
-      const lsPx = pcs.letterSpacing === 'normal' ? 0.0 : (parseFloat(pcs.letterSpacing) || 0.0);
+      const lsPx = pcs.letterSpacing === 'normal' ? 0.0 : ((parseFloat(pcs.letterSpacing) || 0.0) * visualScale.sx);
       const styleKey = JSON.stringify([
         pcs.fontFamily,
         Math.round(fontSize * 10) / 10,
@@ -1095,12 +1198,26 @@
         styleKey,
       };
 
+      if (isCollapsibleAsciiOnly) {
+        group.charItems.push({
+          ch: ' ',
+          rect: wsProbeRect,
+          style: styleObj,
+          node: textNode,
+          offset: 0,
+          endOffset: rawVal.length,
+          preservesSpaces: false,
+          preservesNewlines,
+        });
+        continue;
+      }
+
       // Measure every character's rendered client rect so we split exact visual lines!
       const range = document.createRange();
       const len = rawVal.length;
       for (let i = 0; i < len; i++) {
         const ch = rawVal[i];
-        if (!isPre && (ch === '\n' || ch === '\r' || ch === '\t')) {
+        if (!preservesNewlines && (ch === '\n' || ch === '\r' || ch === '\t' || ch === '\f')) {
           // Collapsible whitespace in HTML becomes single space if it occupies width
           range.setStart(textNode, i);
           range.setEnd(textNode, i + 1);
@@ -1108,24 +1225,149 @@
           if (rects.length > 0 && rects[0].width > 0.2) {
             const cr = toStageRect(rects[0]);
             if (isVisibleRect(cr)) {
-              group.charItems.push({ ch: ' ', rect: cr, style: styleObj });
+              group.charItems.push({
+                ch: ' ',
+                rect: cr,
+                style: styleObj,
+                node: textNode,
+                offset: i,
+                endOffset: i + 1,
+                preservesSpaces: false,
+                preservesNewlines: false,
+              });
             }
           }
           continue;
         }
-        if (isPre && (ch === '\n' || ch === '\r')) continue;
+        if (preservesNewlines && (ch === '\n' || ch === '\r')) continue;
 
         range.setStart(textNode, i);
         range.setEnd(textNode, i + 1);
         const rects = range.getClientRects();
         if (!rects || rects.length === 0) continue;
         const cr = toStageRect(rects[0]);
-        if (cr.w <= 0.05 && ch === ' ') continue;
+        if (!preservesSpaces && cr.w <= 0.05 && ch === ' ') continue;
         if (cr.h <= 0.2) continue;
         const outCh = applyTextTransform(ch, pcs.textTransform);
-        group.charItems.push({ ch: outCh, rect: cr, style: styleObj });
+        group.charItems.push({
+          ch: outCh,
+          rect: cr,
+          style: styleObj,
+          node: textNode,
+          offset: i,
+          endOffset: i + 1,
+          preservesSpaces,
+          preservesNewlines,
+        });
       }
     }
+
+    const computeJoinFromPrev = (prevLast, currFirst, prevTrimmedTrail, currTrimmedLead, blockRoot) => {
+      if (!prevLast || !currFirst || !prevLast.node || !currFirst.node) {
+        return (prevTrimmedTrail || currTrimmedLead) ? 'space' : 'direct';
+      }
+      try {
+        const prevLen = (prevLast.node.nodeValue || '').length;
+        const currLen = (currFirst.node.nodeValue || '').length;
+        const startOff = Math.max(0, Math.min(prevLast.endOffset != null ? prevLast.endOffset : (prevLast.offset + 1), prevLen));
+        const endOff = Math.max(0, Math.min(currFirst.offset, currLen));
+
+        if (prevLast.node === currFirst.node) {
+          if (startOff > endOff) return 'hard';
+          const gapText = (prevLast.node.nodeValue || '').slice(startOff, endOff);
+          const pEl = prevLast.node.parentElement;
+          const pWs = pEl ? getComputedStyle(pEl).whiteSpace : 'normal';
+          if (isPreservingNewlines(pWs) && /[\r\n]/.test(gapText)) {
+            return 'hard';
+          }
+          if (prevTrimmedTrail || currTrimmedLead || hasCollapsibleAsciiWs(gapText)) {
+            return 'space';
+          }
+          return 'direct';
+        }
+
+        if (typeof prevLast.node.compareDocumentPosition === 'function') {
+          const relPos = prevLast.node.compareDocumentPosition(currFirst.node);
+          // 2 = DOCUMENT_POSITION_PRECEDING (visual order reversed relative to DOM)
+          if (relPos & 2) return 'hard';
+        }
+
+        const prevParent = prevLast.node.parentElement;
+        const currParent = currFirst.node.parentElement;
+        if (prevParent && currParent && getBlockContainer(prevParent) !== getBlockContainer(currParent)) {
+          return 'hard';
+        }
+
+        let sawVisibleWhitespace = false;
+
+        // 1. Check tail of prevLast.node
+        const tailText = (prevLast.node.nodeValue || '').slice(startOff);
+        if (tailText && prevParent && !isControlOrIgnored(prevParent) && !isHiddenTree(prevParent)) {
+          const prevWs = getComputedStyle(prevParent).whiteSpace;
+          if (isPreservingNewlines(prevWs) && /[\r\n]/.test(tailText)) {
+            return 'hard';
+          }
+          if (hasCollapsibleAsciiWs(tailText)) {
+            sawVisibleWhitespace = true;
+          }
+        }
+
+        // 2. Walk live DOM nodes strictly between prevLast.node and currFirst.node
+        const walkRoot = (blockRoot && blockRoot.contains(prevLast.node) && blockRoot.contains(currFirst.node))
+          ? blockRoot
+          : slide;
+        const seamWalker = document.createTreeWalker(
+          walkRoot,
+          (NodeFilter.SHOW_ELEMENT || 1) | (NodeFilter.SHOW_TEXT || 4)
+        );
+        seamWalker.currentNode = prevLast.node;
+        let curNode;
+        while ((curNode = seamWalker.nextNode()) && curNode !== currFirst.node) {
+          if (curNode.nodeType === 1) {
+            if (isControlOrIgnored(curNode) || isHiddenTree(curNode)) continue;
+            const tag = (curNode.tagName || '').toUpperCase();
+            if (tag === 'BR' || tag === 'HR') {
+              return 'hard';
+            }
+            const nDisp = getComputedStyle(curNode).display;
+            if (isBlockDisplay(nDisp)) {
+              return 'hard';
+            }
+          } else if (curNode.nodeType === 3) {
+            const np = curNode.parentElement;
+            if (!np || isControlOrIgnored(np) || isHiddenTree(np)) continue;
+            const nVal = curNode.nodeValue || '';
+            if (!nVal) continue;
+            const nWs = getComputedStyle(np).whiteSpace;
+            if (isPreservingNewlines(nWs) && /[\r\n]/.test(nVal)) {
+              return 'hard';
+            }
+            if (hasCollapsibleAsciiWs(nVal)) {
+              sawVisibleWhitespace = true;
+            }
+          }
+        }
+
+        // 3. Check head of currFirst.node
+        const headText = (currFirst.node.nodeValue || '').slice(0, endOff);
+        if (headText && currParent && !isControlOrIgnored(currParent) && !isHiddenTree(currParent)) {
+          const currWs = getComputedStyle(currParent).whiteSpace;
+          if (isPreservingNewlines(currWs) && /[\r\n]/.test(headText)) {
+            return 'hard';
+          }
+          if (hasCollapsibleAsciiWs(headText)) {
+            sawVisibleWhitespace = true;
+          }
+        }
+
+        if (prevTrimmedTrail || currTrimmedLead || sawVisibleWhitespace) {
+          return 'space';
+        }
+        return 'direct';
+      } catch (_) {
+        return (prevTrimmedTrail || currTrimmedLead) ? 'space' : 'direct';
+      }
+    };
 
     // Group characters in each block into visual lines (by vertical center proximity) & inline runs
     for (const [, group] of blockGroups.entries()) {
@@ -1161,12 +1403,24 @@
       visualLines.sort((a, b) => a.centerY - b.centerY);
 
       const outLines = [];
+      let prevLineMeta = null;
       for (const ln of visualLines) {
-        // Trim leading/trailing spaces unless pre-formatted
-        let arr = ln.chars;
-        while (arr.length && arr[0].ch === ' ') arr.shift();
-        while (arr.length && arr[arr.length - 1].ch === ' ') arr.pop();
+        // Trim leading/trailing collapsible ASCII spaces unless whitespace is preserved
+        const arr = ln.chars.slice();
+        let trimmedLead = false;
+        let trimmedTrail = false;
+        while (arr.length && arr[0].ch === ' ' && !arr[0].preservesSpaces) {
+          arr.shift();
+          trimmedLead = true;
+        }
+        while (arr.length && arr[arr.length - 1].ch === ' ' && !arr[arr.length - 1].preservesSpaces) {
+          arr.pop();
+          trimmedTrail = true;
+        }
         if (!arr.length) continue;
+
+        const firstChar = arr[0];
+        const lastChar = arr[arr.length - 1];
 
         // Merge contiguous characters sharing styleKey into runs
         const runs = [];
@@ -1197,24 +1451,40 @@
         for (const r of runs) delete r._key;
         const lineRect = { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
         if (!isVisibleRect(lineRect)) continue;
-        outLines.push({
+        const lineObj = {
           x: lineRect.x,
           y: lineRect.y,
           w: lineRect.w,
           h: lineRect.h,
           runs,
-        });
+        };
+        if (outLines.length > 0 && prevLineMeta) {
+          lineObj.joinFromPrev = computeJoinFromPrev(
+            prevLineMeta.lastChar,
+            firstChar,
+            prevLineMeta.trimmedTrail,
+            trimmedLead,
+            group.blockEl
+          );
+        }
+        outLines.push(lineObj);
+        prevLineMeta = { lastChar, trimmedTrail };
       }
 
       if (outLines.length) {
-        pushItem({
+        const textItem = {
           kind: 'text',
           align: group.align,
+          direction: group.direction,
           lines: outLines,
           stackPath: group.stackPath,
           domOrder: group.domOrder,
           motion: group.motion,
-        }, group.stackInfo);
+        };
+        if (group.blockWidth > 0) {
+          textItem.blockWidth = Math.round(group.blockWidth * 100) / 100;
+        }
+        pushItem(textItem, group.stackInfo);
       }
     }
 
