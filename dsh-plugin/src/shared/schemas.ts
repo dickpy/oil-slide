@@ -25,10 +25,14 @@ const workflowCandidatesSchema = z.array(z.object({
   number: z.number().int().min(1).max(3),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   style: z.string().max(12000),
+  history: z.array(z.string().regex(/^[a-f0-9]{64}$/)).optional(),
 })).max(3);
 export const workflowStateOnDiskSchema = z.object({
   version: z.literal(1),
+  editablePreview: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   stage: workflowStageSchema,
+  deckRevision: z.number().int().positive().optional(),
+  reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
   outline: workflowOutlineSchema,
   outlineRevision: z.string().regex(/^[a-f0-9]{12}$/),
   count: z.number().int().min(1).max(3).optional(),
@@ -39,12 +43,16 @@ export const workflowStateOnDiskSchema = z.object({
 });
 export const deckWorkflowSummarySchema = z.object({
   stage: workflowStageSchema,
+  deckRevision: z.number().int().positive().optional(),
+  reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
   outline: workflowOutlineSchema,
   outlineRevision: z.string(),
   candidateCount: z.number().optional(),
   samplePage: z.number().optional(),
   candidates: workflowCandidatesSchema,
   selected: z.number().optional(),
+  editableSlides: z.array(deckSlideInfoSchema).optional(),
+  previousDownloads: z.array(z.object({revision: z.number(), image: z.string(), editable: z.string().optional()})).optional(),
   produced: z.number().int().nonnegative(),
   imagePptxRelPath: z.string().nullable(),
   editablePptxRelPath: z.string().nullable(),

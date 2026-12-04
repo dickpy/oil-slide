@@ -85,6 +85,62 @@ class StagedPptxTest(unittest.TestCase):
         self.assertEqual(self.call("approve-images")["stage"], "converting")
         self.call("revise-pages", "--number", 2, fail=True)
 
+    def test_design_revision_restore_and_round_identity(self):
+        self.outline.write_text(json.dumps([{"title": "Fixture", "content": "Hello"}]))
+        outline = self.call("outline", "--file", self.outline)
+        self.call("approve-outline", "--revision", outline["outlineRevision"], "--sample-page", 1, "--count", 2)
+        def draft(n, *args):
+            return self.call("add-draft", "--number", n, "--image", self.canvas, "--style", self.style, *args)
+        one = draft(1)["candidates"][0]
+        state = draft(2)
+        other = state["candidates"][1]
+        ids = [state["reviewId"]]
+        for color in ["red", "blue"]:
+            Image.new("RGB", (1024, 576), color).save(self.canvas)
+            state = draft(1, "--from-sha256", state["candidates"][0]["sha256"])
+            ids.append(state["reviewId"])
+            self.assertEqual(other, state["candidates"][1])
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual(len(state["candidates"][0]["history"]), 2)
+        latest = state["candidates"][0]["sha256"]
+        self.call("restore-draft", "--number", 1, "--version", one["sha256"], "--from-sha256", "stale", fail=True)
+        restored = self.call("restore-draft", "--number", 1, "--version", one["sha256"], "--from-sha256", latest)
+        self.assertEqual(restored["candidates"][0]["sha256"], one["sha256"])
+        self.assertIn(latest, restored["candidates"][0]["history"])
+        self.call("new-design-set", "--review-id", ids[-1], fail=True)
+        self.call("new-design-set", "--review-id", restored["reviewId"])
+        self.assertEqual(draft(1)["stage"], "drafts")
+        self.call("approve-style", "--number", 2, "--sha256", other["sha256"], fail=True)
+        self.assertEqual(draft(2)["stage"], "style_review")
+
+    def test_local_sample_and_global_revisions_preserve_prior_exports(self):
+        original = self.prime(pages=3)
+        for n in (2, 3):
+            self.call("add-page", "--number", n, "--image", self.canvas)
+        self.call("export-images")
+        pptx = self.deck / "dist/deck-images.pptx"
+        first = pptx.read_bytes()
+        self.call("revise-pages", "--number", 1, "--feedback", "Title only", "--revision", 1)
+        Image.new("RGB", (1024, 576), "red").save(self.canvas)
+        state = self.call("add-page", "--number", 1, "--image", self.canvas)
+        self.assertNotEqual(state["pages"]["1"]["sha256"], original["sha256"])
+        self.assertEqual(self.call("page-prompt", "--number", 2)["reference"], str(self.deck / original["path"]))
+        self.call("export-images")
+        self.assertEqual((self.deck / "dist/revisions/r1/deck-images.pptx").read_bytes(), first)
+        self.assertEqual(state["pages"]["2"], self.call("status")["pages"]["2"])
+        self.call("revise-pages", "--number", 1, "--feedback", "Wrong revision", "--revision", 1, fail=True)
+        self.call("approve-images")
+        self.call("revise-pages", "--number", 1, "--feedback", "Use blue", "--restyle", "--revision", 2)
+        self.call("add-page", "--number", 2, "--image", self.canvas, fail=True)
+        Image.new("RGB", (1024, 576), "blue").save(self.canvas)
+        self.call("add-page", "--number", 1, "--image", self.canvas)
+        for n in (2, 3):
+            job = self.call("page-prompt", "--number", n)
+            self.assertIn("Use blue", job["prompt"])
+            self.assertIn("style-anchors", job["reference"])
+            self.call("add-page", "--number", n, "--image", self.canvas)
+        self.assertEqual(self.call("export-images")["deckRevision"], 3)
+
     def test_11_sample_slot_and_ratios(self):
         anchor = self.prime(count=1, pages=1, ratio="3:4")
         self.call("export-images")
@@ -139,6 +195,10 @@ class StagedPptxTest(unittest.TestCase):
             }), encoding="utf-8")
             edit("run", "record", run, "--page", page_id, "--agent-id", "fixture")
         self.assertEqual(self.call("editable-finalize", env=env)["stage"], "editable_ready")
+        if shutil.which("soffice") and shutil.which("pdftoppm"):
+            preview = self.call("status")["editablePreview"]
+            for n in (1, 2):
+                self.assertTrue((self.deck / "dist/preview" / preview / f"s{n}.png").is_file())
         self.assertTrue((self.deck / "dist/deck-images.pptx").exists())
         native = Presentation(self.deck / "dist/deck-editable.pptx")
         self.assertEqual([page.shapes[0].text for page in native.slides], ["Fixture page_001", "Fixture page_002"])
@@ -146,3 +206,10 @@ class StagedPptxTest(unittest.TestCase):
         saved = self.root / "changed.pptx"
         native.save(saved)
         self.assertEqual(Presentation(saved).slides[1].shapes[0].text, "Edited")
+        old_file = (self.deck / "dist/deck-editable.pptx").read_bytes()
+        self.call("revise-pages", "--revision", 1, "--number", 2, "--feedback", "Change subtitle")
+        self.assertEqual((self.deck / "dist/revisions/r1/deck-editable.pptx").read_bytes(), old_file)
+        self.call("add-page", "--number", 2, "--image", self.canvas)
+        self.call("export-images")
+        self.call("approve-images")
+        self.assertNotEqual(prepared["run"], self.call("editable-prepare", env=env)["run"])

@@ -6,6 +6,7 @@ import type {
   DeckSummary,
   PreviewSignal,
 } from "../shared/types.ts";
+import { SlideReview } from "./SlideReview.tsx";
 import { CanvasPreview } from "./CanvasPreview.tsx";
 import { DeckWorkflow } from "./DeckWorkflow.tsx";
 import { ImageChannelSettings } from "./ImageChannelSettings.tsx";
@@ -239,6 +240,12 @@ export function OilSlideTab({
     setCanvasSlideCount(0);
   }, [activeDeck?.id]);
 
+  const stagedSlides = !!activeDeck?.workflow && activeDeck.slides.length > 0 &&
+    ["production", "image_ready", "converting", "editable_ready"].includes(activeDeck.workflow.stage);
+  const readyKey = activeDeck?.workflow?.imagePptxRelPath
+    ? JSON.stringify([workspaceRoot, activeDeck.id, activeDeck.workflow.deckRevision]) : null;
+  useEffect(() => { if (readyKey) setActiveTab("canvas"); }, [readyKey]);
+
   // Auto-select Canvas when HTML exists, else Reference Gallery
   useEffect(() => {
     if (activeDeck === null) return;
@@ -247,7 +254,7 @@ export function OilSlideTab({
     }
     const slides = activeDeck.slides ?? [];
     const exploreSlides = activeDeck.exploreSlides ?? [];
-    const hasHtml = activeDeck.htmlRelPath !== null;
+    const hasHtml = activeDeck.htmlRelPath !== null || stagedSlides;
     const hasRef =
       slides.length > 0 ||
       exploreSlides.length > 0 ||
@@ -257,11 +264,12 @@ export function OilSlideTab({
     } else if (activeTab === "reference" && !hasRef && hasHtml) {
       setActiveTab("canvas");
     }
-  }, [activeDeck, selectedDeckId, activeTab]);
+  }, [activeDeck, selectedDeckId, activeTab, stagedSlides]);
 
   const activeSlides = activeDeck?.slides ?? [];
   const activeExploreSlides = activeDeck?.exploreSlides ?? [];
   const hasHtml = activeDeck?.htmlRelPath !== null && activeDeck?.htmlRelPath !== undefined;
+  const hasCanvas = hasHtml || stagedSlides;
   const hasRef =
     activeDeck !== null &&
     (activeSlides.length > 0 ||
@@ -363,17 +371,50 @@ export function OilSlideTab({
     }
   };
 
-  const requestWorkflow = async (text: string) => {
-    if (!activeDeck?.workflow) return;
+  const [sentReview, setSentReview] = useState<{ key: string; selected?: number } | null>(null);
+  const sendingReview = useRef<string | null>(null);
+  const reviewKey = JSON.stringify([workspaceRoot, sessionId, activeDeck?.id, activeDeck?.workflow?.stage,
+    activeDeck?.workflow?.reviewId, activeDeck?.workflow?.candidates.map(c => c.sha256)]);
+  const reviewBusy = sentReview?.key === reviewKey;
+  useEffect(() => {
+    if (!reviewBusy && !["drafts", "style_review", "production", "converting"].includes(activeDeck?.workflow?.stage ?? "")) return;
+    const id = window.setInterval(() => { if (!document.hidden) void refreshDecks(false); }, 4500);
+    return () => window.clearInterval(id);
+  }, [reviewBusy, activeDeck?.workflow?.stage, refreshDecks]);
+  const requestWorkflow = async (text: string, styleAction = false, selected?: number): Promise<boolean> => {
+    if (!activeDeck?.workflow) return false;
+    if (styleAction) {
+      if (sendingReview.current === reviewKey || reviewBusy) return false;
+      sendingReview.current = reviewKey;
+      setSentReview({ key: reviewKey, selected });
+    }
     const zh = locale === "zh";
     const suffix = zh ? "工作区项目路径（JSON）：" : "Workspace deck path (JSON): ";
     try {
-      const mode = await face.requestWorkflow?.(sessionId, `${text}\n\n${suffix}${JSON.stringify(activeDeck.relPath)}`);
+      const mode = await face.requestWorkflow?.(sessionId, `${text}\n\n${suffix}${JSON.stringify(activeDeck.relPath)}`, styleAction ? {
+        reviewId: activeDeck.workflow.reviewId, selected, candidates: activeDeck.workflow.candidates.map(c => c.number),
+        legacySingleDeck: decks.length === 1,
+      } : undefined);
+      if (mode === "blocked") {
+        if (styleAction) setSentReview(null);
+        showToast(zh ? "当前对话正在等待另一项确认，请先处理左侧问题。" : "Resolve the active chat question before continuing.");
+        return false;
+      }
+      if (mode === "answered") {
+        showToast(zh ? "已回答当前选择题" : "Answered in this conversation");
+        return true;
+      }
       showToast(zh
         ? (mode === "requested" ? "已在当前对话请求，请查看对话进度" : mode === "clipboard" ? "已复制请求，未覆盖草稿；请在当前对话粘贴发送" : "请在当前对话里发送确认")
         : (mode === "requested" ? "Requested in this chat. Follow the progress there." : mode === "clipboard" ? "Copied without replacing your draft. Paste and send in this chat." : "Confirm in this chat to continue."));
+      if (mode !== "requested" && styleAction) setSentReview(null);
+      return mode === "requested";
     } catch {
       showToast(zh ? "未能确认请求状态，请先检查当前对话" : "Request status unknown. Check the active chat.");
+      if (styleAction) setSentReview(null);
+      return false;
+    } finally {
+      if (sendingReview.current === reviewKey) sendingReview.current = null;
     }
   };
 
@@ -389,13 +430,13 @@ export function OilSlideTab({
 
   const draftCountBadge =
     activeDeck !== null
-      ? activeSlides.length > 0
+      ? !activeDeck.workflow && activeSlides.length > 0
         ? activeSlides.length
         : activeExploreSlides.length > 0
           ? activeExploreSlides.length
           : null
       : null;
-  const slideCountBadge = hasHtml && canvasSlideCount > 0 ? canvasSlideCount : null;
+  const slideCountBadge = stagedSlides ? activeSlides.length : hasHtml && canvasSlideCount > 0 ? canvasSlideCount : null;
 
   if (settingsOpen) {
     return <div className="os-workspace" data-testid="oil-slide-root">
@@ -444,7 +485,7 @@ export function OilSlideTab({
               type="button"
               role="tab"
               aria-selected={activeTab === "canvas"}
-              disabled={!hasHtml}
+              disabled={!hasCanvas}
               className="os-seg-btn"
               data-testid="oil-slide-tab-canvas"
               data-active={activeTab === "canvas" ? "true" : "false"}
@@ -485,7 +526,7 @@ export function OilSlideTab({
                           setSelectedDeckId(d.id);
                           setCompareDraft(false);
                           setDeckMenuOpen(false);
-                          if (d.htmlRelPath !== null) {
+                          if (d.htmlRelPath !== null || d.workflow?.imagePptxRelPath) {
                             setActiveTab("canvas");
                           } else {
                             setActiveTab("reference");
@@ -504,7 +545,7 @@ export function OilSlideTab({
             )}
 
             {/* Compare Draft icon button — ghost inactive, soft cobalt active (matches Studio) */}
-            {activeTab === "canvas" && hasHtml && activeDeck.slides.length > 0 && (
+            {activeTab === "canvas" && hasHtml && !stagedSlides && activeDeck.slides.length > 0 && (
               <button
                 type="button"
                 className={compareDraft ? "os-icon-btn os-btn-active" : "os-icon-btn os-btn-ghost"}
@@ -561,7 +602,7 @@ export function OilSlideTab({
               aria-label={tUi(locale, "fullscreen")}
               title={tUi(locale, "fullscreen")}
               onClick={() => {
-                if (activeTab === "canvas" && hasHtml) {
+                if (activeTab === "canvas" && hasCanvas) {
                   setIsFullscreen(true);
                 } else if (hasRef) {
                   setRefFullscreenTrigger((n) => n + 1);
@@ -577,7 +618,9 @@ export function OilSlideTab({
               aria-label={tUi(locale, "refresh")}
               title={tUi(locale, "refresh")}
               disabled={loading}
-              onClick={() => void refreshDecks(true)}
+              onClick={() => void refreshDecks(true).then(fresh => {
+                if (fresh && reviewBusy) setSentReview(null);
+              })}
             >
               <RefreshIcon size={14} />
             </button>
@@ -601,7 +644,10 @@ export function OilSlideTab({
           activeDeck?.workflow ? null : <EmptyEasel brand={brand} locale={locale} />
         ) : (
           <>
-            {(mountedTabs.canvas || (activeTab === "canvas" && hasHtml)) && hasHtml && (
+            {activeTab === "canvas" && stagedSlides && <SlideReview key={activeDeck.id} deck={activeDeck} face={face} locale={locale}
+              workspaceRoot={workspaceRoot} fullscreen={isFullscreen} onExit={() => setIsFullscreen(false)}
+              onRequest={text => requestWorkflow(text)} />}
+            {!stagedSlides && (mountedTabs.canvas || (activeTab === "canvas" && hasHtml)) && hasHtml && (
               <div
                 className="os-tab-pane"
                 style={{ display: activeTab === "canvas" ? "block" : "none" }}
@@ -623,20 +669,21 @@ export function OilSlideTab({
                 />
               </div>
             )}
-            {(mountedTabs.reference || activeTab === "reference" || !hasHtml) && (
+            {(mountedTabs.reference || activeTab === "reference" || !hasCanvas) && (
               <div
                 className="os-tab-pane"
-                style={{ display: activeTab === "reference" || !hasHtml ? "block" : "none" }}
-                aria-hidden={activeTab === "canvas" && hasHtml}
+                style={{ display: activeTab === "reference" || !hasCanvas ? "block" : "none" }}
+                aria-hidden={activeTab === "canvas" && hasCanvas}
               >
                 <ReferenceGallery
                   face={face}
                   locale={locale}
                   deck={activeDeck}
                   workspaceRoot={workspaceRoot}
-                  isActive={activeTab === "reference" || !hasHtml}
+                  isActive={activeTab === "reference" || !hasCanvas}
                   fullscreenTrigger={refFullscreenTrigger}
-                  onApproveDesign={(prompt) => void requestWorkflow(prompt)}
+                  onApproveDesign={(prompt, n) => requestWorkflow(prompt, true, n)}
+                  reviewBusy={reviewBusy} selectedDesign={reviewBusy ? sentReview?.selected : undefined}
                   onRequestRedraw={(slide, pageNum) => void handleEditSlidePrompt(pageNum, slide)}
                   onToast={showToast}
                 />

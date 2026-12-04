@@ -66,7 +66,7 @@ export interface OilSlideClientFace {
     afterSeq: number,
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ) => Promise<WaitPreviewSignalResult>;
-  requestWorkflow?: (sessionId: string | undefined, text: string) => Promise<"requested" | "clipboard" | "none">;
+  requestWorkflow?: (sessionId: string | undefined, text: string, review?: StyleReply) => Promise<"requested" | "answered" | "blocked" | "clipboard" | "none">;
   prefillComposer: (
     sessionId: string | undefined,
     text: string,
@@ -155,6 +155,55 @@ function scopedComposer(ctx: unknown, sessionId: string | undefined): ScopedComp
     | { input?: { for?: (scope: unknown) => ScopedComposer } }
     | undefined;
   return conversation?.input?.for?.(actx);
+}
+
+export interface StyleReply {
+  reviewId?: string;
+  legacySingleDeck?: boolean;
+  candidates: number[];
+  selected?: number;
+}
+
+interface PendingCard {
+  sessionId: string;
+  kind: string;
+  review?: unknown;
+  questions?: Array<{ id: string; question: string; multiSelect?: boolean; options?: Array<{ label: string }> }>;
+  snapshot?: () => { channel?: string; closed?: boolean };
+  answer?: (value: { answers: Array<{ id: string; selected: string[]; custom?: string }> }) => Promise<void>;
+  dismiss?: () => Promise<void>;
+}
+
+// Match the literal choice identity, including when the host puts the recommended option first.
+function optionNumber(label: string): number | undefined {
+  const token = /^(?:设计稿|方案|方向|design|option)\s*([123一二三])(?=$|[\s·:：.、(（–—-])/i.exec(label.trim())?.[1];
+  return token ? ({ 一: 1, 二: 2, 三: 3 }[token] ?? Number(token)) : undefined;
+}
+
+export async function answerStyleCard(card: PendingCard, sessionId: string, text: string, review: StyleReply) {
+  const question = card.questions?.[0];
+  if (card.sessionId !== sessionId || card.kind !== "question" || card.review !== undefined ||
+      card.questions?.length !== 1 || !question || question.multiSelect || !card.answer) return false;
+  if (review.reviewId ? question.id !== review.reviewId :
+    (!review.legacySingleDeck || question.id.startsWith("oil_style_") ||
+      !/(?:设计稿|封面定稿|选.*(?:设计|终稿)|design.*(?:choose|select)|choose.*design)/i.test(question.question))) return false;
+  const choices = question.options ?? [];
+  const labels = new Map<number, string>();
+  for (const opt of choices) {
+    const number = optionNumber(opt.label);
+    if (number === undefined) continue;
+    if (labels.has(number)) return false;
+    labels.set(number, opt.label);
+  }
+  if (review.candidates.length !== labels.size || !review.candidates.every(n => labels.has(n))) return false;
+  const snapshot = card.snapshot?.();
+  if (snapshot?.closed) return false;
+  const selected = review.selected === undefined ? undefined : labels.get(review.selected);
+  if (review.selected !== undefined && !selected) return false;
+  await card.answer({ answers: [selected ? { id: question.id, selected: [selected] }
+    : { id: question.id, selected: [], custom: text }] });
+  if (snapshot?.channel === "rpc") await card.dismiss?.().catch(() => {});
+  return true;
 }
 
 export function dispatchWorkflowRequest(input: ScopedComposer | undefined, text: string): boolean {
@@ -263,7 +312,14 @@ export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
       }
       return answer.value;
     },
-    requestWorkflow: async (sessionId, text) => {
+    requestWorkflow: async (sessionId, text, review) => {
+      const ui = readCtxService(ctx, "uiSession") as { sessionStatus?: {
+        getSnapshot(): ReadonlyMap<string, { pendingInteraction?: PendingCard }> } } | undefined;
+      const pending = sessionId ? ui?.sessionStatus?.getSnapshot().get(sessionId)?.pendingInteraction : undefined;
+      if (pending && sessionId) {
+        if (review && await answerStyleCard(pending, sessionId, text, review)) return "answered";
+        return "blocked";
+      }
       if (dispatchWorkflowRequest(scopedComposer(ctx, sessionId), text)) return "requested";
       return await copyToClipboard(text) ? "clipboard" : "none";
     },

@@ -282,6 +282,7 @@ async function findPptxInDist(
 
 async function inspectWorkflow(workspaceRoot: string, deckDir: string): Promise<{
   workflow: DeckWorkflowSummary;
+  pageNumbers: Set<number>;
   mtimeMs: number;
 } | null> {
   const rootRel = toPosix(relative(workspaceRoot, deckDir));
@@ -300,13 +301,29 @@ async function inspectWorkflow(workspaceRoot: string, deckDir: string): Promise<
     const hasImage = ["image_ready", "converting", "editable_ready"].includes(state.stage);
     const image = hasImage ? await read("dist/deck-images.pptx") : null;
     const editable = state.stage === "editable_ready" ? await read("dist/deck-editable.pptx") : null;
+    const deckRevision = state.deckRevision ?? 1;
+    const archiveRoot = join(deckDir, "dist", "revisions");
+    const archives = deckRevision > 1 ? await readdir(archiveRoot).catch(() => []) : [];
+    const previousDownloads = [];
+    for (const dir of archives) {
+      if (!/^r[1-9]\d*$/.test(dir)) continue;
+      const revision = Number(dir.slice(1));
+      if (revision >= deckRevision) continue;
+      const image = await read(`dist/revisions/${dir}/deck-images.pptx`);
+      const native = await read(`dist/revisions/${dir}/deck-editable.pptx`);
+      if (image) previousDownloads.push({ revision, image: image.relPath, editable: native?.relPath });
+    }
+    previousDownloads.sort((a, b) => b.revision - a.revision);
+    const editableSlides = editable && state.editablePreview
+      ? await listImagesInDir(workspaceRoot, join(deckDir, "dist", "preview", state.editablePreview)) : [];
     return {
       mtimeMs: file.info.mtimeMs,
+      pageNumbers: new Set(Object.keys(state.pages).map(Number)),
       workflow: {
         stage: state.stage, outline: state.outline, outlineRevision: state.outlineRevision,
         ...(state.count !== undefined ? { candidateCount: state.count } : {}),
         ...(state.samplePage !== undefined ? { samplePage: state.samplePage } : {}),
-        candidates: state.candidates,
+        candidates: state.candidates, reviewId: state.reviewId, deckRevision, previousDownloads, editableSlides,
         ...(state.approved !== null ? { selected: state.approved.number } : {}),
         produced: Object.keys(state.pages).length,
         imagePptxRelPath: image?.relPath ?? null,
@@ -354,7 +371,8 @@ async function inspectDeckDir(
   }
 
   const overview = rawRefImages.find((img) => img.kind === "overview") ?? null;
-  const slides = rawRefImages.filter((img) => img.kind === "slide");
+  const slides = rawRefImages.filter(img => img.kind === "slide" &&
+    (!workflow || (img.slideNumber !== null && workflow.pageNumbers.has(img.slideNumber))));
   const verifyImages = await listImagesInDir(workspaceRoot, join(deckDir, "verify"), "verify");
 
   const rel = toPosix(relative(workspaceRoot, deckDir));

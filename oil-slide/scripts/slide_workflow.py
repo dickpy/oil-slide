@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 STATE = "slide-workflow.json"
 CANVASES = {"16:9": (1536, 864), "3:4": (1104, 1472), "9:16": (864, 1536), "1:1": (1024, 1024)}
@@ -41,6 +42,18 @@ def atomic_write(path, data):
     try:
         pending.write_bytes(data)
         pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def archive_file(root, source, relative):
+    target = inside(root, relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:
+        pending = Path(temp.name)
+    try:
+        shutil.copyfile(source, pending)
+        pending.replace(target)
     finally:
         pending.unlink(missing_ok=True)
 
@@ -155,8 +168,33 @@ def editppt(args, *, output=False):
                           stdout=subprocess.PIPE if output else sys.stderr).stdout
 
 
-def run_path(root):
-    return inside(root, "editable-run")
+def run_path(root, state):
+    revision = state.get("deckRevision", 1)
+    return inside(root, "editable-run" if revision == 1 else f"dist/work/r{revision}/editable-run")
+
+
+def archive_design(root, candidate):
+    folder = f"assets/design-history/{candidate['number']}/{candidate['sha256']}"
+    image = inside(root, folder + ".png")
+    source = inside(root, candidate["path"])
+    need(digest(source) == candidate["sha256"], "Design changed since review")
+    if not image.exists():
+        atomic_write(image, source.read_bytes())
+    atomic_write(inside(root, folder + ".txt"), candidate["style"].encode())
+    return image
+
+
+def render_editable_preview(root, state, pptx):
+    from verify_deck import render_pptx_to_pngs
+    folder = inside(root, f"dist/preview/{digest(pptx)}")
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        result = render_pptx_to_pngs(pptx, Path(tmp))
+        need(result["ok"] and len(result["images"]) == len(state["outline"]),
+             result.get("error") or "Editable preview has missing pages")
+        for i, image in enumerate(result["images"], 1):
+            Path(image).replace(inside(root, folder / f"s{i}.png"))
+    state["editablePreview"] = folder.name
 
 
 def read_outline(file):
@@ -174,10 +212,13 @@ def read_outline(file):
 
 def production_prompt(root, state, number):
     need(1 <= number <= len(state["outline"]), "Page is outside the outline")
-    need(number != state["samplePage"], "The approved sample is already the final image for this page")
+    changes = state.get("revisionsPending", {})
+    revision = changes.get(str(number))
+    need(number != state["samplePage"] or revision, "The approved sample is already the final image for this page")
     draft = state["approved"]
-    anchor = inside(root, state["pages"][str(state["samplePage"])]["path"])
-    need(digest(anchor) == draft["sha256"], "Approved style image changed on disk")
+    anchor_info = state.get("styleAnchor", draft)
+    anchor = inside(root, anchor_info["path"])
+    need(digest(anchor) == anchor_info["sha256"], "Approved style image changed on disk")
     page = state["outline"][number - 1]
     base = (Path(__file__).resolve().parents[1] / "references/design-baseline.txt").read_text(encoding="utf-8")
     prompt = f"""Create a finished single {state['ratio']} PowerPoint slide, including the exact text.
@@ -192,6 +233,10 @@ Layout intent: {page.get('layout','Choose a distinct content-appropriate layout'
 Strict assets: {page.get('assets','None specified; never invent a logo or data.')}
 Approved visual direction: {draft['style']}
 {base}"""
+    if revision:
+        prompt += ("\nThe last reference is the previous version of THIS page. Preserve its content and "
+                   "unaffected details. Apply these user changes, which supersede earlier directions: "
+                   + revision["feedback"])
     return dict(prompt=prompt, reference=str(anchor), canvas=CANVASES[state["ratio"]])
 
 
@@ -236,10 +281,30 @@ def update(root, a):
              "Approve the current outline revision first")
         need(1 <= a.sample_page <= len(state["outline"]), "Sample page is outside the outline")
         state.update(stage="drafts", count=a.count, samplePage=a.sample_page)
-    elif a.cmd in {"add-draft", "render-draft"}:
+    elif a.cmd == "new-design-set":
+        need(stage == "style_review", "Finish the current review round first")
+        need(not a.review_id or a.review_id == state.get("reviewId"), "Design round changed")
+        state["pendingDesigns"] = list(range(1, state["count"] + 1))
+        state["stage"] = "drafts"
+    elif a.cmd in {"add-draft", "render-draft", "restore-draft"}:
         need(stage in {"drafts", "style_review"}, "Confirm outline and draft quantity before adding designs")
         need(1 <= a.number <= state["count"], "Candidate number is outside the approved quantity")
-        style = a.style.read_text(encoding="utf-8").strip()
+        current = next((c for c in state["candidates"] if c["number"] == a.number), None)
+        expected = getattr(a, "from_sha256", None)
+        if expected:
+            need(current and current["sha256"] == expected, "This design has changed. Refresh before revising.")
+        history = list(current.get("history", [])) if current else []
+        if current:
+            old_image = archive_design(root, current)
+            if current["sha256"] not in history:
+                history.append(current["sha256"])
+        if a.cmd == "restore-draft":
+            need(a.version in history, "Unknown design version")
+            source = inside(root, f"assets/design-history/{a.number}/{a.version}.png")
+            need(digest(source) == a.version, "Archived design changed")
+            style = source.with_suffix(".txt").read_text(encoding="utf-8")
+        else:
+            style = a.style.read_text(encoding="utf-8").strip()
         need(0 < len(style) <= 12000, "Provide the candidate's visual specification")
         path = f"assets/explore/design-{a.number:02}.png"
         if a.cmd == "render-draft":
@@ -248,13 +313,26 @@ def update(root, a):
                       f" Use a full canvas with safe margins. Title: {page['title']}. "
                       f"Content: {page['content']}. Layout: {page.get('layout', '')}. "
                       f"Required assets: {page.get('assets', '')}. Visual specification: {style}")
-            provider_render(root, prompt, a.ref, state, inside(root, path), a)
+            refs = a.ref
+            if a.feedback:
+                need(current, "Choose the design to revise first")
+                refs = [old_image.relative_to(root), *refs]
+                prompt += "\nEdit reference 1. Keep what was not requested to change. Feedback: " + a.feedback
+            provider_render(root, prompt, refs, state, inside(root, path), a)
+        elif a.cmd == "restore-draft":
+            atomic_write(inside(root, path), source.read_bytes())
         else:
             canvas_image(a.image, inside(root, path), state["ratio"])
         entries = [x for x in state["candidates"] if x["number"] != a.number]
-        entries.append(dict(number=a.number, path=path, sha256=digest(inside(root, path)), style=style))
+        hash_now = digest(inside(root, path))
+        entries.append(dict(number=a.number, path=path, sha256=hash_now, style=style,
+                            history=[h for h in history if h != hash_now]))
+        state["reviewId"] = "oil_style_" + uuid.uuid4().hex[:16]
         state["candidates"] = sorted(entries, key=lambda x: x["number"])
-        state["stage"] = "style_review" if len(entries) == state["count"] else "drafts"
+        pending_designs = state.get("pendingDesigns", [])
+        if a.number in pending_designs:
+            pending_designs.remove(a.number)
+        state["stage"] = "style_review" if len(entries) == state["count"] and not pending_designs else "drafts"
     elif a.cmd == "approve-style":
         need(stage == "style_review", "Show the approved number of same-page candidates before choosing one")
         draft = next((x for x in state["candidates"] if x["number"] == a.number), None)
@@ -271,15 +349,28 @@ def update(root, a):
         return production_prompt(root, state, a.number)
     elif a.cmd in {"add-page", "render-page"}:
         need(stage == "production", "Confirm a visual draft before recording final images")
+        pending_pages = state.get("revisionsPending", {})
+        sample = str(state["samplePage"])
+        if pending_pages.get(sample, {}).get("restyle"):
+            need(str(a.number) == sample, "Revise the style sample before rendering other pages")
         job = production_prompt(root, state, a.number)
         rel = f"assets/reference/s{a.number}.png"
         p = inside(root, rel)
         if a.cmd == "render-page":
             refs = [Path(job["reference"]).relative_to(root), *a.ref]
+            pending = state.get("revisionsPending", {}).get(str(a.number))
+            if pending:
+                refs.append(pending["previous"])
             provider_render(root, job["prompt"], refs, state, p, a)
         else:
             canvas_image(a.image, p, state["ratio"])
         state["pages"][str(a.number)] = dict(path=rel, sha256=digest(p))
+        change = pending_pages.pop(str(a.number), None)
+        if change and change.get("restyle"):
+            name = f"assets/style-anchors/{digest(p)}.png"
+            atomic_write(inside(root, name), p.read_bytes())
+            state["styleAnchor"] = dict(path=name, sha256=digest(p))
+            state["approved"] = dict(state["approved"], style=state["approved"]["style"] + "\n" + change["feedback"])
     elif a.cmd == "export-images":
         need(stage in {"production", "image_ready", "converting", "editable_ready"}, "Finish image production first")
         pages = checked_pages(root, state)
@@ -292,16 +383,38 @@ def update(root, a):
         need(inside(root, IMAGE_PPTX).is_file(), "Re-export the missing image PPTX before conversion")
         state["stage"] = "converting"
     elif a.cmd == "revise-pages":
-        need(stage == "image_ready", "Revisions are allowed before starting editable conversion")
-        need(all(1 <= n <= len(state["outline"]) and n != state["samplePage"] for n in a.number),
-             "Choose valid pages other than the locked design sample")
-        for number in a.number:
-            state["pages"].pop(str(number), None)
+        need(stage in {"image_ready", "editable_ready", "converting"}, "Finish the current page revision first")
+        feedback = (a.feedback or "").strip()
+        sample = state["samplePage"]
+        numbers = set(a.number)
+        need(all(1 <= n <= len(state["outline"]) for n in numbers), "Page is outside the deck")
+        need(feedback or (sample not in numbers and stage == "image_ready"),
+             "Provide feedback for this revision")
+        need(not a.restyle or (feedback and numbers == {sample}), "Restyle from the sample page")
+        rev = state.get("deckRevision", 1)
+        if a.revision is not None:
+            need(rev == a.revision, "This deck revision has already changed")
+        pages = checked_pages(root, state)
+        archive = f"dist/revisions/r{rev}"
+        for output in [IMAGE_PPTX] + ([EDITABLE_PPTX] if stage == "editable_ready" else []):
+            source = inside(root, output)
+            archive_file(root, source, f"{archive}/{source.name}")
+        if a.restyle:
+            numbers = set(range(1, len(pages) + 1))
+        pending = {}
+        for number in sorted(numbers):
+            old = f"{archive}/s{number}.png"
+            atomic_write(inside(root, old), pages[number - 1].read_bytes())
+            pending[str(number)] = dict(previous=old, feedback=feedback, restyle=a.restyle and number == sample)
+            del state["pages"][str(number)]
+        state["revisionsPending"] = pending
+        state["deckRevision"] = rev + 1
+        state.pop("editablePreview", None)
         state["stage"] = "production"
     elif a.cmd == "editable-prepare":
         need(stage == "converting", "Confirm the image deck and request editable PPTX first")
         pages = checked_pages(root, state)
-        target = run_path(root)
+        target = run_path(root, state)
         if not (target / "deck_manifest.json").is_file():
             command = ["prepare", inside(root, IMAGE_PPTX), "--job-dir", target, "--serial-local"]
             command += ["--image-backend", "openai-compatible-api"]
@@ -315,7 +428,7 @@ def update(root, a):
     elif a.cmd == "editable-finalize":
         need(stage == "converting", "Approve image conversion before finalizing an editable PPTX")
         pages = checked_pages(root, state)
-        target = run_path(root)
+        target = run_path(root, state)
         out = inside(root, EDITABLE_PPTX)
         with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
             editppt(["run", "finalize", target])
@@ -327,6 +440,13 @@ def update(root, a):
             check_editable(staged, pages)
             staged.replace(out)
         state["stage"] = "editable_ready"
+        try:
+            render_editable_preview(root, state, out)
+        except (OSError, ValueError, ImportError, subprocess.SubprocessError) as exc:
+            print(f"Editable PPTX saved. Preview unavailable: {exc}", file=sys.stderr)
+    elif a.cmd == "preview-editable":
+        need(stage == "editable_ready", "Finish editable conversion first")
+        render_editable_preview(root, state, inside(root, EDITABLE_PPTX))
     atomic_write(file, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return state
 
@@ -335,9 +455,13 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--deck", required=True, type=Path)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for cmd in ["status", "export-images", "approve-images", "editable-finalize"]:
+    for cmd in ["status", "export-images", "approve-images", "editable-finalize", "preview-editable"]:
         sub.add_parser(cmd)
-    sub.add_parser("revise-pages").add_argument("--number", required=True, type=int, action="append")
+    revise = sub.add_parser("revise-pages")
+    revise.add_argument("--feedback")
+    revise.add_argument("--restyle", action="store_true")
+    revise.add_argument("--revision", type=int)
+    revise.add_argument("--number", required=True, type=int, action="append")
     outline = sub.add_parser("outline")
     outline.add_argument("--file", required=True, type=Path)
     outline.add_argument("--ratio", choices=CANVASES, default="16:9")
@@ -354,11 +478,18 @@ def parser():
     for cmd in ("add-draft", "render-draft"):
         draft = sub.add_parser(cmd)
         draft.add_argument("--number", required=True, type=int)
+        draft.add_argument("--from-sha256")
         draft.add_argument("--style", required=True, type=Path)
         if cmd == "add-draft":
             draft.add_argument("--image", required=True, type=Path)
         else:
+            draft.add_argument("--feedback")
             render_args(draft)
+    sub.add_parser("new-design-set").add_argument("--review-id")
+    restore = sub.add_parser("restore-draft")
+    restore.add_argument("--number", type=int, required=True)
+    restore.add_argument("--version", required=True)
+    restore.add_argument("--from-sha256", required=True)
     choose = sub.add_parser("approve-style")
     choose.add_argument("--number", required=True, type=int)
     choose.add_argument("--sha256", required=True)

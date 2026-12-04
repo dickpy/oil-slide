@@ -1682,3 +1682,27 @@
   border-radius: 6px;
   color: var(--os-ink);
 }
+
+.os-design-controls { padding: 0 10px 10px; }
+.os-review-actions, .os-review-bar, .os-review-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.os-new-designs { margin-top: 12px; }
+.os-design-history, .os-feedback { display: grid; gap: 8px; margin: 10px 0; }
+.os-feedback textarea, .os-feedback select, .os-design-history select, .os-review-bar select {
+  color: inherit; background: var(--os-surface, Canvas); font: inherit; border: 1px solid var(--os-border, #aab2bd);
+  border-radius: 6px; padding: 6px 8px; max-width: 100%; box-sizing: border-box;
+}
+.os-feedback textarea { width: 100%; resize: vertical; }
+.os-slide-review { box-sizing: border-box; height: 100%; overflow: auto; padding: 12px; display: grid; gap: 10px; align-content: start; min-width: 0; }
+.os-review-bar { justify-content: space-between; }
+.os-review-stage { background: rgba(128,128,128,.09); border-radius: 8px; overflow: hidden; }
+.os-review-image { display: grid; place-items: center; width: 100%; min-height: 24px; }
+.os-review-image img { display: block; max-width: 100%; max-height: 55vh; object-fit: contain; }
+.os-review-stage img { width: 100%; }
+.os-review-nav { justify-content: center; font-variant-numeric: tabular-nums; }
+.os-review-strip { display: flex; gap: 6px; overflow-x: auto; padding: 3px; }
+.os-review-strip button { flex: 0 0 80px; background: transparent; color: inherit; padding: 3px; border: 1px solid transparent; border-radius: 5px; cursor: pointer; }
+.os-review-strip .os-review-image { height: 48px; }
+.os-review-strip img { max-height: 48px; }
+.os-review-strip [aria-current="page"] { border-color: var(--os-accent, #477beb); }
+.os-review-theater { position: fixed; inset: 0; z-index: 10000; background: var(--os-surface, Canvas); overflow: auto; }
+.os-review-theater .os-review-stage img { max-height: 72vh; }

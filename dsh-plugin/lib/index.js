@@ -140,11 +140,15 @@ const workflowOutlineSchema = z.array(z.object({
 const workflowCandidatesSchema = z.array(z.object({
 	number: z.number().int().min(1).max(3),
 	sha256: z.string().regex(/^[a-f0-9]{64}$/),
-	style: z.string().max(12e3)
+	style: z.string().max(12e3),
+	history: z.array(z.string().regex(/^[a-f0-9]{64}$/)).optional()
 })).max(3);
 const workflowStateOnDiskSchema = z.object({
 	version: z.literal(1),
+	editablePreview: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 	stage: workflowStageSchema,
+	deckRevision: z.number().int().positive().optional(),
+	reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
 	outline: workflowOutlineSchema,
 	outlineRevision: z.string().regex(/^[a-f0-9]{12}$/),
 	count: z.number().int().min(1).max(3).optional(),
@@ -155,12 +159,20 @@ const workflowStateOnDiskSchema = z.object({
 });
 const deckWorkflowSummarySchema = z.object({
 	stage: workflowStageSchema,
+	deckRevision: z.number().int().positive().optional(),
+	reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
 	outline: workflowOutlineSchema,
 	outlineRevision: z.string(),
 	candidateCount: z.number().optional(),
 	samplePage: z.number().optional(),
 	candidates: workflowCandidatesSchema,
 	selected: z.number().optional(),
+	editableSlides: z.array(deckSlideInfoSchema).optional(),
+	previousDownloads: z.array(z.object({
+		revision: z.number(),
+		image: z.string(),
+		editable: z.string().optional()
+	})).optional(),
 	produced: z.number().int().nonnegative(),
 	imagePptxRelPath: z.string().nullable(),
 	editablePptxRelPath: z.string().nullable()
@@ -1139,8 +1151,27 @@ async function inspectWorkflow(workspaceRoot, deckDir) {
 			"editable_ready"
 		].includes(state.stage) ? await read("dist/deck-images.pptx") : null;
 		const editable = state.stage === "editable_ready" ? await read("dist/deck-editable.pptx") : null;
+		const deckRevision = state.deckRevision ?? 1;
+		const archiveRoot = join(deckDir, "dist", "revisions");
+		const archives = deckRevision > 1 ? await readdir(archiveRoot).catch(() => []) : [];
+		const previousDownloads = [];
+		for (const dir of archives) {
+			if (!/^r[1-9]\d*$/.test(dir)) continue;
+			const revision = Number(dir.slice(1));
+			if (revision >= deckRevision) continue;
+			const image = await read(`dist/revisions/${dir}/deck-images.pptx`);
+			const native = await read(`dist/revisions/${dir}/deck-editable.pptx`);
+			if (image) previousDownloads.push({
+				revision,
+				image: image.relPath,
+				editable: native?.relPath
+			});
+		}
+		previousDownloads.sort((a, b) => b.revision - a.revision);
+		const editableSlides = editable && state.editablePreview ? await listImagesInDir(workspaceRoot, join(deckDir, "dist", "preview", state.editablePreview)) : [];
 		return {
 			mtimeMs: file.info.mtimeMs,
+			pageNumbers: new Set(Object.keys(state.pages).map(Number)),
 			workflow: {
 				stage: state.stage,
 				outline: state.outline,
@@ -1148,6 +1179,10 @@ async function inspectWorkflow(workspaceRoot, deckDir) {
 				...state.count !== void 0 ? { candidateCount: state.count } : {},
 				...state.samplePage !== void 0 ? { samplePage: state.samplePage } : {},
 				candidates: state.candidates,
+				reviewId: state.reviewId,
+				deckRevision,
+				previousDownloads,
+				editableSlides,
 				...state.approved !== null ? { selected: state.approved.number } : {},
 				produced: Object.keys(state.pages).length,
 				imagePptxRelPath: image?.relPath ?? null,
@@ -1175,7 +1210,7 @@ async function inspectDeckDir(workspaceRoot, deckDir) {
 	const pptx = workflow === null ? await findPptxInDist(workspaceRoot, deckDir) : null;
 	if (rawRefImages.length === 0 && exploreSlides.length === 0 && htmlInfo === null && pptx === null && workflow === null) return null;
 	const overview = rawRefImages.find((img) => img.kind === "overview") ?? null;
-	const slides = rawRefImages.filter((img) => img.kind === "slide");
+	const slides = rawRefImages.filter((img) => img.kind === "slide" && (!workflow || img.slideNumber !== null && workflow.pageNumbers.has(img.slideNumber)));
 	const verifyImages = await listImagesInDir(workspaceRoot, join(deckDir, "verify"), "verify");
 	const rel = toPosix$1(relative(workspaceRoot, deckDir));
 	const relPath = rel === "" ? "." : rel;
@@ -1990,6 +2025,7 @@ const DSH_PLUGIN_APPENDIX = `
 
 - **反问工具映射**：需要前期澄清少量关键前提时，使用宿主原生 \`ask_user_question\` 工具结构化提问，无需长段文字追问。
 - **生图执行路径**：PPT 样稿与成稿通过 slide_workflow.py render-draft / render-page 请求「生图设置」中的模型顺序，转换素材使用同一配置的 editppt image。发生自动切换时，向用户说明实际使用的备用模型。未配置或全部模型失败时，保留当前进度并提示检查渠道。
+- **风格选择题与右侧设计图共用一个回答**：每轮样稿齐全后读取 slide-workflow.json 的 reviewId。使用宿主的结构化提问工具发一道单选题，id 必须逐字使用 reviewId，选项以“设计稿 1 · …”“设计稿 2 · …”（英文 “Design 1 · …”）标明对应候选编号。接受自由填写的改稿、换组或恢复历史版本要求；完成后刷新面板，用新的 reviewId 重新提问。用户采用后只执行一次 approve-style，使用选中候选的当前 SHA。成稿和可编辑结果使用 canvas 预览，设计稿使用 reference。
 - **自动展开右侧预览栏（重要）**：每当生成或更新参考设计稿（如 \`s1.png\` / \`deck-2x2.png\`）、组装或更新 \`web/index.html\`、或导出 \`.pptx\` 后，**必须立即调用 \`oil_slide_open_preview\`**（传入 \`deckRelPath\` 和 \`tab: "reference"\` 或 \`"canvas"\`），自动展开并刷新右侧 Oil Slide 预览面板给用户查看。
 - 执行脚本前若不确定本机依赖，可调用 \`oil_slide_doctor\` 检查 Python 3.10+、Pillow、python-pptx、Playwright/Chromium 与生图凭据状态。
 - 需要将 \`web/index.html\` 编译为原生可编辑 \`.pptx\` 时，可直接调用 \`oil_slide_compile_pptx\`（支持 \`background: true\` 托管至后台任务，完成后会自动刷新右侧预览）。

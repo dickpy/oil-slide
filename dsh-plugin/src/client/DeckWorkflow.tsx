@@ -84,6 +84,12 @@ export function DeckWorkflow({ workflow, locale, onRequest, onOpen }: {
             onClick={() => onOpen(workflow.editablePptxRelPath!)}>{t("打开 / 下载可编辑 PPTX", "Open / download editable PPTX")}</button>
         )}
       </div>
+      {!!workflow.previousDownloads?.length && <details><summary>{t("历史成稿", "Previous exports")}</summary>
+        {workflow.previousDownloads.map(item => <div className="os-workflow-actions" key={item.revision}>
+          <span>v{item.revision}</span>
+          <button type="button" className="os-btn-surface os-btn-sm" onClick={() => onOpen(item.image)}>{t("纯图 PPTX", "Image PPTX")}</button>
+          {item.editable && <button type="button" className="os-btn-surface os-btn-sm" onClick={() => onOpen(item.editable!)}>{t("可编辑 PPTX", "Editable PPTX")}</button>}
+        </div>)}</details>}
     </section>
   );
 }

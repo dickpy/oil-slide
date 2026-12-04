@@ -16,7 +16,11 @@ export interface DeckWorkflowSummary {
   outlineRevision: string;
   candidateCount?: number;
   samplePage?: number;
-  candidates: Array<{ number: number; sha256: string; style: string }>;
+  candidates: Array<{ number: number; sha256: string; style: string; history?: string[] }>;
+  reviewId?: string;
+  deckRevision?: number;
+  editableSlides?: DeckSlideInfo[];
+  previousDownloads?: Array<{ revision: number; image: string; editable?: string }>;
   selected?: number;
   produced: number;
   imagePptxRelPath: string | null;

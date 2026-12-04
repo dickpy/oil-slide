@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { DeckSlideInfo, DeckSummary } from "../shared/types.ts";
+import { DesignReview, type DesignRequest } from "./DesignReview.tsx";
 import { tUi, type UiLocale } from "./i18n.ts";
 import {
   CheckIcon,
@@ -25,7 +26,9 @@ interface ReferenceGalleryProps {
   workspaceRoot: string | undefined;
   isActive?: boolean;
   fullscreenTrigger?: number;
-  onApproveDesign?: (prompt: string) => void;
+  onApproveDesign?: DesignRequest;
+  reviewBusy?: boolean;
+  selectedDesign?: number;
   onRequestRedraw: (slide: DeckSlideInfo, pageNum: number) => void;
   onToast: (message: string) => void;
 }
@@ -49,7 +52,7 @@ export function ReferenceGallery({
   workspaceRoot,
   isActive = true,
   fullscreenTrigger = 0,
-  onApproveDesign,
+  onApproveDesign, reviewBusy = false, selectedDesign,
   onRequestRedraw,
   onToast,
 }: ReferenceGalleryProps) {
@@ -60,7 +63,7 @@ export function ReferenceGallery({
   const fetchedRef = useRef<Set<string>>(new Set());
   const fetchedFullRef = useRef<Set<string>>(new Set());
 
-  const slides = deck.slides;
+  const slides = useMemo(() => deck.workflow ? [] : deck.slides, [deck.workflow, deck.slides]);
   const exploreSlides = deck.exploreSlides ?? [];
   const overview = deck.overview;
 
@@ -378,7 +381,7 @@ export function ReferenceGallery({
           <div className={slides.length > 0 ? "os-explore-section os-explore-divider" : "os-explore-section"}>
             <div className="os-explore-head">
               <span className="os-explore-title">
-                {tUi(locale, "explorePoolTitle", { count: exploreSlides.length })}
+                {deck.workflow ? (locale === "zh" ? "候选设计稿" : "Design samples") : tUi(locale, "explorePoolTitle", { count: exploreSlides.length })}
               </span>
             </div>
             <div className="os-explore-grid">
@@ -405,20 +408,22 @@ export function ReferenceGallery({
                       <span className="os-explore-name">
                         {candidate ? `${locale === "zh" ? "设计稿" : "Design"} ${candidate.number}` : item.name}
                       </span>
-                      {candidate && deck.workflow?.stage === "style_review" && onApproveDesign ? (
-                        <button className="os-btn-primary os-btn-sm" type="button" disabled={!src}
-                          title={candidate.style}
-                          onClick={() => onApproveDesign(locale === "zh"
-                            ? `我确认设计稿 ${candidate.number}（校验 ${candidate.sha256}）。保留样稿原图，以它为参考生成其余页面，先输出纯图 PPTX。`
-                            : `I approve design ${candidate.number} (SHA-256 ${candidate.sha256}). Keep this slide unchanged, use it as the reference for other pages, and export the image PPTX first.`)}>
-                          {locale === "zh" ? "采用设计稿" : "Use design"}
-                        </button>
-                      ) : <span className="os-explore-opt">{tUi(locale, "exploreOption", { idx: eIdx + 1 })}</span>}
+                      {candidate && deck.workflow?.selected === candidate.number && <strong>{locale === "zh" ? "已采用" : "Selected"}</strong>}
+                      {!candidate && <span className="os-explore-opt">{tUi(locale, "exploreOption", { idx: eIdx + 1 })}</span>}
                     </div>
+                    {candidate && deck.workflow?.stage === "style_review" && onApproveDesign && <DesignReview
+                      key={candidate.sha256} face={face} workspaceRoot={workspaceRoot} deck={deck} locale={locale}
+                      candidate={candidate} disabled={!src || reviewBusy} submitting={selectedDesign === candidate.number}
+                      onRequest={onApproveDesign} />}
                   </div>
                 );
               })}
             </div>
+            {deck.workflow?.stage === "style_review" && onApproveDesign && <button type="button"
+              className="os-btn-surface os-btn-sm os-new-designs" disabled={reviewBusy} onClick={() => void onApproveDesign(
+                locale === "zh" ? "都不满意。先执行 new-design-set，保留当前大纲、样稿页和数量，重新设计一组不同方向的候选。保留历史，全部生成后再让我选。"
+                : "Start with new-design-set. Replace the whole group with fresh directions for the same sample page and count. Keep history and ask again.")}>
+              {locale === "zh" ? "都不满意，换一组" : "Try a new set"}</button>}
           </div>
         )}
       </div>
