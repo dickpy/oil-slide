@@ -1,14 +1,14 @@
 import Schema from "@deepseek-ai/schemastery";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path, { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createHash, randomUUID } from "node:crypto";
-import { z } from "zod";
-import { homedir, tmpdir } from "node:os";
-import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { execFile, spawn } from "node:child_process";
+import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
+import { z } from "zod";
+import { createHash, randomUUID } from "node:crypto";
+import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { BUNDLED_SKILL_RANK } from "@deepseek-ai/dsh-skill";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 // src/host/assets.ts
@@ -95,15 +95,82 @@ async function loadBrandAssets(brandDir) {
 	brandCache.set(brandDir, result);
 	return result;
 }
-// src/host/credentials.ts
-function resolveOilSlideConfigPath(options = {}) {
-	const env = options.env ?? process.env;
-	const platform = options.platform ?? process.platform;
-	const home = options.homeDir ?? homedir();
-	const p = platform === "win32" ? path.win32 : path.posix;
-	const root = platform === "win32" ? env.APPDATA?.trim() || p.join(home, "AppData", "Roaming") : env.XDG_CONFIG_HOME?.trim() || p.join(home, ".config");
-	return p.join(root, "oil-slide", "config.json");
-}
+// src/shared/review.ts
+const pageSchema = z.object({
+	title: z.string().trim().min(1).max(4e3),
+	content: z.string().trim().min(1).max(4e3),
+	notes: z.string().max(4e3).optional(),
+	layout: z.string().max(4e3).optional(),
+	assets: z.string().max(4e3).optional()
+});
+const key = z.string().regex(/^[a-f0-9]{32}$/);
+const asset = z.union([z.object({ data: z.string().min(1).max(4194304) }), z.object({ path: z.string().min(1).max(2048) })]);
+const fields = {
+	name: z.string().trim().min(1).max(120),
+	colors: z.string().max(500),
+	font: z.string().max(500),
+	footer: z.string().max(500)
+};
+const brandSchema = z.object({
+	...fields,
+	id: key,
+	images: z.array(z.string()),
+	template: z.boolean().optional()
+});
+const regionSchema = z.object({
+	id: key,
+	number: z.number().int().positive(),
+	revision: z.number().int().positive(),
+	feedback: z.string(),
+	sha256: z.string(),
+	applying: z.boolean().optional()
+});
+const coord = z.number().int().min(0).max(1e3);
+const operationSchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("brands") }),
+	z.object({
+		kind: z.literal("save-brand"),
+		...fields,
+		logo: asset.optional(),
+		template: asset.optional()
+	}),
+	z.object({
+		kind: z.literal("outline"),
+		revision: z.string(),
+		pages: z.array(pageSchema).min(1).max(60),
+		brandId: key.nullable()
+	}),
+	z.object({
+		kind: z.literal("region"),
+		revision: z.number().int().positive(),
+		number: z.number().int().min(1).max(60),
+		feedback: z.string().trim().min(1).max(4e3),
+		box: z.tuple([
+			coord,
+			coord,
+			coord,
+			coord
+		])
+	}),
+	z.object({ kind: z.literal("region-status") }),
+	z.object({
+		kind: z.literal("resolve"),
+		id: key,
+		choice: z.enum(["keep", "apply"])
+	})
+]);
+const reviewRequestSchema = z.object({
+	workspaceRoot: z.string().optional(),
+	deckRelPath: z.string().min(1),
+	operation: operationSchema
+});
+const reviewResultSchema = z.object({
+	brands: z.array(brandSchema).optional(),
+	brand: brandSchema.optional(),
+	busy: z.boolean().optional(),
+	error: z.string().optional(),
+	revision: z.string().optional()
+});
 // src/shared/schemas.ts
 const emptyRequestSchema = z.object({});
 const brandAssetsResultSchema = z.object({
@@ -133,10 +200,7 @@ const workflowStageSchema = z.enum([
 	"converting",
 	"editable_ready"
 ]);
-const workflowOutlineSchema = z.array(z.object({
-	title: z.string(),
-	content: z.string()
-})).min(1).max(60);
+const workflowOutlineSchema = z.array(pageSchema).min(1).max(60);
 const workflowCandidatesSchema = z.array(z.object({
 	number: z.number().int().min(1).max(3),
 	sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -148,8 +212,11 @@ const workflowStateOnDiskSchema = z.object({
 	editablePreview: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 	stage: workflowStageSchema,
 	deckRevision: z.number().int().positive().optional(),
+	outlineQuestionId: z.string().regex(/^oil_outline_[a-f0-9]{16}$/).optional(),
 	reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
 	outline: workflowOutlineSchema,
+	brand: brandSchema.optional(),
+	regionProposal: regionSchema.optional(),
 	outlineRevision: z.string().regex(/^[a-f0-9]{12}$/),
 	count: z.number().int().min(1).max(3).optional(),
 	samplePage: z.number().int().min(1).max(60).optional(),
@@ -160,8 +227,11 @@ const workflowStateOnDiskSchema = z.object({
 const deckWorkflowSummarySchema = z.object({
 	stage: workflowStageSchema,
 	deckRevision: z.number().int().positive().optional(),
+	outlineQuestionId: z.string().regex(/^oil_outline_[a-f0-9]{16}$/).optional(),
 	reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
 	outline: workflowOutlineSchema,
+	brand: brandSchema.optional(),
+	regionProposal: regionSchema.optional(),
 	outlineRevision: z.string(),
 	candidateCount: z.number().optional(),
 	samplePage: z.number().optional(),
@@ -309,6 +379,15 @@ const imageModelDiscoverySchema = z.object({ models: z.array(z.object({
 	id: imageModelSchema,
 	imageHint: z.boolean()
 })) });
+// src/host/credentials.ts
+function resolveOilSlideConfigPath(options = {}) {
+	const env = options.env ?? process.env;
+	const platform = options.platform ?? process.platform;
+	const home = options.homeDir ?? homedir();
+	const p = platform === "win32" ? path.win32 : path.posix;
+	const root = platform === "win32" ? env.APPDATA?.trim() || p.join(home, "AppData", "Roaming") : env.XDG_CONFIG_HOME?.trim() || p.join(home, ".config");
+	return p.join(root, "oil-slide", "config.json");
+}
 // src/host/imageChannel.ts
 const legacySchema = z.object({
 	baseUrl: z.string(),
@@ -1174,10 +1253,13 @@ async function inspectWorkflow(workspaceRoot, deckDir) {
 			pageNumbers: new Set(Object.keys(state.pages).map(Number)),
 			workflow: {
 				stage: state.stage,
+				brand: state.brand,
+				regionProposal: state.regionProposal,
 				outline: state.outline,
 				outlineRevision: state.outlineRevision,
 				...state.count !== void 0 ? { candidateCount: state.count } : {},
 				...state.samplePage !== void 0 ? { samplePage: state.samplePage } : {},
+				outlineQuestionId: state.outlineQuestionId,
 				candidates: state.candidates,
 				reviewId: state.reviewId,
 				deckRevision,
@@ -1582,6 +1664,89 @@ async function readStandaloneDeckHtml(workspaceRoot, deckRelPath, options) {
 		signal: options?.signal
 	});
 }
+// src/host/review.ts
+const exec = promisify(execFile);
+async function runReview(assets, workspace, deck, op) {
+	const py = await resolveBestPython(assets);
+	if (!py) throw new Error("Python 3.10+ is required");
+	const tmp = await mkdtemp(join(tmpdir(), "oil-slide-review-"));
+	try {
+		const args = [
+			join(assets.scriptsDir, "slide_workflow.py"),
+			"--deck",
+			deck
+		];
+		const file = join(tmp, "input.json");
+		switch (op.kind) {
+			case "brands":
+				args.push("brand-list");
+				break;
+			case "save-brand":
+				await writeFile(file, JSON.stringify(op), { mode: 384 });
+				args.push("brand-create", "--workspace", workspace, "--file", file);
+				break;
+			case "outline":
+				await writeFile(file, JSON.stringify(op), { mode: 384 });
+				args.push("edit-outline", "--file", file);
+				break;
+			case "region":
+				args.push("propose-region", "--number", String(op.number), "--revision", String(op.revision), "--box", ...op.box.map(String), "--feedback=" + op.feedback);
+				break;
+			case "resolve":
+				args.push("resolve-region", "--proposal", op.id, "--choice", op.choice);
+				break;
+			default: throw new Error("Invalid deck operation");
+		}
+		const { stdout } = await exec(py.bin, args, {
+			cwd: deck,
+			env: {
+				...process.env,
+				PYTHONIOENCODING: "utf-8"
+			},
+			maxBuffer: 8 << 20,
+			windowsHide: true
+		});
+		const state = JSON.parse(stdout);
+		if (op.kind === "brands") return { brands: state };
+		if (op.kind === "save-brand") return { brand: state };
+		return { revision: state.outlineRevision };
+	} catch (cause) {
+		const stderr = cause.stderr;
+		if (stderr) throw new Error(stderr.trim().split("\n").at(-1)?.slice(0, 800));
+		throw cause;
+	} finally {
+		await rm(tmp, {
+			recursive: true,
+			force: true
+		});
+	}
+}
+var DeckReviewService = class {
+	jobs = /* @__PURE__ */ new Map();
+	async handle(assets, workspace, req, refresh) {
+		const deck = await resolveConfinedWorkspacePath(workspace, req.deckRelPath);
+		const op = req.operation;
+		if (op.kind === "region-status") return this.jobs.get(deck) ?? { busy: false };
+		if (op.kind === "region") {
+			if (this.jobs.get(deck)?.busy) throw new Error("A region edit is already running");
+			this.jobs.set(deck, { busy: true });
+			runReview(assets, workspace, deck, op).then(() => {
+				this.jobs.delete(deck);
+				refresh();
+			}, (err) => this.jobs.set(deck, {
+				busy: false,
+				error: String(err.message)
+			}));
+			return { busy: true };
+		}
+		const result = await runReview(assets, workspace, deck, op);
+		if (op.kind === "resolve") {
+			this.jobs.delete(deck);
+			refresh();
+		}
+		return result;
+	}
+};
 // src/host/compiler.ts
 const execFileAsync = promisify(execFile);
 function isSlideFragmentFilename(name) {
@@ -1795,6 +1960,7 @@ function invocation(method, request, result) {
 	};
 }
 const OIL_SLIDE_INVOCATIONS = [
+	invocation("reviewDeck", reviewRequestSchema, reviewResultSchema),
 	invocation("getImageChannels", emptyRequestSchema, imageChannelSettingsSchema),
 	invocation("saveImageChannels", imageChannelSettingsUpdateSchema, imageChannelSettingsSchema),
 	invocation("discoverImageModels", imageChannelConnectionSchema, imageModelDiscoverySchema),
@@ -1820,6 +1986,18 @@ var OilSlideService = class extends TypertRemoteService {
 		this.hostCtx = ctx;
 		this.assets = assets ?? resolvePluginAssets();
 		this.defaultWorkspaceRoot = config.defaultWorkspaceRoot;
+	}
+	deckReview = new DeckReviewService();
+	reviewDeck(request) {
+		const workspace = this.resolveWorkspaceRoot(request.workspaceRoot);
+		if (!workspace) throw new Error("No active workspace");
+		return this.deckReview.handle(this.assets, workspace, request, () => {
+			this.notifyPreview({
+				workspaceRoot: workspace,
+				deckRelPath: request.deckRelPath,
+				tab: "canvas"
+			});
+		});
 	}
 	getImageChannels() {
 		return getImageChannels();
@@ -2025,6 +2203,8 @@ const DSH_PLUGIN_APPENDIX = `
 
 - **反问工具映射**：需要前期澄清少量关键前提时，使用宿主原生 \`ask_user_question\` 工具结构化提问，无需长段文字追问。
 - **生图执行路径**：PPT 样稿与成稿通过 slide_workflow.py render-draft / render-page 请求「生图设置」中的模型顺序，转换素材使用同一配置的 editppt image。发生自动切换时，向用户说明实际使用的备用模型。未配置或全部模型失败时，保留当前进度并提示检查渠道。
+- 大纲阶段让用户在右侧编辑、选择品牌资料及样稿数量。需要对话确认时只发一道单选题，使用当前状态的 outlineQuestionId 作为 id，接受面板提交的最新版本、页码和数量。生成前重新读取状态。
+- 圈选修改在幻灯片预览中直接生成候选并由用户决定是否采用。更新可编辑版时按 editable-prepare 返回的 changed 页码映射重建，若没有变化则直接 editable-finalize。
 - **风格选择题与右侧设计图共用一个回答**：每轮样稿齐全后读取 slide-workflow.json 的 reviewId。使用宿主的结构化提问工具发一道单选题，id 必须逐字使用 reviewId，选项以“设计稿 1 · …”“设计稿 2 · …”（英文 “Design 1 · …”）标明对应候选编号。接受自由填写的改稿、换组或恢复历史版本要求；完成后刷新面板，用新的 reviewId 重新提问。用户采用后只执行一次 approve-style，使用选中候选的当前 SHA。成稿和可编辑结果使用 canvas 预览，设计稿使用 reference。
 - **自动展开右侧预览栏（重要）**：每当生成或更新参考设计稿（如 \`s1.png\` / \`deck-2x2.png\`）、组装或更新 \`web/index.html\`、或导出 \`.pptx\` 后，**必须立即调用 \`oil_slide_open_preview\`**（传入 \`deckRelPath\` 和 \`tab: "reference"\` 或 \`"canvas"\`），自动展开并刷新右侧 Oil Slide 预览面板给用户查看。
 - 执行脚本前若不确定本机依赖，可调用 \`oil_slide_doctor\` 检查 Python 3.10+、Pillow、python-pptx、Playwright/Chromium 与生图凭据状态。

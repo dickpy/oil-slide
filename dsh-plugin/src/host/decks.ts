@@ -320,10 +320,10 @@ async function inspectWorkflow(workspaceRoot: string, deckDir: string): Promise<
       mtimeMs: file.info.mtimeMs,
       pageNumbers: new Set(Object.keys(state.pages).map(Number)),
       workflow: {
-        stage: state.stage, outline: state.outline, outlineRevision: state.outlineRevision,
+        stage: state.stage, brand: state.brand, regionProposal: state.regionProposal, outline: state.outline, outlineRevision: state.outlineRevision,
         ...(state.count !== undefined ? { candidateCount: state.count } : {}),
         ...(state.samplePage !== undefined ? { samplePage: state.samplePage } : {}),
-        candidates: state.candidates, reviewId: state.reviewId, deckRevision, previousDownloads, editableSlides,
+        outlineQuestionId: state.outlineQuestionId, candidates: state.candidates, reviewId: state.reviewId, deckRevision, previousDownloads, editableSlides,
         ...(state.approved !== null ? { selected: state.approved.number } : {}),
         produced: Object.keys(state.pages).length,
         imagePptxRelPath: image?.relPath ?? null,

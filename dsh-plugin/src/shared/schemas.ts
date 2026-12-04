@@ -1,3 +1,4 @@
+import { pageSchema, brandSchema, regionSchema } from "./review.ts";
 import { z } from "zod";
 
 export const emptyRequestSchema = z.object({});
@@ -18,9 +19,7 @@ export const deckSlideInfoSchema = z.object({
 });
 
 const workflowStageSchema = z.enum(["outline_review", "drafts", "style_review", "production", "image_ready", "converting", "editable_ready"]);
-const workflowOutlineSchema = z.array(z.object({
-  title: z.string(), content: z.string(),
-})).min(1).max(60);
+const workflowOutlineSchema = z.array(pageSchema).min(1).max(60);
 const workflowCandidatesSchema = z.array(z.object({
   number: z.number().int().min(1).max(3),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -32,8 +31,11 @@ export const workflowStateOnDiskSchema = z.object({
   editablePreview: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   stage: workflowStageSchema,
   deckRevision: z.number().int().positive().optional(),
+  outlineQuestionId: z.string().regex(/^oil_outline_[a-f0-9]{16}$/).optional(),
   reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
   outline: workflowOutlineSchema,
+  brand: brandSchema.optional(),
+  regionProposal: regionSchema.optional(),
   outlineRevision: z.string().regex(/^[a-f0-9]{12}$/),
   count: z.number().int().min(1).max(3).optional(),
   samplePage: z.number().int().min(1).max(60).optional(),
@@ -44,8 +46,11 @@ export const workflowStateOnDiskSchema = z.object({
 export const deckWorkflowSummarySchema = z.object({
   stage: workflowStageSchema,
   deckRevision: z.number().int().positive().optional(),
+  outlineQuestionId: z.string().regex(/^oil_outline_[a-f0-9]{16}$/).optional(),
   reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
   outline: workflowOutlineSchema,
+  brand: brandSchema.optional(),
+  regionProposal: regionSchema.optional(),
   outlineRevision: z.string(),
   candidateCount: z.number().optional(),
   samplePage: z.number().optional(),

@@ -1,3 +1,4 @@
+import { reviewRequestSchema, reviewResultSchema } from "./review.ts";
 import type { InvocationDescriptor } from "@deepseek-ai/dsh-typert-protocol";
 import type { z } from "zod";
 
@@ -61,6 +62,7 @@ function invocation(
 }
 
 export const OIL_SLIDE_INVOCATIONS: readonly InvocationDescriptor[] = [
+  invocation("reviewDeck", reviewRequestSchema, reviewResultSchema),
   invocation("getImageChannels", emptyRequestSchema, imageChannelSettingsSchema),
   invocation("saveImageChannels", imageChannelSettingsUpdateSchema, imageChannelSettingsSchema),
   invocation("discoverImageModels", imageChannelConnectionSchema, imageModelDiscoverySchema),

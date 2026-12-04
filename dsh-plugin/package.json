@@ -1,6 +1,6 @@
 {
   "name": "dsh-oil-slide",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Oil Slide plugin for DeepSeek Harness with a Studio-aligned design draft gallery, live HTML slide canvas, offline HTML export, and editable native PPTX export",
   "author": "Oil Oil",
   "homepage": "https://slide.oiloil.org",

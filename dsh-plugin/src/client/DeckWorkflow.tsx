@@ -1,13 +1,16 @@
+import { OutlineEditor } from "./OutlineEditor.tsx";
+import type { ReviewAction } from "../shared/review.ts";
 import React, { useState } from "react";
 import type { DeckWorkflowSummary } from "../shared/types.ts";
 import type { UiLocale } from "./i18n.ts";
 
-export function DeckWorkflow({ workflow, locale, onRequest, onOpen }: {
-  workflow: DeckWorkflowSummary;
+export function DeckWorkflow({ workflow, locale, onRequest, onOpen, action }: {
+  action: ReviewAction; workflow: DeckWorkflowSummary;
   locale: UiLocale;
   onRequest: (prompt: string) => void;
   onOpen: (path: string) => void;
 }) {
+  const [editing, setEditing] = useState(false);
   const [count, setCount] = useState(0);
   const [sample, setSample] = useState(Math.min(2, workflow.outline.length));
   const zh = locale === "zh";
@@ -31,14 +34,7 @@ export function DeckWorkflow({ workflow, locale, onRequest, onOpen }: {
         ))}
       </ol>
       {approval && (<>
-        <details open>
-          <summary>{t("逐页大纲", "Review the outline")} · {workflow.outline.length}</summary>
-          <ol className="os-workflow-outline">
-            {workflow.outline.map((page, index) => <li key={index}>
-              <strong>{page.title}</strong><span>{page.content}</span>
-            </li>)}
-          </ol>
-        </details>
+        <OutlineEditor workflow={workflow} locale={locale} action={action} sample={sample} onSample={setSample} onEditing={setEditing}/>
         <div className="os-workflow-actions">
           <label>{t("设计稿数量", "Style samples")}
             <select value={count} onChange={(e) => setCount(Number(e.target.value))}>
@@ -51,7 +47,7 @@ export function DeckWorkflow({ workflow, locale, onRequest, onOpen }: {
               {workflow.outline.map((_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
             </select>
           </label>
-          <button className="os-btn-primary os-btn-sm" type="button" disabled={!count}
+          <button className="os-btn-primary os-btn-sm" type="button" disabled={!count || editing || sample > workflow.outline.length}
             onClick={() => onRequest(t(
               `我确认大纲版本 ${workflow.outlineRevision}。用第 ${sample} 页出 ${count} 张设计稿，生成后停下等我选；不要出整套。`,
               `I approve outline revision ${workflow.outlineRevision}. Use page ${sample} for ${count} design samples. Stop for style approval, before producing the deck.`,
@@ -69,14 +65,14 @@ export function DeckWorkflow({ workflow, locale, onRequest, onOpen }: {
           <button className="os-btn-surface os-btn-sm" type="button"
             onClick={() => onOpen(workflow.imagePptxRelPath!)}>{t("打开 / 下载纯图 PPTX", "Open / download image PPTX")}</button>
         )}
-        {conversion && workflow.imagePptxRelPath && (
+        {conversion && !workflow.regionProposal && workflow.imagePptxRelPath && (
           <button className="os-btn-primary os-btn-sm" type="button"
             onClick={() => onRequest(stage === "image_ready" ? t(
               "我确认这套图片成稿，请按原图还原成原生可编辑 PPTX，保留纯图版。请先检查并说明编辑转换所需的本地环境。",
               "I approve the image deck. Reconstruct the approved slides as a native editable PPTX and keep the image PPTX. Check the conversion prerequisites first.",
             ) : t("请继续当前可编辑 PPTX 转换，从已有进度继续，不要重新出图。",
               "Resume the current editable PPTX conversion without regenerating the approved slides."))}>
-            {stage === "image_ready" ? t("生成可编辑 PPT", "Generate editable PPT") : t("继续可编辑转换", "Resume editable conversion")}
+            {stage === "image_ready" ? (workflow.previousDownloads?.some(d=>d.editable) ? t("按页更新可编辑 PPT","Update editable slides") : t("生成可编辑 PPT", "Generate editable PPT")) : t("继续可编辑转换", "Resume editable conversion")}
           </button>
         )}
         {workflow.editablePptxRelPath && (

@@ -1,0 +1,34 @@
+import { z } from "zod";
+
+export const pageSchema = z.object({
+  title: z.string().trim().min(1).max(4000), content: z.string().trim().min(1).max(4000),
+  notes: z.string().max(4000).optional(), layout: z.string().max(4000).optional(), assets: z.string().max(4000).optional(),
+});
+const key = z.string().regex(/^[a-f0-9]{32}$/);
+const asset = z.union([z.object({ data: z.string().min(1).max(4 * 1024 * 1024) }), z.object({ path: z.string().min(1).max(2048) })]);
+const fields = { name: z.string().trim().min(1).max(120), colors: z.string().max(500), font: z.string().max(500), footer: z.string().max(500) };
+export const brandSchema = z.object({ ...fields, id: key, images: z.array(z.string()), template: z.boolean().optional() });
+export const regionSchema = z.object({ id: key, number: z.number().int().positive(), revision: z.number().int().positive(),
+  feedback: z.string(), sha256: z.string(), applying: z.boolean().optional() });
+const coord = z.number().int().min(0).max(1000);
+export const operationSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("brands") }),
+  z.object({ kind: z.literal("save-brand"), ...fields, logo: asset.optional(), template: asset.optional() }),
+  z.object({ kind: z.literal("outline"), revision: z.string(), pages: z.array(pageSchema).min(1).max(60), brandId: key.nullable() }),
+  z.object({ kind: z.literal("region"), revision: z.number().int().positive(), number: z.number().int().min(1).max(60),
+    feedback: z.string().trim().min(1).max(4000), box: z.tuple([coord, coord, coord, coord]) }),
+  z.object({ kind: z.literal("region-status") }),
+  z.object({ kind: z.literal("resolve"), id: key, choice: z.enum(["keep", "apply"]) }),
+]);
+export const reviewRequestSchema = z.object({ workspaceRoot: z.string().optional(), deckRelPath: z.string().min(1), operation: operationSchema });
+export const reviewResultSchema = z.object({
+  brands: z.array(brandSchema).optional(), brand: brandSchema.optional(), busy: z.boolean().optional(), error: z.string().optional(),
+  revision: z.string().optional(),
+});
+export type OutlinePage = z.infer<typeof pageSchema>;
+export type Brand = z.infer<typeof brandSchema>;
+export type RegionProposal = z.infer<typeof regionSchema>;
+export type ReviewOperation = z.infer<typeof operationSchema>;
+export type ReviewRequest = z.infer<typeof reviewRequestSchema>;
+export type ReviewResult = z.infer<typeof reviewResultSchema>;
+export type ReviewAction = (operation: ReviewOperation) => Promise<ReviewResult>;

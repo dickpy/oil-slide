@@ -1,3 +1,4 @@
+import type { ReviewOperation } from "../shared/review.ts";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -235,6 +236,14 @@ export function OilSlideTab({
     return decks.find((d) => d.id === selectedDeckId) ?? decks[0] ?? null;
   }, [decks, selectedDeckId]);
 
+  const activePath = activeDeck?.relPath;
+  const reviewAction = useCallback(async (operation: ReviewOperation) => {
+    if (!activePath) throw new Error("No active deck");
+    const result = await face.reviewDeck({ workspaceRoot, deckRelPath: activePath, operation });
+    if (operation.kind === "outline" || operation.kind === "resolve") await refreshDecks(false);
+    return result;
+  }, [activePath, face, workspaceRoot, refreshDecks]);
+
   // Reset cached slide count when deck changes
   useEffect(() => {
     setCanvasSlideCount(0);
@@ -394,7 +403,8 @@ export function OilSlideTab({
       const mode = await face.requestWorkflow?.(sessionId, `${text}\n\n${suffix}${JSON.stringify(activeDeck.relPath)}`, styleAction ? {
         reviewId: activeDeck.workflow.reviewId, selected, candidates: activeDeck.workflow.candidates.map(c => c.number),
         legacySingleDeck: decks.length === 1,
-      } : undefined);
+      } : activeDeck.workflow.stage === "outline_review" && activeDeck.workflow.outlineQuestionId
+        ? { outlineId: activeDeck.workflow.outlineQuestionId } : undefined);
       if (mode === "blocked") {
         if (styleAction) setSentReview(null);
         showToast(zh ? "当前对话正在等待另一项确认，请先处理左侧问题。" : "Resolve the active chat question before continuing.");
@@ -630,7 +640,7 @@ export function OilSlideTab({
 
       {activeDeck?.workflow && (
         <DeckWorkflow
-          key={`${activeDeck.id}:${activeDeck.workflow.outlineRevision}`}
+          key={`${workspaceRoot}:${activeDeck.id}`} action={reviewAction}
           workflow={activeDeck.workflow}
           locale={locale}
           onRequest={(prompt) => void requestWorkflow(prompt)}
@@ -644,7 +654,7 @@ export function OilSlideTab({
           activeDeck?.workflow ? null : <EmptyEasel brand={brand} locale={locale} />
         ) : (
           <>
-            {activeTab === "canvas" && stagedSlides && <SlideReview key={activeDeck.id} deck={activeDeck} face={face} locale={locale}
+            {activeTab === "canvas" && stagedSlides && <SlideReview action={reviewAction} key={activeDeck.id} deck={activeDeck} face={face} locale={locale}
               workspaceRoot={workspaceRoot} fullscreen={isFullscreen} onExit={() => setIsFullscreen(false)}
               onRequest={text => requestWorkflow(text)} />}
             {!stagedSlides && (mountedTabs.canvas || (activeTab === "canvas" && hasHtml)) && hasHtml && (

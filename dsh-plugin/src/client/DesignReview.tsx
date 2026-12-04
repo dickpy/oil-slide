@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import type { DeckSummary, DeckWorkflowSummary } from "../shared/types.ts";
-import { FeedbackForm, ReviewImage } from "./SlideReview.tsx";
+import { FeedbackForm, ReviewImage } from "./ReviewControls.tsx";
 import type { OilSlideClientFace } from "./rpc.ts";
 import type { UiLocale } from "./i18n.ts";
 

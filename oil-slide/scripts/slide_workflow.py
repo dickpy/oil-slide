@@ -12,6 +12,9 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from types import SimpleNamespace
+from slide_brand import list_brands, save_brand, attach_brand, brand_inputs
+
 
 STATE = "slide-workflow.json"
 CANVASES = {"16:9": (1536, 864), "3:4": (1104, 1472), "9:16": (864, 1536), "1:1": (1024, 1024)}
@@ -97,12 +100,12 @@ def canvas_image(src, out, ratio):
         atomic_write(out, buf.getvalue())
 
 
-def assemble(root, state, pages):
+def assemble(root, state, pages, destination=IMAGE_PPTX):
     path = VENDOR / "codex-ppt" / "assemble_ppt.py"
     spec = importlib.util.spec_from_file_location("oil_codex_ppt_assemble", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    out = inside(root, IMAGE_PPTX)
+    out = inside(root, destination)
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp) / "result.pptx"
@@ -199,6 +202,10 @@ def render_editable_preview(root, state, pptx):
 
 def read_outline(file):
     outline = json.loads(file.read_text(encoding="utf-8"))
+    return validate_outline(outline)
+
+
+def validate_outline(outline):
     need(isinstance(outline, list) and 1 <= len(outline) <= 60, "Outline needs 1–60 pages")
     for index, page in enumerate(outline, 1):
         need(isinstance(page, dict) and set(page) <= {"title", "content", "layout", "notes", "assets"},
@@ -241,6 +248,11 @@ Approved visual direction: {draft['style']}
 
 
 def provider_render(root, prompt, refs, state, out, a):
+    brand_prompt, brand_refs = brand_inputs(state)
+    prompt += brand_prompt
+    # Keep the style anchor first and the previously rendered page last.
+    split = 1 if refs else 0
+    refs = [*refs[:split], *brand_refs, *refs[split:]]
     engine = VENDOR / "image-to-editable-ppt/cli/editppt/runtime/image_gen.py"
     with tempfile.TemporaryDirectory() as tmp:
         ask = Path(tmp) / "prompt.txt"
@@ -262,13 +274,33 @@ def provider_render(root, prompt, refs, state, out, a):
 
 def update(root, a):
     file = inside(root, STATE)
-    if a.cmd == "outline":
+    if a.cmd == "brand-list":
+        return list_brands()
+    if a.cmd == "brand-create":
+        return save_brand(json.loads(a.file.read_text(encoding="utf-8")), a.workspace.resolve())
+    if a.cmd in {"outline", "edit-outline"}:
         old = json.loads(file.read_text(encoding="utf-8")) if file.is_file() else None
-        need(not old or old["stage"] == "outline_review", "Outline already approved; use a new deck for a revision")
-        state = dict(version=1, stage="outline_review", outline=read_outline(a.file), ratio=a.ratio,
+        need(not old or old["stage"] == "outline_review", "The outline has already been approved")
+        brand = (old or {}).get("brand")
+        if a.cmd == "edit-outline":
+            data = json.loads(a.file.read_text(encoding="utf-8"))
+            need(old and old["outlineRevision"] == data["revision"], "The outline changed. Refresh and reapply your changes.")
+            pages = validate_outline(data["pages"])
+            ratio = old["ratio"]
+            if "brandId" in data:
+                brand = attach_brand(root, data["brandId"]) if data["brandId"] else None
+        else:
+            pages = read_outline(a.file)
+            ratio = a.ratio
+        state = dict(version=1, stage="outline_review", outline=pages, ratio=ratio,
+                     outlineQuestionId=(old or {}).get("outlineQuestionId") or "oil_outline_" + uuid.uuid4().hex[:16],
                      candidates=[], approved=None, pages={})
+        identity = [pages, ratio]
+        if brand:
+            state["brand"] = brand
+            identity.append(brand["id"])
         state["outlineRevision"] = hashlib.sha256(json.dumps(
-            [state["outline"], a.ratio], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
+            identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
     else:
         need(file.is_file(), "Create and review an outline first")
         state = json.loads(file.read_text(encoding="utf-8"))
@@ -378,11 +410,64 @@ def update(root, a):
         if stage == "production":
             state["stage"] = "image_ready"
     elif a.cmd == "approve-images":
+        need(not state.get("regionProposal"), "Review the region proposal first")
         need(stage == "image_ready", "The image PPTX must be available and reviewed before conversion")
         checked_pages(root, state)
         need(inside(root, IMAGE_PPTX).is_file(), "Re-export the missing image PPTX before conversion")
         state["stage"] = "converting"
+    elif a.cmd == "propose-region":
+        need(stage in {"image_ready", "editable_ready"} and state.get("deckRevision", 1) == a.revision,
+             "Finish or refresh the current revision before editing a region")
+        need(not state.get("regionProposal"), "Review the existing proposal first")
+        need(1 <= a.number <= len(state["outline"]) and a.feedback.strip(), "Choose a page and describe the change")
+        x, y, right, bottom = a.box
+        need(0 <= x < right <= 1000 and 0 <= y < bottom <= 1000, "Invalid region coordinates")
+        from PIL import Image, ImageDraw
+        source = checked_pages(root, state)[a.number - 1]
+        proposal = uuid.uuid4().hex
+        folder = inside(root, f"assets/region-edits/{proposal}")
+        folder.mkdir(parents=True)
+        with tempfile.TemporaryDirectory(dir=folder) as tmp, Image.open(source) as original:
+            w, h = original.size
+            box = (x*w//1000, y*h//1000, (right*w+999)//1000, (bottom*h+999)//1000)
+            guide = original.convert("RGB")
+            ImageDraw.Draw(guide).rectangle((box[0], box[1], box[2]-1, box[3]-1), outline="#e92940", width=max(2, w//450))
+            guide_path = Path(tmp) / "guide.png"
+            guide.save(guide_path)
+            generated = Path(tmp) / "generated.png"
+            provider_render(root, "Edit the first full slide, keeping all elements aligned. The last image marks "
+                            "the edit area in red. Return the full slide without the red border. User feedback: " +
+                            a.feedback, [source.relative_to(root), guide_path.relative_to(root)], state, generated, a)
+            with Image.open(generated) as result:
+                merged = original.convert("RGB")
+                merged.paste(result.crop(box), box[:2])
+                merged.save(folder / "candidate.png")
+        state["regionProposal"] = dict(id=proposal, number=a.number, revision=a.revision, box=a.box,
+                                       feedback=a.feedback, sha256=digest(folder / "candidate.png"))
+    elif a.cmd == "resolve-region":
+        item = state.get("regionProposal")
+        need(item and item["id"] == a.proposal, "The proposal has already been resolved or replaced")
+        if a.choice == "keep":
+            need(not item.get("applying"), "Finish applying this proposal")
+        else:
+            candidate = inside(root, f"assets/region-edits/{item['id']}/candidate.png")
+            need(digest(candidate) == item["sha256"], "Proposal changed on disk")
+            rev, page = item["revision"], item["number"]
+            if not item.get("applying"):
+                need(state.get("deckRevision", 1) == rev and stage in {"image_ready", "editable_ready"}, "Stale proposal")
+                item["applying"] = True
+                atomic_write(file, json.dumps(state, ensure_ascii=False).encode())
+            if state.get("deckRevision", 1) == rev:
+                state = update(root, SimpleNamespace(cmd="revise-pages", revision=rev, number=[page], restyle=False,
+                                                     feedback=item["feedback"], applying=True))
+            need(state.get("deckRevision") == rev + 1, "Proposal revision no longer active")
+            if state["stage"] == "production":
+                if str(page) not in state["pages"]:
+                    state = update(root, SimpleNamespace(cmd="add-page", number=page, image=candidate))
+                state = update(root, SimpleNamespace(cmd="export-images"))
+        del state["regionProposal"]
     elif a.cmd == "revise-pages":
+        need(not state.get("regionProposal") or getattr(a, "applying", False), "Review the region proposal first")
         need(stage in {"image_ready", "editable_ready", "converting"}, "Finish the current page revision first")
         feedback = (a.feedback or "").strip()
         sample = state["samplePage"]
@@ -415,15 +500,31 @@ def update(root, a):
         need(stage == "converting", "Confirm the image deck and request editable PPTX first")
         pages = checked_pages(root, state)
         target = run_path(root, state)
+        plan_file = inside(root, target.parent / (target.name + "-oil-update.json"))
+        target.mkdir(parents=True, exist_ok=True)
+        if plan_file.exists():
+            plan = json.loads(plan_file.read_text(encoding="utf-8"))
+        else:
+            from slide_incremental import previous_deck
+            plan = None if (target / "deck_manifest.json").exists() else previous_deck(root, state.get("deckRevision", 1), pages)
+            atomic_write(plan_file, json.dumps(plan).encode())
+        changed = plan["changed"] if plan else list(range(1, len(pages)+1))
+        if not changed:
+            return dict(run=str(target), pages=0, changed=[], reused=len(pages), next=["editable-finalize"])
         if not (target / "deck_manifest.json").is_file():
-            command = ["prepare", inside(root, IMAGE_PPTX), "--job-dir", target, "--serial-local"]
+            source = inside(root, IMAGE_PPTX)
+            if plan:
+                source = target.parent / "changed-input.pptx"
+                assemble(root, dict(state, outline=[state["outline"][n-1] for n in changed]),
+                         [pages[n-1] for n in changed], source)
+            command = ["prepare", source, "--job-dir", target, "--serial-local"]
             command += ["--image-backend", "openai-compatible-api"]
             editppt(command)
         else:
             manifest = json.loads((target / "deck_manifest.json").read_text(encoding="utf-8"))
             if (manifest.get("image_backend") or {}).get("backend_id") != "openai-compatible-api":
                 editppt(["run", "backend", target, "--mode", "openai-compatible-api"])
-        return dict(run=str(target), pages=len(pages),
+        return dict(run=str(target), pages=len(changed), changed=changed, reused=len(pages)-len(changed),
                     next=["editppt", "run", "next", str(target), "--json"])
     elif a.cmd == "editable-finalize":
         need(stage == "converting", "Approve image conversion before finalizing an editable PPTX")
@@ -431,12 +532,22 @@ def update(root, a):
         target = run_path(root, state)
         out = inside(root, EDITABLE_PPTX)
         with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
-            editppt(["run", "finalize", target])
-            manifest = json.loads((target / "deck_manifest.json").read_text(encoding="utf-8"))
-            result = inside(target.resolve(), manifest["output"])
-            need(result.is_file(), "Converter did not produce an editable PPTX")
+            plan_file = inside(root, target.parent / (target.name + "-oil-update.json"))
+            plan = json.loads(plan_file.read_text(encoding="utf-8")) if plan_file.is_file() else None
+            result = None
+            if not plan or plan["changed"]:
+                editppt(["run", "finalize", target])
+                manifest = json.loads((target / "deck_manifest.json").read_text(encoding="utf-8"))
+                result = inside(target.resolve(), manifest["output"])
+                need(result.is_file(), "Converter did not produce an editable PPTX")
             staged = Path(tmp) / "result.pptx"
-            shutil.copyfile(result, staged)
+            if plan:
+                base = inside(root, plan["base"])
+                need(digest(base) == plan["baseHash"], "Previous editable PPTX changed during conversion")
+                from slide_incremental import patch_native_slides
+                patch_native_slides(base, result, plan["changed"], staged)
+            else:
+                shutil.copyfile(result, staged)
             check_editable(staged, pages)
             staged.replace(out)
         state["stage"] = "editable_ready"
@@ -455,7 +566,11 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--deck", required=True, type=Path)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for cmd in ["status", "export-images", "approve-images", "editable-finalize", "preview-editable"]:
+    sub.add_parser("edit-outline").add_argument("--file", required=True, type=Path)
+    brand = sub.add_parser("brand-create")
+    brand.add_argument("--file", required=True, type=Path)
+    brand.add_argument("--workspace", required=True, type=Path)
+    for cmd in ["brand-list", "status", "export-images", "approve-images", "editable-finalize", "preview-editable"]:
         sub.add_parser(cmd)
     revise = sub.add_parser("revise-pages")
     revise.add_argument("--feedback")
@@ -475,6 +590,15 @@ def parser():
         command.add_argument("--quality", choices=["low", "medium", "high", "auto"], default="high")
         command.add_argument("--ref", action="append", default=[], help="Task-local asset, relative to deck")
 
+    region = sub.add_parser("propose-region")
+    region.add_argument("--number", required=True, type=int)
+    region.add_argument("--revision", required=True, type=int)
+    region.add_argument("--box", nargs=4, required=True, type=int)
+    region.add_argument("--feedback", required=True)
+    render_args(region)
+    resolve = sub.add_parser("resolve-region")
+    resolve.add_argument("--proposal", required=True)
+    resolve.add_argument("--choice", required=True, choices=["keep", "apply"])
     for cmd in ("add-draft", "render-draft"):
         draft = sub.add_parser(cmd)
         draft.add_argument("--number", required=True, type=int)
@@ -508,7 +632,7 @@ def main():
     args = parser().parse_args()
     root = args.deck.resolve()
     try:
-        if args.cmd in {"status", "page-prompt"}:
+        if args.cmd in {"status", "page-prompt", "brand-list", "brand-create"}:
             result = update(root, args)
         else:
             with lock(root):

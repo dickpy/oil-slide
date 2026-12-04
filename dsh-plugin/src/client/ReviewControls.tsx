@@ -1,0 +1,66 @@
+import React, { useEffect, useRef, useState } from "react";
+import type { UiLocale } from "./i18n.ts";
+import type { OilSlideClientFace } from "./rpc.ts";
+import { buildImageCacheKey, getCachedImageDataUrl, setCachedImageDataUrl } from "./imageCache.ts";
+
+export interface ReviewProps {
+  face: OilSlideClientFace;
+  workspaceRoot?: string;
+  locale: UiLocale;
+}
+
+export function ReviewImage({ face, workspaceRoot, path, stamp, thumb = false, label }: Omit<ReviewProps, "locale"> & {
+  path: string; stamp: number; thumb?: boolean; label: string;
+}) {
+  const key = buildImageCacheKey(workspaceRoot, path, stamp, thumb ? "thumb" : "full");
+  const ref = useRef<HTMLSpanElement>(null);
+  const [image, setImage] = useState({ key: "", src: "" });
+  const [failed, setFailed] = useState("");
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        let src = getCachedImageDataUrl(key);
+        if (!src) {
+          const result = await face.getWorkspaceImageDataUrl(path, workspaceRoot, { maxWidth: thumb ? 360 : 2048, quality: thumb ? 80 : 94 });
+          if (!result.found) throw new Error(result.error);
+          src = result.dataUrl;
+          setCachedImageDataUrl(key, src);
+        }
+        if (active) setImage({ key, src });
+      } catch { if (active) setFailed(key); }
+    };
+    let observer: IntersectionObserver | undefined;
+    if (thumb && ref.current && typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) { observer?.disconnect(); void load(); }
+      }, { rootMargin: "120px" });
+      observer.observe(ref.current);
+    } else void load();
+    return () => { active = false; observer?.disconnect(); };
+  }, [face, workspaceRoot, key, path, thumb]);
+  return <span className="os-review-image" ref={ref}>
+    {image.key === key ? <img src={image.src} alt={label} /> : failed === key ? label : <span className="os-spinner" />}
+  </span>;
+}
+
+export function FeedbackForm({ locale, onSend, onCancel, children }: {
+  locale: UiLocale; onSend: (text: string) => Promise<boolean>; onCancel: () => void; children?: React.ReactNode;
+}) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const zh = locale === "zh";
+  return <form className="os-feedback" onSubmit={async event => {
+    event.preventDefault();
+    if (busy || !text.trim()) return;
+    setBusy(true);
+    try { if (await onSend(text.trim())) onCancel(); }
+    finally { setBusy(false); }
+  }}>
+    {children}
+    <textarea autoFocus aria-label={zh ? "修改意见" : "Revision notes"} placeholder={zh ? "想保留什么，想改哪里？" : "What should change or stay the same?"}
+      rows={3} maxLength={4000} value={text} onChange={e => setText(e.target.value)} />
+    <div className="os-workflow-actions"><button type="button" className="os-btn-surface os-btn-sm" onClick={onCancel}>{zh ? "取消" : "Cancel"}</button>
+      <button disabled={busy || !text.trim()} className="os-btn-primary os-btn-sm">{zh ? "提交修改" : "Send changes"}</button></div>
+  </form>;
+}

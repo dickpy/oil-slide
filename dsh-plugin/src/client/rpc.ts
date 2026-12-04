@@ -1,3 +1,4 @@
+import type { ReviewRequest, ReviewResult } from "../shared/review.ts";
 import type {
   BrandAssetsResult,
   ImageChannelSettings,
@@ -23,6 +24,7 @@ export interface RemoteAnswer<T> {
 }
 
 export interface OilSlideRemoteWire {
+  reviewDeck: (request: ReviewRequest) => Promise<RemoteAnswer<ReviewResult>>;
   getImageChannels: (req: Record<string, never>) => Promise<RemoteAnswer<ImageChannelSettings>>;
   saveImageChannels: (req: ImageChannelSettingsUpdate) => Promise<RemoteAnswer<ImageChannelSettings>>;
   discoverImageModels: (req: ImageChannelConnection) => Promise<RemoteAnswer<ImageModelDiscovery>>;
@@ -39,6 +41,7 @@ export interface OilSlideRemoteWire {
 }
 
 export interface OilSlideClientFace {
+  reviewDeck: (request: ReviewRequest) => Promise<ReviewResult>;
   getImageChannels: () => Promise<ImageChannelSettings>;
   saveImageChannels: (req: ImageChannelSettingsUpdate) => Promise<ImageChannelSettings>;
   isReady: () => boolean;
@@ -66,7 +69,7 @@ export interface OilSlideClientFace {
     afterSeq: number,
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ) => Promise<WaitPreviewSignalResult>;
-  requestWorkflow?: (sessionId: string | undefined, text: string, review?: StyleReply) => Promise<"requested" | "answered" | "blocked" | "clipboard" | "none">;
+  requestWorkflow?: (sessionId: string | undefined, text: string, review?: StyleReply | { outlineId: string }) => Promise<"requested" | "answered" | "blocked" | "clipboard" | "none">;
   prefillComposer: (
     sessionId: string | undefined,
     text: string,
@@ -232,6 +235,7 @@ export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
   };
 
   return {
+    reviewDeck: async request => unwrap(await requireRemote().reviewDeck(request), "Deck operation failed"),
     getImageChannels: async () => unwrap(await requireRemote().getImageChannels({}), "读取生图配置失败"),
     saveImageChannels: async (req) => unwrap(await requireRemote().saveImageChannels(req), "保存生图配置失败"),
     isReady: () => remoteOf() !== undefined,
@@ -317,7 +321,17 @@ export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
         getSnapshot(): ReadonlyMap<string, { pendingInteraction?: PendingCard }> } } | undefined;
       const pending = sessionId ? ui?.sessionStatus?.getSnapshot().get(sessionId)?.pendingInteraction : undefined;
       if (pending && sessionId) {
-        if (review && await answerStyleCard(pending, sessionId, text, review)) return "answered";
+        if (review && "outlineId" in review) {
+          const question = pending.questions?.[0];
+          const snapshot = pending.snapshot?.();
+          if (pending.sessionId === sessionId && pending.kind === "question" && pending.review === undefined &&
+              pending.questions?.length === 1 && question?.id === review.outlineId && !question.multiSelect &&
+              !snapshot?.closed && pending.answer) {
+            await pending.answer({ answers: [{ id: question.id, selected: [], custom: text }] });
+            if (snapshot?.channel === "rpc") await pending.dismiss?.().catch(() => {});
+            return "answered";
+          }
+        } else if (review && await answerStyleCard(pending, sessionId, text, review)) return "answered";
         return "blocked";
       }
       if (dispatchWorkflowRequest(scopedComposer(ctx, sessionId), text)) return "requested";

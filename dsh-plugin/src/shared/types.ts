@@ -1,3 +1,4 @@
+import type { Brand, OutlinePage, RegionProposal } from "./review.ts";
 export type DeckImageKind = "slide" | "overview" | "verify" | "explore";
 
 export interface DeckSlideInfo {
@@ -12,11 +13,14 @@ export interface DeckSlideInfo {
 
 export interface DeckWorkflowSummary {
   stage: "outline_review" | "drafts" | "style_review" | "production" | "image_ready" | "converting" | "editable_ready";
-  outline: Array<{ title: string; content: string }>;
+  outline: OutlinePage[];
+  brand?: Brand;
+  regionProposal?: RegionProposal;
   outlineRevision: string;
   candidateCount?: number;
   samplePage?: number;
   candidates: Array<{ number: number; sha256: string; style: string; history?: string[] }>;
+  outlineQuestionId?: string;
   reviewId?: string;
   deckRevision?: number;
   editableSlides?: DeckSlideInfo[];

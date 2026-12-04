@@ -1,4 +1,9 @@
+import base64
 import hashlib
+from io import BytesIO
+from zipfile import ZipFile
+from threading import Thread
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -141,6 +146,85 @@ class StagedPptxTest(unittest.TestCase):
             self.call("add-page", "--number", n, "--image", self.canvas)
         self.assertEqual(self.call("export-images")["deckRevision"], 3)
 
+    def test_edit_outline_brand_snapshot_and_stale_save(self):
+        env = dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"))
+        self.outline.write_text(json.dumps([{"title":"A","content":"B","notes":"Keep note","assets":"Logo"}]))
+        initial = self.call("outline", "--file", self.outline, "--ratio", "3:4")
+        template = self.root / "ref.pptx"
+        Presentation().save(template)
+        config = self.root / "brand.json"
+        config.write_text(json.dumps({"name":"Studio","font":"Inter","colors":"#CC0033","footer":"Internal",
+            "logo":{"path":"canvas.png"}, "template":{"path":"ref.pptx"}}))
+        brand = self.call("brand-create", "--workspace", self.root, "--file", config, env=env)
+        self.assertEqual(self.call("brand-list", env=env)[0]["id"], brand["id"])
+        def amend(revision):
+            config.write_text(json.dumps({"revision":revision,"brandId":brand["id"],
+                "pages":[{"title":"New","content":"First"}, *initial["outline"]]}))
+        amend(initial["outlineRevision"])
+        updated = self.call("edit-outline", "--file", config, env=env)
+        self.assertEqual(updated["outline"][1], initial["outline"][0])
+        self.assertEqual(updated["ratio"], "3:4")
+        self.call("edit-outline","--file",config,fail=True, env=env)
+        snapshot = self.deck / "assets/brand-presets" / brand["id"]
+        self.assertTrue((snapshot / "logo.png").is_file())
+        self.assertEqual((snapshot / "reference.pptx").read_bytes(),template.read_bytes())
+        saved_deck = self.deck
+        self.deck = self.root / "another"
+        other = self.call("outline","--file",self.outline)
+        amend(other["outlineRevision"])
+        self.call("edit-outline","--file",config,env=env)
+        self.assertTrue((self.deck / "assets/brand-presets" / brand["id"] / "logo.png").is_file())
+        self.deck = saved_deck
+        self.call("approve-outline","--revision",updated["outlineRevision"],"--count",1,"--sample-page",2)
+        amend(updated["outlineRevision"])
+        self.call("edit-outline","--file",config,fail=True,env=env)
+
+    def test_region_preview_apply_and_reject(self):
+        self.prime(count=1)
+        self.call("add-page","--number",2,"--image",self.canvas)
+        self.call("export-images")
+        output = self.deck / "dist/deck-images.pptx"
+        old = output.read_bytes()
+        buf = BytesIO()
+        Image.new("RGB",(1536,864),"red").save(buf,"PNG")
+        bodies = []
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_POST(handler):
+                bodies.append(handler.rfile.read(int(handler.headers["Content-Length"])))
+                reply = json.dumps({"data":[{"b64_json":base64.b64encode(buf.getvalue()).decode()}]}).encode()
+                handler.send_response(200)
+                handler.end_headers()
+                handler.wfile.write(reply)
+            def log_message(handler,*args): pass
+        with HTTPServer(("127.0.0.1",0),Endpoint) as server:
+            thread = Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            env = dict(os.environ, XDG_CONFIG_HOME=str(self.root), OPENAI_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1",
+                       OPENAI_API_KEY="fixture", CODEX_PPT_IMAGE_MODEL="test-image", NO_PROXY="127.0.0.1")
+            args = ["propose-region","--revision",1,"--number",2,"--box",250,250,750,750,"--feedback","Fix label"]
+            try:
+                for choice in ["keep","apply"]:
+                    state = self.call(*args, env=env)
+                    prop = state["regionProposal"]
+                    self.assertEqual(old,output.read_bytes())
+                    self.call(*args, env=env, fail=True)
+                    page = self.deck / "assets/region-edits" / prop["id"] / "candidate.png"
+                    with Image.open(page) as image, Image.open(self.canvas) as original:
+                        self.assertEqual(image.getpixel((1000,400)),(255,0,0))
+                        self.assertEqual(image.crop((0,0,384,864)).tobytes(),original.crop((0,0,384,864)).tobytes())
+                    state = self.call("resolve-region","--proposal",prop["id"],"--choice",choice)
+                    self.assertNotIn("regionProposal",state)
+                    if choice=="keep":
+                        self.assertEqual(old,output.read_bytes())
+                    else:
+                        self.assertEqual(state["deckRevision"],2)
+                        self.assertEqual(Presentation(output).slides[1].shapes[0].image.blob,page.read_bytes())
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(len(bodies),2)
+        self.assertTrue(all(b"Fix label" in body for body in bodies))
+
     def test_11_sample_slot_and_ratios(self):
         anchor = self.prime(count=1, pages=1, ratio="3:4")
         self.call("export-images")
@@ -163,7 +247,7 @@ class StagedPptxTest(unittest.TestCase):
         def edit(*args):
             result = subprocess.run(["editppt", *map(str, args)], text=True, capture_output=True, env=env)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        for page_id in ("page_001", "page_002"):
+        def rebuild(run, page_id, label):
             page = run / "pages" / page_id
             next_result = subprocess.check_output(["editppt", "run", "next", run, "--json"], env=env, text=True)
             self.assertEqual(json.loads(next_result)["stage"], "rebuild_page_locally")
@@ -176,7 +260,7 @@ class StagedPptxTest(unittest.TestCase):
             manifest = {
                 "schema_version": 1, "source": {"width_px": request["source_size_px"]["width"], "height_px": request["source_size_px"]["height"]}, "slide": request["slide"],
                 "content_box": request["content_box"],
-                "text_boxes": [{"text": f"Fixture {page_id}", "box_px": [100, 100, 450, 50], "font_size": 24, "color": "#000000"}],
+                "text_boxes": [{"text": label, "box_px": [100, 100, 450, 50], "font_size": 24, "color": "#000000"}],
                 "shapes": [], "images": [], "visual_inventory": [],
                 "background_strategy": {"type": "native", "color": "#ffffff"},
                 "quality_checks": {key: True for key in ("font_size_calibrated", "visual_inventory_matched",
@@ -194,6 +278,8 @@ class StagedPptxTest(unittest.TestCase):
                 "validation": "validation.json", "page_result": "page_result.json",
             }), encoding="utf-8")
             edit("run", "record", run, "--page", page_id, "--agent-id", "fixture")
+        for page_id in ("page_001", "page_002"):
+            rebuild(run,page_id, f"Fixture {page_id}")
         self.assertEqual(self.call("editable-finalize", env=env)["stage"], "editable_ready")
         if shutil.which("soffice") and shutil.which("pdftoppm"):
             preview = self.call("status")["editablePreview"]
@@ -206,10 +292,41 @@ class StagedPptxTest(unittest.TestCase):
         saved = self.root / "changed.pptx"
         native.save(saved)
         self.assertEqual(Presentation(saved).slides[1].shapes[0].text, "Edited")
+        from pptx.util import Inches
+        native.slides[0].shapes[0].text = "Manual PowerPoint edit"
+        # Use a distinct image to avoid embedding the original slide bitmap.
+        photo = self.root / "photo.png"
+        Image.new("RGB",(32,24),"green").save(photo)
+        native.slides[0].shapes.add_picture(str(photo), Inches(1), Inches(1), width=Inches(1))
+        native.save(self.deck / "dist/deck-editable.pptx")
         old_file = (self.deck / "dist/deck-editable.pptx").read_bytes()
         self.call("revise-pages", "--revision", 1, "--number", 2, "--feedback", "Change subtitle")
         self.assertEqual((self.deck / "dist/revisions/r1/deck-editable.pptx").read_bytes(), old_file)
+        Image.new("RGB",(1536,864),"#cccccc").save(self.canvas)
         self.call("add-page", "--number", 2, "--image", self.canvas)
         self.call("export-images")
         self.call("approve-images")
-        self.assertNotEqual(prepared["run"], self.call("editable-prepare", env=env)["run"])
+        update = self.call("editable-prepare", env=env)
+        self.assertEqual(update["changed"],[2])
+        self.assertEqual(update["reused"],1)
+        self.assertFalse((Path(update["run"])/"pages/page_002").exists())
+        rebuild(Path(update["run"]),"page_001","Updated slide 2")
+        self.call("editable-finalize",env=env)
+        current = self.deck / "dist/deck-editable.pptx"
+        with ZipFile(BytesIO(old_file)) as prior, ZipFile(current) as new:
+            for name in ("ppt/slides/slide1.xml","ppt/slides/_rels/slide1.xml.rels"):
+                self.assertEqual(prior.read(name),new.read(name))
+        native = Presentation(current)
+        self.assertEqual(native.slides[0].shapes[0].text,"Manual PowerPoint edit")
+        self.assertEqual(native.slides[0].shapes[-1].image.blob,photo.read_bytes())
+        self.assertEqual(native.slides[1].shapes[0].text,"Updated slide 2")
+        previous = current.read_bytes()
+        self.call("revise-pages", "--revision", 2, "--number", 2, "--feedback", "Retain the existing visual")
+        self.call("add-page", "--number", 2, "--image", self.canvas)
+        self.call("export-images")
+        self.call("approve-images")
+        plan = self.call("editable-prepare", env=env)
+        self.assertEqual((plan["changed"], plan["reused"]), ([], 2))
+        self.assertFalse((Path(plan["run"]) / "deck_manifest.json").exists())
+        self.call("editable-finalize", env=env)
+        self.assertEqual(current.read_bytes(), previous)

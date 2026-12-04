@@ -46,6 +46,17 @@ describe("design review and the DSH question seat", () => {
     expect(dismiss).toHaveBeenCalledTimes(1);
     expect(scope).not.toHaveBeenCalled();
   });
+  it("answers the matching outline question with the saved revision and sample choices", async () => {
+    const { face, question, answer, dismiss, scope } = setup();
+    question.id = "oil_outline_0123456789abcdef";
+    const message = "确认更新后的版本，第 3 页出 2 张设计稿";
+    expect(await face.requestWorkflow!("s", message, { outlineId: "oil_outline_aaaaaaaaaaaaaaaa" })).toBe("blocked");
+    expect(await face.requestWorkflow!("s", message, { outlineId: question.id })).toBe("answered");
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledWith({ answers: [{ id: question.id, selected: [], custom: message }] });
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(scope).not.toHaveBeenCalled();
+  });
   it("returns edits as the native question's custom answer", async () => {
     const { face, review, question, answer, card, dismiss } = setup();
     card.snapshot = () => ({ channel: "waterfall", closed: false });

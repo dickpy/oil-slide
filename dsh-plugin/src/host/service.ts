@@ -1,3 +1,5 @@
+import { DeckReviewService } from "./review.ts";
+import type { ReviewRequest } from "../shared/review.ts";
 import { discoverImageModels, getImageChannels, saveImageChannels } from "./imageChannel.ts";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -60,6 +62,16 @@ export class OilSlideService extends TypertRemoteService {
     this.hostCtx = ctx;
     this.assets = assets ?? resolvePluginAssets();
     this.defaultWorkspaceRoot = config.defaultWorkspaceRoot;
+  }
+
+  readonly deckReview = new DeckReviewService();
+
+  reviewDeck(request: ReviewRequest) {
+    const workspace = this.resolveWorkspaceRoot(request.workspaceRoot);
+    if (!workspace) throw new Error("No active workspace");
+    return this.deckReview.handle(this.assets, workspace, request, () => {
+      this.notifyPreview({ workspaceRoot: workspace, deckRelPath: request.deckRelPath, tab: "canvas" });
+    });
   }
 
   getImageChannels() { return getImageChannels(); }
