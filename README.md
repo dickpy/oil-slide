@@ -35,10 +35,10 @@ npx skills add dickpy/oil-slide --skill oil-slide
 
 桌面端和 Web 端可以在 **插件 → 发现 → 添加索引源** 填入 [Oil Slide 版本索引](https://raw.githubusercontent.com/dickpy/oil-slide/main/dsh-market.json)，再搜索 **Oil Slide** 安装。找不到「发现」时，在插件页的实验性插件里启用「自定义插件索引」，或先升级 DSH。
 
-Web / CLI 也可以直接安装已验证的 `0.2.3`。这条命令同样适用于从旧版原地升级。
+Web / CLI 也可以直接安装已验证的 `0.2.4`。这条命令同样适用于从旧版原地升级。
 
 ```bash
-dsh plugin --profile web add "git+https://github.com/dickpy/oil-slide.git#e470c339668142d7cbd0decf370732273a8db925&path:/dsh-plugin"
+dsh plugin --profile web add "git+https://github.com/dickpy/oil-slide.git#c5cdb28ed0009533b5c44d2d1e63181d91037076&path:/dsh-plugin"
 ```
 
 使用其他 profile 时，换成原来的名称。更新后按宿主提示重启，再打开右侧的 **Oil Slide** 面板。[DSH 安装与升级说明](dsh-plugin/README.md#install-and-update)

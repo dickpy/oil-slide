@@ -18,6 +18,19 @@
       },
       "versions": [
         {
+          "version": "0.2.4",
+          "publishTimestamp": 1796425045,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dickpy/oil-slide",
+            "commit": "c5cdb28ed0009533b5c44d2d1e63181d91037076",
+            "path": "dsh-plugin"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+          }
+        },
+        {
           "version": "0.2.3",
           "publishTimestamp": 1796387096,
           "source": {
