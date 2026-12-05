@@ -3,7 +3,9 @@ name: Release Oil Slide to npm
 on:
   push:
     branches: [main]
-    paths: [dsh-plugin/package.json]
+    paths:
+      - dsh-plugin/package.json
+      - .github/workflows/release-npm.yml
   workflow_dispatch:
 
 permissions:
@@ -28,8 +30,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - name: Build and test
         run: |
+          python -m pip install pillow
           pnpm --dir dsh-plugin install --frozen-lockfile
           pnpm --dir dsh-plugin run release:build
           pnpm --dir dsh-plugin run check
