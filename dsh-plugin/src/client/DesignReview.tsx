@@ -6,10 +6,10 @@ import type { UiLocale } from "./i18n.ts";
 
 export type DesignRequest = (message: string, selected?: number) => Promise<boolean>;
 
-export function DesignReview({ face, workspaceRoot, deck, candidate, locale, onRequest, disabled, submitting }: {
+export function DesignReview({ face, workspaceRoot, deck, candidate, locale, onRequest, disabled, submitting, hideApprove }: {
   face: OilSlideClientFace; workspaceRoot?: string; deck: DeckSummary;
   candidate: DeckWorkflowSummary["candidates"][number]; locale: UiLocale;
-  onRequest: DesignRequest; disabled: boolean; submitting: boolean;
+  onRequest: DesignRequest; disabled: boolean; submitting: boolean; hideApprove?: boolean;
 }) {
   const [mode, setMode] = useState<"edit" | "history" | null>(null);
   const [version, setVersion] = useState("");
@@ -19,12 +19,12 @@ export function DesignReview({ face, workspaceRoot, deck, candidate, locale, onR
   const n = candidate.number;
   return <div className="os-design-controls">
     <div className="os-review-actions">
-      <button type="button" className="os-btn-primary os-btn-sm" disabled={disabled} onClick={() =>
+      {!hideApprove && <button type="button" className="os-btn-primary os-btn-sm" disabled={disabled} onClick={() =>
         void onRequest(zh ? `采用设计稿 ${n}（${candidate.sha256}），以它为参考生成其余页面，先导出纯图 PPTX。`
           : `Approve design ${n} (${candidate.sha256}) and produce the image PPTX.`, n)}>
-        {submitting ? (zh ? "已提交选择" : "Selection sent") : (zh ? "采用设计稿" : "Use design")}</button>
-      <button type="button" className="os-btn-surface os-btn-sm" disabled={disabled} onClick={() => setMode(mode === "edit" ? null : "edit")}>{zh ? "修改这张" : "Revise design"}</button>
-      {history.length > 0 && <button type="button" className="os-btn-surface os-btn-sm" disabled={disabled} onClick={() => setMode(mode === "history" ? null : "history")}>{zh ? "历史版本" : "History"}</button>}
+        {submitting ? (zh ? "已提交选择" : "Selection sent") : (zh ? "采用设计稿" : "Use design")}</button>}
+      <button type="button" className="os-btn-surface os-btn-sm" disabled={disabled} onClick={() => setMode(mode === "edit" ? null : "edit")}>{zh ? "修改这稿" : "Revise design"}</button>
+      {history.length > 0 && <button type="button" className="os-btn-surface os-btn-sm" onClick={() => setMode(mode === "history" ? null : "history")}>{zh ? "历史版本" : "History"}</button>}
     </div>
     {mode === "edit" && <FeedbackForm locale={locale} onCancel={() => setMode(null)} onSend={feedback =>
       onRequest(zh ? `修改设计稿 ${n}。用 render-draft --number ${n} --from-sha256 ${candidate.sha256} --feedback 传入以下意见，保留其余候选。更新风格说明，出图后停下让我选。我的意见：${JSON.stringify(feedback)}`

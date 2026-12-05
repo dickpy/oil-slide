@@ -172,8 +172,26 @@ def editppt(args, *, output=False):
 
 
 def run_path(root, state):
+    if state.get("activeEditableRun"):
+        return inside(root, state["activeEditableRun"])
     revision = state.get("deckRevision", 1)
     return inside(root, "editable-run" if revision == 1 else f"dist/work/r{revision}/editable-run")
+
+
+def native_plan(root, state, pages):
+    from slide_incremental import previous_deck
+    snapshot = state.get("nativeSnapshot")
+    if snapshot:
+        base = inside(root, snapshot["base"])
+        hashes = snapshot["hashes"]
+        need(base.is_file() and len(hashes) == len(pages), "Previous editable file or slide mapping is missing")
+        return dict(base=snapshot["base"], baseHash=digest(base), hashes=hashes, total=len(pages),
+                    changed=[n for n, h in enumerate(hashes, 1) if state["pages"][str(n)]["sha256"] != h])
+    if state["stage"] == "editable_ready":
+        file = inside(root, EDITABLE_PPTX)
+        return dict(base=EDITABLE_PPTX, baseHash=digest(file), changed=[], total=len(pages),
+                    hashes=[state["pages"][str(n)]["sha256"] for n in range(1, len(pages) + 1)])
+    return previous_deck(root, state.get("deckRevision", 1), pages)
 
 
 def archive_design(root, candidate):
@@ -208,7 +226,7 @@ def read_outline(file):
 def validate_outline(outline):
     need(isinstance(outline, list) and 1 <= len(outline) <= 60, "Outline needs 1–60 pages")
     for index, page in enumerate(outline, 1):
-        need(isinstance(page, dict) and set(page) <= {"title", "content", "layout", "notes", "assets"},
+        need(isinstance(page, dict) and set(page) <= {"title", "content", "takeaway", "layout", "notes", "assets"},
              f"Invalid outline page {index}")
         need(all(isinstance(page.get(k), str) and page[k].strip() for k in ("title", "content")),
              f"Page {index}: title and content are required")
@@ -235,6 +253,7 @@ content or force its composition on this slide. Use a distinct layout fitting th
 Use the full canvas edge to edge, with comfortable safe margins and no browser UI.
 Page {number}/{len(state['outline'])}
 Title: {page['title']}
+Takeaway: {page.get('takeaway','')}
 Required content: {page['content']}
 Layout intent: {page.get('layout','Choose a distinct content-appropriate layout')}
 Strict assets: {page.get('assets','None specified; never invent a logo or data.')}
@@ -343,7 +362,7 @@ def update(root, a):
             page = state["outline"][state["samplePage"] - 1]
             prompt = (f"Create a finished single {state['ratio']} slide style sample using this exact text."
                       f" Use a full canvas with safe margins. Title: {page['title']}. "
-                      f"Content: {page['content']}. Layout: {page.get('layout', '')}. "
+                      f"Takeaway: {page.get('takeaway','')}. Content: {page['content']}. Layout: {page.get('layout', '')}. "
                       f"Required assets: {page.get('assets', '')}. Visual specification: {style}")
             refs = a.ref
             if a.feedback:
@@ -409,10 +428,37 @@ def update(root, a):
         assemble(root, state, pages)
         if stage == "production":
             state["stage"] = "image_ready"
+    elif a.cmd == "inspect-native":
+        from slide_incremental import native_objects
+        need(1 <= a.number <= len(state["outline"]), "Page is outside the deck")
+        pages = [inside(root, row["path"]) for _, row in sorted(state["pages"].items(), key=lambda pair: int(pair[0]))]
+        if len(pages) != len(state["outline"]):
+            return dict(changed=[], objects=[])
+        plan = native_plan(root, state, pages)
+        if not plan:
+            return dict(changed=list(range(1, len(pages)+1)), objects=[])
+        preview = f"dist/preview/{plan['baseHash']}/s{a.number}.png"
+        result = dict(changed=plan["changed"], objects=native_objects(inside(root, plan["base"]), a.number),
+                      file=plan["base"])
+        if inside(root, preview).is_file():
+            result["preview"] = preview
+        return result
     elif a.cmd == "approve-images":
         need(not state.get("regionProposal"), "Review the region proposal first")
-        need(stage == "image_ready", "The image PPTX must be available and reviewed before conversion")
-        checked_pages(root, state)
+        need(stage in {"image_ready", "editable_ready"}, "Review the image PPTX before conversion")
+        pages = checked_pages(root, state)
+        page = getattr(a, "number", None)
+        if stage == "editable_ready" or page is not None:
+            plan = native_plan(root, state, pages)
+            need(plan and plan["changed"], "No changed slides are awaiting conversion")
+            need(page is None or page in plan["changed"], "This page does not need an update")
+            token = uuid.uuid4().hex
+            state["activeEditableRun"] = f"dist/work/sync-{token}/editable-run"
+            if plan["base"] == EDITABLE_PPTX:
+                copy = f"dist/work/sync-{token}/previous.pptx"
+                archive_file(root, inside(root, EDITABLE_PPTX), copy)
+                state["nativeSnapshot"] = dict(base=copy, hashes=plan["hashes"])
+            state["updatePage"] = page
         need(inside(root, IMAGE_PPTX).is_file(), "Re-export the missing image PPTX before conversion")
         state["stage"] = "converting"
     elif a.cmd == "propose-region":
@@ -484,6 +530,11 @@ def update(root, a):
         for output in [IMAGE_PPTX] + ([EDITABLE_PPTX] if stage == "editable_ready" else []):
             source = inside(root, output)
             archive_file(root, source, f"{archive}/{source.name}")
+        if stage == "editable_ready":
+            hashes = (state.get("nativeSnapshot") or {}).get("hashes") or [state["pages"][str(n)]["sha256"] for n in range(1,len(pages)+1)]
+            state["nativeSnapshot"] = dict(base=f"{archive}/deck-editable.pptx", hashes=hashes)
+        state.pop("activeEditableRun", None)
+        state.pop("updatePage", None)
         if a.restyle:
             numbers = set(range(1, len(pages) + 1))
         pending = {}
@@ -505,8 +556,10 @@ def update(root, a):
         if plan_file.exists():
             plan = json.loads(plan_file.read_text(encoding="utf-8"))
         else:
-            from slide_incremental import previous_deck
-            plan = None if (target / "deck_manifest.json").exists() else previous_deck(root, state.get("deckRevision", 1), pages)
+            plan = None if (target / "deck_manifest.json").exists() else native_plan(root, state, pages)
+            if state.get("updatePage") is not None:
+                need(plan and state["updatePage"] in plan["changed"], "Page changed during preparation")
+                plan["changed"] = [state["updatePage"]]
             atomic_write(plan_file, json.dumps(plan).encode())
         changed = plan["changed"] if plan else list(range(1, len(pages)+1))
         if not changed:
@@ -550,6 +603,14 @@ def update(root, a):
                 shutil.copyfile(result, staged)
             check_editable(staged, pages)
             staged.replace(out)
+        hashes = [state["pages"][str(n)]["sha256"] for n in range(1, len(pages)+1)]
+        if plan and plan.get("hashes"):
+            changed = set(plan["changed"])
+            hashes = [h if n in changed else plan["hashes"][n-1] for n, h in enumerate(hashes, 1)]
+        state["nativeSnapshot"] = dict(base=EDITABLE_PPTX, hashes=hashes)
+        state.pop("editablePreview", None)
+        state.pop("activeEditableRun", None)
+        state.pop("updatePage", None)
         state["stage"] = "editable_ready"
         try:
             render_editable_preview(root, state, out)
@@ -570,7 +631,9 @@ def parser():
     brand = sub.add_parser("brand-create")
     brand.add_argument("--file", required=True, type=Path)
     brand.add_argument("--workspace", required=True, type=Path)
-    for cmd in ["brand-list", "status", "export-images", "approve-images", "editable-finalize", "preview-editable"]:
+    sub.add_parser("inspect-native").add_argument("--number", type=int, required=True)
+    sub.add_parser("approve-images").add_argument("--number", type=int)
+    for cmd in ["brand-list", "status", "export-images", "editable-finalize", "preview-editable"]:
         sub.add_parser(cmd)
     revise = sub.add_parser("revise-pages")
     revise.add_argument("--feedback")
@@ -632,7 +695,7 @@ def main():
     args = parser().parse_args()
     root = args.deck.resolve()
     try:
-        if args.cmd in {"status", "page-prompt", "brand-list", "brand-create"}:
+        if args.cmd in {"status", "page-prompt", "brand-list", "brand-create", "inspect-native"}:
             result = update(root, args)
         else:
             with lock(root):

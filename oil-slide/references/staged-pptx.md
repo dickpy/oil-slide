@@ -66,4 +66,6 @@ The prepared input is the image PPTX for the pages identified by the plan, so na
 "${W[@]}" editable-finalize
 ```
 
+For subsequent revisions, `inspect-native --number N` reports the source pages that changed and the real native objects on page N. When the user selects a single changed page, use `approve-images --number N` and complete the returned run. Other changed pages remain pending until the user requests them. For the initial full conversion or to update all outstanding changes, use `approve-images` without a page number.
+
 Deliver `dist/deck-editable.pptx` and retain `dist/deck-images.pptx` for the original visual fidelity. Explain bitmap objects when applicable and distinguish a structural check from a visual comparison. DSH workflow buttons submit the requested step to the active conversation. If that composer already has text or attachments, the request is copied instead so you can send it without losing your draft. The slide canvas previews the image deck directly. Editable previews render the exported PPTX using LibreOffice + pdftoppm (or supported macOS Keynote). After installing a renderer, run `preview-editable` to backfill old decks. Download buttons open the DSH file viewer with its download control. A host without a panel can run the same steps conversationally.

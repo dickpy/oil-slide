@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const pageSchema = z.object({
   title: z.string().trim().min(1).max(4000), content: z.string().trim().min(1).max(4000),
+  takeaway: z.string().max(4000).optional(),
   notes: z.string().max(4000).optional(), layout: z.string().max(4000).optional(), assets: z.string().max(4000).optional(),
 });
 const key = z.string().regex(/^[a-f0-9]{32}$/);
@@ -12,6 +13,7 @@ export const regionSchema = z.object({ id: key, number: z.number().int().positiv
   feedback: z.string(), sha256: z.string(), applying: z.boolean().optional() });
 const coord = z.number().int().min(0).max(1000);
 export const operationSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("inspect-native"), number: z.number().int().min(1).max(60) }),
   z.object({ kind: z.literal("brands") }),
   z.object({ kind: z.literal("save-brand"), ...fields, logo: asset.optional(), template: asset.optional() }),
   z.object({ kind: z.literal("outline"), revision: z.string(), pages: z.array(pageSchema).min(1).max(60), brandId: key.nullable() }),
@@ -21,9 +23,15 @@ export const operationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("resolve"), id: key, choice: z.enum(["keep", "apply"]) }),
 ]);
 export const reviewRequestSchema = z.object({ workspaceRoot: z.string().optional(), deckRelPath: z.string().min(1), operation: operationSchema });
+const nativePageSchema = z.object({
+  changed: z.array(z.number().int()), file: z.string().optional(), preview: z.string().optional(),
+  objects: z.array(z.object({ label: z.string(), kind: z.enum(["text","image","table","shape"]),
+    box: z.tuple([z.number(),z.number(),z.number(),z.number()]) })),
+});
+export type NativePage = z.infer<typeof nativePageSchema>;
 export const reviewResultSchema = z.object({
   brands: z.array(brandSchema).optional(), brand: brandSchema.optional(), busy: z.boolean().optional(), error: z.string().optional(),
-  revision: z.string().optional(),
+  native: nativePageSchema.optional(), revision: z.string().optional(),
 });
 export type OutlinePage = z.infer<typeof pageSchema>;
 export type Brand = z.infer<typeof brandSchema>;

@@ -17,6 +17,7 @@ async function runReview(assets: ResolvedPluginAssets, workspace: string, deck: 
     const args = [join(assets.scriptsDir, "slide_workflow.py"), "--deck", deck];
     const file = join(tmp, "input.json");
     switch (op.kind) {
+      case "inspect-native": args.push("inspect-native", "--number", String(op.number)); break;
       case "brands": args.push("brand-list"); break;
       case "save-brand":
         await writeFile(file, JSON.stringify(op), { mode: 0o600 });
@@ -31,6 +32,7 @@ async function runReview(assets: ResolvedPluginAssets, workspace: string, deck: 
     }
     const { stdout } = await exec(py.bin, args, { cwd: deck, env: { ...process.env, PYTHONIOENCODING: "utf-8" }, maxBuffer: 8 << 20, windowsHide: true });
     const state = JSON.parse(stdout);
+    if (op.kind === "inspect-native") return { native: state };
     if (op.kind === "brands") return { brands: state };
     if (op.kind === "save-brand") return { brand: state };
     return { revision: state.outlineRevision };

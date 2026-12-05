@@ -25,13 +25,36 @@ def previous_deck(root, revision, pages):
         editable = Presentation(native)
         if len(old.slides) != len(pages) or len(editable.slides) != len(pages):
             continue
+        hashes = []
         changed = []
         for n, (slide, page) in enumerate(zip(old.slides, pages), 1):
-            if len(slide.shapes) != 1 or slide.shapes[0].shape_type != MSO_SHAPE_TYPE.PICTURE or slide.shapes[0].image.blob != page.read_bytes():
+            source = slide.shapes[0].image.blob if len(slide.shapes) == 1 and slide.shapes[0].shape_type == MSO_SHAPE_TYPE.PICTURE else b""
+            hashes.append(hashlib.sha256(source).hexdigest())
+            if source != page.read_bytes():
                 changed.append(n)
         return dict(base=str(native.relative_to(root)), baseHash=hashlib.sha256(native.read_bytes()).hexdigest(),
-                    changed=changed, total=len(pages))
+                    changed=changed, hashes=hashes, total=len(pages))
     return None
+
+
+def native_objects(file, number):
+    deck = Presentation(file)
+    slide = deck.slides[number - 1]
+    nodes = []
+    for shape in slide.shapes:
+        text = shape.text.strip() if shape.has_text_frame else ""
+        if shape.has_table:
+            kind = "table"
+        elif text:
+            kind = "text"
+        elif shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+            kind = "image"
+        else:
+            kind = "shape"
+        bounds = [shape.left / deck.slide_width, shape.top / deck.slide_height,
+                  shape.width / deck.slide_width, shape.height / deck.slide_height]
+        nodes.append(dict(label=(text.splitlines()[0] if text else shape.name)[:90], kind=kind, box=bounds))
+    return nodes
 
 
 def rel_part(name):

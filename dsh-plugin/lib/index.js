@@ -99,6 +99,7 @@ async function loadBrandAssets(brandDir) {
 const pageSchema = z.object({
 	title: z.string().trim().min(1).max(4e3),
 	content: z.string().trim().min(1).max(4e3),
+	takeaway: z.string().max(4e3).optional(),
 	notes: z.string().max(4e3).optional(),
 	layout: z.string().max(4e3).optional(),
 	assets: z.string().max(4e3).optional()
@@ -127,6 +128,10 @@ const regionSchema = z.object({
 });
 const coord = z.number().int().min(0).max(1e3);
 const operationSchema = z.discriminatedUnion("kind", [
+	z.object({
+		kind: z.literal("inspect-native"),
+		number: z.number().int().min(1).max(60)
+	}),
 	z.object({ kind: z.literal("brands") }),
 	z.object({
 		kind: z.literal("save-brand"),
@@ -164,11 +169,32 @@ const reviewRequestSchema = z.object({
 	deckRelPath: z.string().min(1),
 	operation: operationSchema
 });
+const nativePageSchema = z.object({
+	changed: z.array(z.number().int()),
+	file: z.string().optional(),
+	preview: z.string().optional(),
+	objects: z.array(z.object({
+		label: z.string(),
+		kind: z.enum([
+			"text",
+			"image",
+			"table",
+			"shape"
+		]),
+		box: z.tuple([
+			z.number(),
+			z.number(),
+			z.number(),
+			z.number()
+		])
+	}))
+});
 const reviewResultSchema = z.object({
 	brands: z.array(brandSchema).optional(),
 	brand: brandSchema.optional(),
 	busy: z.boolean().optional(),
 	error: z.string().optional(),
+	native: nativePageSchema.optional(),
 	revision: z.string().optional()
 });
 // src/shared/schemas.ts
@@ -214,6 +240,7 @@ const workflowStateOnDiskSchema = z.object({
 	deckRevision: z.number().int().positive().optional(),
 	outlineQuestionId: z.string().regex(/^oil_outline_[a-f0-9]{16}$/).optional(),
 	reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
+	ratio: z.string().optional(),
 	outline: workflowOutlineSchema,
 	brand: brandSchema.optional(),
 	regionProposal: regionSchema.optional(),
@@ -229,6 +256,7 @@ const deckWorkflowSummarySchema = z.object({
 	deckRevision: z.number().int().positive().optional(),
 	outlineQuestionId: z.string().regex(/^oil_outline_[a-f0-9]{16}$/).optional(),
 	reviewId: z.string().regex(/^oil_style_[a-f0-9]{16}$/).optional(),
+	ratio: z.string().optional(),
 	outline: workflowOutlineSchema,
 	brand: brandSchema.optional(),
 	regionProposal: regionSchema.optional(),
@@ -1350,6 +1378,7 @@ async function inspectWorkflow(workspaceRoot, deckDir) {
 			pageNumbers: new Set(Object.keys(state.pages).map(Number)),
 			workflow: {
 				stage: state.stage,
+				ratio: state.ratio,
 				brand: state.brand,
 				regionProposal: state.regionProposal,
 				outline: state.outline,
@@ -1775,6 +1804,9 @@ async function runReview(assets, workspace, deck, op) {
 		];
 		const file = join(tmp, "input.json");
 		switch (op.kind) {
+			case "inspect-native":
+				args.push("inspect-native", "--number", String(op.number));
+				break;
 			case "brands":
 				args.push("brand-list");
 				break;
@@ -1804,6 +1836,7 @@ async function runReview(assets, workspace, deck, op) {
 			windowsHide: true
 		});
 		const state = JSON.parse(stdout);
+		if (op.kind === "inspect-native") return { native: state };
 		if (op.kind === "brands") return { brands: state };
 		if (op.kind === "save-brand") return { brand: state };
 		return { revision: state.outlineRevision };

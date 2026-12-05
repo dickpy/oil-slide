@@ -7,7 +7,7 @@ import type {
   DeckSummary,
   PreviewSignal,
 } from "../shared/types.ts";
-import { SlideReview } from "./SlideReview.tsx";
+import type { StudioDeck } from "./StudioFrame.tsx";
 import { CanvasPreview } from "./CanvasPreview.tsx";
 import { DeckWorkflow } from "./DeckWorkflow.tsx";
 import { ImageChannelSettings } from "./ImageChannelSettings.tsx";
@@ -74,6 +74,7 @@ export function OilSlideTab({
   onBindRefresh,
   onOpenResource,
 }: OilSlideTabProps) {
+  const [legacyId, setLegacyId] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [resolvedWorkspace, setResolvedWorkspace] = useState<string | null>(null);
   const [brand, setBrand] = useState<BrandAssetsResult>({
@@ -249,7 +250,7 @@ export function OilSlideTab({
     setCanvasSlideCount(0);
   }, [activeDeck?.id]);
 
-  const stagedSlides = !!activeDeck?.workflow && activeDeck.slides.length > 0 &&
+  const stagedSlides = legacyId !== activeDeck?.id && !!activeDeck?.workflow && activeDeck.slides.length > 0 &&
     ["production", "image_ready", "converting", "editable_ready"].includes(activeDeck.workflow.stage);
   const readyKey = activeDeck?.workflow?.imagePptxRelPath
     ? JSON.stringify([workspaceRoot, activeDeck.id, activeDeck.workflow.deckRevision]) : null;
@@ -386,7 +387,7 @@ export function OilSlideTab({
     activeDeck?.workflow?.reviewId, activeDeck?.workflow?.candidates.map(c => c.sha256)]);
   const reviewBusy = sentReview?.key === reviewKey;
   useEffect(() => {
-    if (!reviewBusy && !["drafts", "style_review", "production", "converting"].includes(activeDeck?.workflow?.stage ?? "")) return;
+    if (!reviewBusy && !["outline_review", "drafts", "style_review", "production", "image_ready", "converting", "editable_ready"].includes(activeDeck?.workflow?.stage ?? "")) return;
     const id = window.setInterval(() => { if (!document.hidden) void refreshDecks(false); }, 4500);
     return () => window.clearInterval(id);
   }, [reviewBusy, activeDeck?.workflow?.stage, refreshDecks]);
@@ -456,6 +457,19 @@ export function OilSlideTab({
     </div>;
   }
 
+  if (activeDeck?.workflow && legacyId !== activeDeck.id) {
+    const t = (zh: string, en: string) => locale === "zh" ? zh : en;
+    return <div className="os-workspace os-studio-host" data-testid="oil-slide-root" data-workspace-root={resolvedWorkspace ?? ""}>
+      <DeckWorkflow key={JSON.stringify([workspaceRoot,activeDeck.id])} deck={activeDeck as StudioDeck} decks={decks}
+        {...{face,workspaceRoot,locale,t}} action={reviewAction} request={requestWorkflow} busy={reviewBusy}
+        refresh={()=>{setSentReview(null);void refreshDecks(true);}} chooseDeck={setSelectedDeckId}
+        legacy={hasHtml?()=>{setLegacyId(activeDeck.id);setActiveTab("canvas");}:undefined}
+        saved={()=>showToast(t("生图设置已保存","Image settings saved"))}
+        open={path=>{if (!openResourceFile(path)) showToast(tUi(locale,"toastReadyPptx",{path}));}}/>
+      {toast && <div className="os-toast" role="status">{toast}</div>}
+    </div>;
+  }
+
   return (
     <div
       className="os-workspace"
@@ -463,6 +477,7 @@ export function OilSlideTab({
       data-workspace-root={resolvedWorkspace ?? ""}
     >
       <div className="os-channel-tools">
+        {activeDeck?.workflow && <button className="os-btn-surface os-btn-sm" onClick={()=>setLegacyId("")}>{locale==="zh"?"返回四步工作区":"Return to workflow"}</button>}
         <button type="button" className="os-btn-surface os-btn-sm" onClick={() => setSettingsOpen(true)}>
           {locale === "zh" ? "生图设置" : "Image settings"}
         </button>
@@ -638,25 +653,12 @@ export function OilSlideTab({
         </div>
       )}
 
-      {activeDeck?.workflow && (
-        <DeckWorkflow
-          key={`${workspaceRoot}:${activeDeck.id}`} action={reviewAction}
-          workflow={activeDeck.workflow}
-          locale={locale}
-          onRequest={(prompt) => void requestWorkflow(prompt)}
-          onOpen={(path) => { if (!openResourceFile(path)) showToast(tUi(locale, "toastReadyPptx", { path })); }}
-        />
-      )}
-
       {/* Main Content Stage — keep visited Canvas & Reference views mounted for instant tab switching */}
       <div className="os-content">
         {!hasAnyVisual || activeDeck === null ? (
           activeDeck?.workflow ? null : <EmptyEasel brand={brand} locale={locale} />
         ) : (
           <>
-            {activeTab === "canvas" && stagedSlides && <SlideReview action={reviewAction} key={activeDeck.id} deck={activeDeck} face={face} locale={locale}
-              workspaceRoot={workspaceRoot} fullscreen={isFullscreen} onExit={() => setIsFullscreen(false)}
-              onRequest={text => requestWorkflow(text)} />}
             {!stagedSlides && (mountedTabs.canvas || (activeTab === "canvas" && hasHtml)) && hasHtml && (
               <div
                 className="os-tab-pane"

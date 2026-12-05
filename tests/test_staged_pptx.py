@@ -159,11 +159,12 @@ class StagedPptxTest(unittest.TestCase):
         self.assertEqual(self.call("brand-list", env=env)[0]["id"], brand["id"])
         def amend(revision):
             config.write_text(json.dumps({"revision":revision,"brandId":brand["id"],
-                "pages":[{"title":"New","content":"First"}, *initial["outline"]]}))
+                "pages":[{"title":"New","content":"First","takeaway":"The main point"}, *initial["outline"]]}))
         amend(initial["outlineRevision"])
         updated = self.call("edit-outline", "--file", config, env=env)
         self.assertEqual(updated["outline"][1], initial["outline"][0])
         self.assertEqual(updated["ratio"], "3:4")
+        self.assertEqual(updated["outline"][0]["takeaway"], "The main point")
         self.call("edit-outline","--file",config,fail=True, env=env)
         snapshot = self.deck / "assets/brand-presets" / brand["id"]
         self.assertTrue((snapshot / "logo.png").is_file())
@@ -330,3 +331,24 @@ class StagedPptxTest(unittest.TestCase):
         self.assertFalse((Path(plan["run"]) / "deck_manifest.json").exists())
         self.call("editable-finalize", env=env)
         self.assertEqual(current.read_bytes(), previous)
+
+        self.call("revise-pages", "--revision", 3, "--number", 1, "--number", 2, "--feedback", "Revise both")
+        for n, color in [(1, "#112233"), (2, "#445566")]:
+            Image.new("RGB", (1536,864), color).save(self.canvas)
+            self.call("add-page", "--number", n, "--image", self.canvas)
+        self.call("export-images")
+        pending = self.call("inspect-native", "--number", 1)
+        self.assertEqual(pending["changed"], [1,2])
+        self.assertEqual(pending["objects"][0]["label"], "Manual PowerPoint edit")
+        self.assertEqual(pending["objects"][-1]["kind"], "image")
+        self.assertGreater(pending["objects"][0]["box"][2], 0)
+        for n, remaining in [(2, [1]), (1, [])]:
+            self.call("approve-images", "--number", n)
+            update = self.call("editable-prepare", env=env)
+            self.assertEqual(update["changed"], [n])
+            rebuild(Path(update["run"]), "page_001", f"Selected {n}")
+            self.call("editable-finalize", env=env)
+            self.assertEqual(self.call("inspect-native", "--number", 2)["changed"], remaining)
+            first = Presentation(current).slides[0].shapes[0].text
+            self.assertEqual(first, "Manual PowerPoint edit" if n == 2 else "Selected 1")
+            self.assertEqual(Presentation(current).slides[1].shapes[0].text, "Selected 2")

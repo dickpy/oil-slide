@@ -13,6 +13,7 @@ export interface DeckSlideInfo {
 
 export interface DeckWorkflowSummary {
   stage: "outline_review" | "drafts" | "style_review" | "production" | "image_ready" | "converting" | "editable_ready";
+  ratio?: string;
   outline: OutlinePage[];
   brand?: Brand;
   regionProposal?: RegionProposal;
