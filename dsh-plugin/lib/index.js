@@ -2055,7 +2055,7 @@ async function compileDeckToPptx(options) {
 	}
 }
 // src/shared/remote-contract.ts
-const PACKAGE_NAME = "dsh-oil-slide";
+const PACKAGE_NAME = "@dickpy/dsh-oil-slide";
 const REMOTE_NAMESPACE = "oilSlide";
 function codec(typeSymbol, schema) {
 	return {
@@ -2610,7 +2610,7 @@ const TYPERT = {
 	invocations: OIL_SLIDE_INVOCATIONS
 };
 function registerOilSlideRoutes(registry) {
-	if (!registry.getPackage("dsh-oil-slide", "host")) return registry.register(TYPERT);
+	if (!registry.getPackage("@dickpy/dsh-oil-slide", "host")) return registry.register(TYPERT);
 	const invocations = TYPERT.invocations.filter(({ namespace, method }) => registry.local.get(`${namespace}/${method}`) === void 0);
 	if (invocations.length === 0) return () => {};
 	return registry.register({

@@ -1,4 +1,4 @@
-# dsh-oil-slide
+# @dickpy/dsh-oil-slide
 
 Oil Slide plugin for DeepSeek Harness. Review an outline, pick from 1–3 design samples, then download the image PPTX. Generate an editable PPTX separately when you need native text and shapes. The sidebar also includes the existing HTML preview and export tools.
 
@@ -14,38 +14,42 @@ Oil Slide plugin for DeepSeek Harness. Review an outline, pick from 1–3 design
 
 ## Install and update
 
-### From DSH Discover
+In the desktop Plugins page, enter `@dickpy/dsh-oil-slide` in the install field.
+For Web / CLI, use your existing profile:
 
-In **Plugins**, enable the experimental **Custom plugin indexes** bundle if
-**Discover** is hidden. Select **Discover → Add index source** and add the
-[Oil Slide release index](https://raw.githubusercontent.com/dickpy/oil-slide/main/dsh-market.json).
-Search for **Oil Slide**, confirm installation, and enable the bundle if
-prompted. The index publishes exact versions and Git commits and works with
-DSH's native update dialog. [DSH plugin index guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.md)
+```bash
+dsh plugin --profile web add @dickpy/dsh-oil-slide
+```
 
-### From a terminal or the manual install field
+Check the installed package for available versions in Plugins, or use the
+[Oil Slide index](https://raw.githubusercontent.com/dickpy/oil-slide/main/dsh-market.json)
+in Discover. If Discover is hidden, enable the experimental Custom plugin indexes bundle.
+DSH handles npm updates for the same package. [DSH plugin index guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.md)
 
-Use the [current pinned install command](https://github.com/dickpy/oil-slide#安装).
-For the desktop install dialog, paste only the quoted `git+https://…` package spec.
-For Web / CLI, use the same profile that already contains Oil Slide.
+### Migrate an existing Git installation
 
-If version `0.2.1` is already enabled and image settings returns a 404, exit
-the desktop app from the system tray on Windows or press `⌘Q` on macOS, then
-open it again. Version `0.2.2` restores the missing settings routes during a
-hot upgrade from older releases.
+When the npm package is available, disable the old `dsh-oil-slide` bundle, install
+`@dickpy/dsh-oil-slide` in the same DSH profile, then uninstall the legacy bundle.
+Both packages read image channels and brand presets from the same local directories.
+Project drafts and exports stay in the workspace. Restart when DSH prompts you.
 
-### Upgrading an existing installation
+### Legacy Git installation
 
-- **Pinned Git installation from this fork**. Use the **Update** action from
-  Discover when the index offers a newer compatible version.
-- **Installed with the older `github:dickpy/oil-slide#path:/dsh-plugin` address**.
-  Reinstall over the existing package in the same profile with the pinned
-  command on the project homepage. This records the exact commit DSH can return to during a
-  future update. Image channels are stored separately on the DSH host and
-  are retained by the upgrade.
-- **Discover or the Git update action is unavailable**. Use the pinned
-  install spec to update in place. The npm Versions section applies to
-  packages installed from a registry.
+Until the first npm version is available, install the pinned Git package.
+In the desktop install dialog, paste the quoted package spec without the quotes.
+
+```bash
+dsh plugin --profile web add "git+https://github.com/dickpy/oil-slide.git#6d023e625138a9811541482268bc71d2d79dc32c&path:/dsh-plugin"
+```
+
+### Publishing on npm
+
+For the first release, publish the verified tarball as the npm account that owns
+the `@dickpy` scope. In the npm package's Trusted Publishers settings, link
+`dickpy/oil-slide` and `release-npm.yml` for direct publishing with GitHub Actions.
+Afterward, bump the plugin version on main or run **Release Oil Slide to npm**
+from the Actions page. The workflow builds and checks the tarball, publishes it
+and records the version in the Discover index once npm returns it.
 
 ## What It Provides
 

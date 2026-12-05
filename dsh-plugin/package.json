@@ -1,16 +1,16 @@
 {
-  "name": "dsh-oil-slide",
-  "version": "0.2.6",
+  "name": "@dickpy/dsh-oil-slide",
+  "version": "0.2.7",
   "description": "Oil Slide plugin for DeepSeek Harness with a Studio-aligned design draft gallery, live HTML slide canvas, offline HTML export, and editable native PPTX export",
   "author": "Oil Oil",
-  "homepage": "https://slide.oiloil.org",
+  "homepage": "https://github.com/dickpy/oil-slide#readme",
   "bugs": {
-    "url": "https://github.com/oil-oil/oil-slide/issues"
+    "url": "https://github.com/dickpy/oil-slide/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/oil-oil/oil-slide.git",
+    "url": "git+https://github.com/dickpy/oil-slide.git",
     "directory": "dsh-plugin"
   },
   "publishConfig": {

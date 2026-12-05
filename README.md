@@ -33,15 +33,17 @@ npx skills add dickpy/oil-slide --skill oil-slide
 
 **DeepSeek Harness 插件**
 
-桌面端和 Web 端可以在 **插件 → 发现 → 添加索引源** 填入 [Oil Slide 版本索引](https://raw.githubusercontent.com/dickpy/oil-slide/main/dsh-market.json)，再搜索 **Oil Slide** 安装。找不到「发现」时，在插件页的实验性插件里启用「自定义插件索引」，或先升级 DSH。
+从 `0.2.7` 开始，DSH 插件通过 npm 分发。桌面端在 **插件 → 安装插件** 输入包名 `@dickpy/dsh-oil-slide`。安装后，在「插件 → 已安装」里查看和更新版本。也可以添加 [Oil Slide 版本索引](https://raw.githubusercontent.com/dickpy/oil-slide/main/dsh-market.json)，从「发现」安装和更新。
 
-Web / CLI 也可以直接安装`0.2.6`。这条命令同样适用于从旧版原地升级。
+Web / CLI 安装或更新：
 
 ```bash
-dsh plugin --profile web add "git+https://github.com/dickpy/oil-slide.git#6d023e625138a9811541482268bc71d2d79dc32c&path:/dsh-plugin"
+dsh plugin --profile web add @dickpy/dsh-oil-slide
 ```
 
-使用其他 profile 时，换成原来的名称。更新后按宿主提示重启，再打开右侧的 **Oil Slide** 面板。[DSH 安装与升级说明](dsh-plugin/README.md#install-and-update)
+**从旧 Git 版迁移**：确认 npm 包可以安装后，在原来的 DSH profile 中关闭旧的 `dsh-oil-slide`、安装 `@dickpy/dsh-oil-slide`，再卸载旧包。生图渠道和品牌资料保存在本机，幻灯片和导出文件保存在项目工作区，迁移后可继续使用。桌面端按提示重新启动。Web / CLI 用户把命令中的 `web` 换成当前 profile。
+
+在首个 npm 版本发布前，可继续安装 [Git 版 0.2.6](dsh-plugin/README.md#legacy-git-installation)。
 
 生图和纯图 PPTX 需要 Python 3.10+、Pillow、requests 和 python-pptx。可编辑版另外使用仓库附带的 `editppt`。[依赖与安装步骤](oil-slide/README.md)
 

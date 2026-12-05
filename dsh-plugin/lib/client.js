@@ -6095,7 +6095,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			imageHint: boolean()
 		})) });
 		// src/shared/remote-contract.ts
-		const PACKAGE_NAME = "dsh-oil-slide";
+		const PACKAGE_NAME = "@dickpy/dsh-oil-slide";
 		const REMOTE_NAMESPACE = "oilSlide";
 		function codec(typeSymbol, schema) {
 			return {

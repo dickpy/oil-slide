@@ -1,0 +1,118 @@
+name: Release Oil Slide to npm
+
+on:
+  push:
+    branches: [main]
+    paths: [dsh-plugin/package.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oil-slide-npm-release
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    if: github.repository == 'dickpy/oil-slide' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      package: ${{ steps.pack.outputs.package }}
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build and test
+        run: |
+          pnpm --dir dsh-plugin install --frozen-lockfile
+          pnpm --dir dsh-plugin run release:build
+          pnpm --dir dsh-plugin run check
+          git diff --exit-code -- dsh-plugin/lib dsh-plugin/bundled-assets
+      - name: Pack and check
+        id: pack
+        working-directory: dsh-plugin
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/dist"
+          archive=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/dist")
+          node scripts/verify-package.mjs "$RUNNER_TEMP/dist/$archive"
+          (cd "$RUNNER_TEMP/dist" && sha256sum "$archive" > SHA256SUMS)
+          echo "package=$(node -p 'require("./package.json").name')" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oil-slide-npm-package
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SPEC: ${{ needs.pack.outputs.package }}@${{ needs.pack.outputs.version }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: oil-slide-npm-package
+      - name: Publish verified package
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          metadata="$RUNNER_TEMP/registry.json"
+          if ! npm view "$SPEC" --json --prefer-online > "$metadata"; then
+            node -e 'const doc=require(process.argv[1]); if (doc.error?.code !== "E404") process.exit(1)' "$metadata"
+            npm publish ./*.tgz --access public --tag latest --ignore-scripts
+          fi
+          for attempt in {1..60}; do
+            if npm view "$SPEC" dist.integrity --json --prefer-online | grep -q '^"sha512-'; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "npm registry did not return the published package" >&2
+          exit 1
+
+  market:
+    needs: [pack, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      PACKAGE_NAME: ${{ needs.pack.outputs.package }}
+      PACKAGE_VERSION: ${{ needs.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Update DSH Discover index
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(node -p 'require("./dsh-plugin/package.json").version')" != "$PACKAGE_VERSION" ]; then
+            echo "A newer release is already on main."
+            exit 0
+          fi
+          npm view "$PACKAGE_NAME@$PACKAGE_VERSION" --json --prefer-online | node dsh-plugin/scripts/update-market.mjs
+          if git diff --quiet -- dsh-market.json; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dsh-market.json
+          git commit -m "List Oil Slide $PACKAGE_VERSION from npm"
+          git push origin HEAD:main

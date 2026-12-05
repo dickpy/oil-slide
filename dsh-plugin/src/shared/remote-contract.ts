@@ -23,7 +23,7 @@ import {
   workspaceImageResultSchema,
 } from "./schemas.ts";
 
-export const PACKAGE_NAME = "dsh-oil-slide";
+export const PACKAGE_NAME = "@dickpy/dsh-oil-slide";
 export const REMOTE_NAMESPACE = "oilSlide";
 
 function codec(typeSymbol: string, schema: z.ZodType<unknown>) {
