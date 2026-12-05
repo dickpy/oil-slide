@@ -49,7 +49,7 @@ it("discovers models with the correct key, keeps aliases selectable and never fo
   const requests: Array<{ path?: string; auth?: string }> = [];
   const server = createServer((request, response) => {
     requests.push({path: request.url, auth: request.headers.authorization});
-    if (request.url === "/redirect/models") {
+    if (request.url?.startsWith("/v2/models")) {
       response.writeHead(302, {location: "/wrong"});
       return response.end();
     }
@@ -74,12 +74,15 @@ it("discovers models with the correct key, keeps aliases selectable and never fo
     ]);
     await saveImageChannels({revision: "empty", channels: [channel], routes: []}, options);
     await discoverImageModels({...channel, apiKey: undefined}, options);
-    await expect(discoverImageModels({...channel, baseUrl: root + "/redirect", apiKey: undefined}, options)).rejects.toThrow();
-    expect(requests).toEqual([
+    await expect(discoverImageModels({...channel, baseUrl: root + "/v2", apiKey: undefined}, options)).rejects.toThrow();
+    expect(requests.sort((a, b) => a.path!.localeCompare(b.path!))).toEqual([
       {path: "/v1/models", auth: "Bearer provider-secret"},
+      {path: "/v1/models?kind=image", auth: "Bearer provider-secret"},
       {path: "/v1/models", auth: "Bearer provider-secret"},
-      {path: "/redirect/models", auth: undefined},
-    ]);
+      {path: "/v1/models?kind=image", auth: "Bearer provider-secret"},
+      {path: "/v2/models", auth: undefined},
+      {path: "/v2/models?kind=image", auth: undefined},
+    ].sort((a, b) => a.path.localeCompare(b.path)));
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));

@@ -105,14 +105,14 @@ const pageSchema = z.object({
 });
 const key = z.string().regex(/^[a-f0-9]{32}$/);
 const asset = z.union([z.object({ data: z.string().min(1).max(4194304) }), z.object({ path: z.string().min(1).max(2048) })]);
-const fields = {
+const fields$1 = {
 	name: z.string().trim().min(1).max(120),
 	colors: z.string().max(500),
 	font: z.string().max(500),
 	footer: z.string().max(500)
 };
 const brandSchema = z.object({
-	...fields,
+	...fields$1,
 	id: key,
 	images: z.array(z.string()),
 	template: z.boolean().optional()
@@ -130,7 +130,7 @@ const operationSchema = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("brands") }),
 	z.object({
 		kind: z.literal("save-brand"),
-		...fields,
+		...fields$1,
 		logo: asset.optional(),
 		template: asset.optional()
 	}),
@@ -379,6 +379,138 @@ const imageModelDiscoverySchema = z.object({ models: z.array(z.object({
 	id: imageModelSchema,
 	imageHint: z.boolean()
 })) });
+// src/host/modelDiscovery.ts
+function fields(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+}
+function strings(value) {
+	return (Array.isArray(value) ? value : [value]).filter((item) => typeof item === "string").map((item) => item.toLowerCase().trim());
+}
+const imageTasks = /\b(?:text[-_ ]?to[-_ ]?image|image[-_ ]?(?:gen(?:eration)?|edit(?:ing)?))\b/i;
+function imageCapability(model) {
+	const endpoints = strings(model.supported_endpoint_types);
+	if (strings(model.kind).includes("image") || endpoints.some((value) => imageTasks.test(value) || /images\/(?:generations|edits)$/.test(value))) return true;
+	const outputs = [
+		fields(model.modalities).output,
+		fields(model.architecture).output_modalities,
+		model.output_modalities,
+		model.outputModalities,
+		model.supported_output_modalities
+	].flatMap(strings);
+	if (outputs.includes("image")) return true;
+	const caps = fields(model.capabilities);
+	const flags = [
+		caps.image_generation,
+		caps.imageGeneration,
+		caps.text_to_image,
+		caps.textToImage,
+		caps.image_gen
+	];
+	if (flags.includes(true)) return true;
+	if (flags.includes(false)) return false;
+	const tasks = [
+		model.type,
+		model.task,
+		model.task_type,
+		model.taskType,
+		model.tasks,
+		model.model_type,
+		model.modelType,
+		model.description,
+		model.capabilities,
+		Object.values(caps)
+	].flatMap(strings);
+	if (tasks.some((value) => value === "image" || imageTasks.test(value))) return true;
+	if (outputs.length || strings(model.kind).includes("chat") || tasks.some((value) => /embedding|rerank|moderation|transcription|speech|audio|video|chat[-_ ]?completion/.test(value))) return false;
+}
+function parseCatalog(body) {
+	const obj = fields(body);
+	const list = [
+		body,
+		obj.data,
+		obj.models,
+		fields(obj.output).models
+	].find(Array.isArray);
+	if (!list) throw new Error("渠道响应中没有可识别的模型列表 / No model list in the response.");
+	const entries = [];
+	for (const item of list) {
+		const record = fields(item);
+		const name = [
+			item,
+			record.id,
+			record.model
+		].find((value) => typeof value === "string" && value.trim());
+		if (typeof name !== "string") continue;
+		const id = name.trim();
+		if (id.length <= 256) entries.push({
+			id,
+			capability: imageCapability(record)
+		});
+	}
+	return entries;
+}
+function likelyImageName(id) {
+	const name = id.split("/").at(-1) ?? id;
+	return /(?:^|[.:_#-])(?:image|img|diffusion|flux|cogview|imagen|seedream|nano[-_]?banana|grok-imagine|dall-e|sdxl|pixart|kolors|ideogram|midjourney|recraft|hunyuan|jimeng|wanx|hidream|playground|sensenova-u\d*)(?=$|[.:_#-])/i.test(name) || /^(?:gpt-image|gemini[-\w.]*-image|qwen-image)/i.test(name);
+}
+async function readCatalog(url, headers, signal) {
+	let response;
+	try {
+		response = await fetch(url, {
+			headers,
+			signal,
+			redirect: "error"
+		});
+	} catch {
+		throw new Error("无法连接模型列表，请检查 API 地址和网络 / Could not reach the model list.");
+	}
+	if (!response.ok) {
+		await response.body?.cancel();
+		throw new Error(`模型列表请求失败 / Model list request failed (HTTP ${response.status})`);
+	}
+	return parseCatalog(await response.json().catch(() => null));
+}
+async function discoverCatalog(baseUrl, key, signal) {
+	const base = new URL(baseUrl);
+	const prefix = base.pathname.replace(/\/(?:chat\/completions|images\/(?:generations|edits)|models)$/i, "");
+	const root = base.origin + prefix.replace(/\/+$/, "");
+	const roots = [root];
+	if (!/\/v\d+[a-z\d._-]*$/i.test(prefix)) roots.push(root + "/v1");
+	const headers = { Accept: "application/json" };
+	if (key) headers.Authorization = "Bearer " + key;
+	const timeout = AbortSignal.timeout(1e4);
+	const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+	const evidence = /* @__PURE__ */ new Map();
+	let answered = false;
+	let firstError;
+	const lists = await Promise.all(roots.map((apiRoot) => Promise.allSettled([readCatalog(apiRoot + "/models", headers, deadline), readCatalog(apiRoot + "/models?kind=image", headers, deadline)])));
+	signal?.throwIfAborted();
+	for (const [plain, filtered] of lists) {
+		const ordinaryIds = new Set(plain.status === "fulfilled" ? plain.value.map((entry) => entry.id) : []);
+		const filteredIds = new Set(filtered.status === "fulfilled" ? filtered.value.map((entry) => entry.id) : []);
+		const isNarrower = ordinaryIds.size > 0 && [...ordinaryIds].some((id) => !filteredIds.has(id));
+		for (const result of [plain, filtered]) {
+			if (result.status === "rejected") {
+				firstError ??= result.reason;
+				continue;
+			}
+			answered = true;
+			for (const { id, capability } of result.value) {
+				const fromImageList = result === filtered && plain.status === "fulfilled" && (isNarrower || !ordinaryIds.has(id));
+				const prior = evidence.get(id);
+				evidence.set(id, {
+					capability: prior?.capability === true ? true : capability ?? prior?.capability,
+					filtered: fromImageList || Boolean(prior?.filtered)
+				});
+			}
+		}
+	}
+	if (!answered) throw firstError ?? /* @__PURE__ */ new Error("模型列表不可用 / Model list unavailable.");
+	return { models: [...evidence].map(([id, info]) => ({
+		id,
+		imageHint: info.capability ?? (info.filtered || likelyImageName(id))
+	})).sort((a, b) => Number(b.imageHint) - Number(a.imageHint) || a.id.localeCompare(b.id)) };
+}
 // src/host/credentials.ts
 function resolveOilSlideConfigPath(options = {}) {
 	const env = options.env ?? process.env;
@@ -394,12 +526,6 @@ const legacySchema = z.object({
 	model: z.string().trim().min(1),
 	apiKey: z.string().optional()
 });
-const modelListSchema = z.object({ data: z.array(z.object({
-	id: z.string().trim().min(1).max(256),
-	type: z.unknown().optional(),
-	output_modalities: z.unknown().optional(),
-	architecture: z.object({ output_modalities: z.unknown().optional() }).passthrough().nullish().catch(null)
-}).passthrough().nullable().catch(null)) });
 function filePath(options) {
 	const p = (options.platform ?? process.platform) === "win32" ? path.win32 : path.posix;
 	return p.join(p.dirname(resolveOilSlideConfigPath(options)), "image-channel.json");
@@ -505,36 +631,7 @@ function saveImageChannels(input, options = {}) {
 	return save;
 }
 async function discoverImageModels(connection, options = {}, signal) {
-	const baseUrl = normalize(connection.baseUrl);
-	const apiKey = resolveKey(connection, await readStored(options));
-	const timeout = AbortSignal.timeout(1e4);
-	let response;
-	try {
-		response = await fetch(baseUrl + "/models", {
-			headers: apiKey ? { Authorization: "Bearer " + apiKey } : {},
-			redirect: "error",
-			signal: signal ? AbortSignal.any([signal, timeout]) : timeout
-		});
-	} catch {
-		throw new Error("无法连接模型列表，请检查 API 地址和网络 / Could not reach the model list. Check the API URL and network.");
-	}
-	if (!response.ok) {
-		await response.body?.cancel();
-		throw new Error(`模型列表请求失败 / Model list request failed (HTTP ${response.status})`);
-	}
-	const payload = modelListSchema.safeParse(await response.json().catch(() => null));
-	if (!payload.success) throw new Error("渠道未返回可识别的模型列表 / The provider did not return a valid model list.");
-	const models = /* @__PURE__ */ new Map();
-	for (const model of payload.data.data) {
-		if (!model) continue;
-		const modalities = model.output_modalities ?? model.architecture?.output_modalities;
-		const imageHint = Array.isArray(modalities) && modalities.includes("image") || typeof model.type === "string" && /^(image|image[-_ ]generation)$/i.test(model.type) || /(?:^|[/:_-])(?:gpt-image|dall-e|imagen|seedream|flux|qwen-image|nano-banana|gemini[^/]*-image)(?:$|[/:_.-])/i.test(model.id);
-		models.set(model.id, Boolean(models.get(model.id) || imageHint));
-	}
-	return { models: [...models].map(([id, imageHint]) => ({
-		id,
-		imageHint
-	})).sort((a, b) => Number(b.imageHint) - Number(a.imageHint) || a.id.localeCompare(b.id)) };
+	return discoverCatalog(normalize(connection.baseUrl), resolveKey(connection, await readStored(options)), signal);
 }
 // src/host/doctor.ts
 const execFileAsync$1 = promisify(execFile);

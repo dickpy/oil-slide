@@ -1,4 +1,5 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { discoverCatalog } from "./modelDiscovery.ts";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
@@ -16,15 +17,6 @@ const legacySchema = z.object({
   model: z.string().trim().min(1),
   apiKey: z.string().optional(),
 });
-const modelListSchema = z.object({
-  data: z.array(z.object({
-    id: z.string().trim().min(1).max(256),
-    type: z.unknown().optional(),
-    output_modalities: z.unknown().optional(),
-    architecture: z.object({ output_modalities: z.unknown().optional() }).passthrough().nullish().catch(null),
-  }).passthrough().nullable().catch(null)),
-});
-
 function filePath(options: ConfigOptions) {
   const p = (options.platform ?? process.platform) === "win32" ? path.win32 : path.posix;
   return p.join(p.dirname(resolveOilSlideConfigPath(options)), "image-channel.json");
@@ -122,35 +114,5 @@ export function saveImageChannels(input: ImageChannelSettingsUpdate, options: Co
 export async function discoverImageModels(connection: ImageChannelConnection, options: ConfigOptions = {}, signal?: AbortSignal): Promise<ImageModelDiscovery> {
   const baseUrl = normalize(connection.baseUrl);
   const apiKey = resolveKey(connection, await readStored(options));
-  const timeout = AbortSignal.timeout(10000);
-  let response;
-  try {
-    response = await fetch(baseUrl + "/models", {
-      headers: apiKey ? { Authorization: "Bearer " + apiKey } : {},
-      redirect: "error",
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-  } catch {
-    throw new Error("无法连接模型列表，请检查 API 地址和网络 / Could not reach the model list. Check the API URL and network.");
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`模型列表请求失败 / Model list request failed (HTTP ${response.status})`);
-  }
-
-  const payload = modelListSchema.safeParse(await response.json().catch(() => null));
-  if (!payload.success) throw new Error("渠道未返回可识别的模型列表 / The provider did not return a valid model list.");
-  const models = new Map<string, boolean>();
-  for (const model of payload.data.data) {
-    if (!model) continue;
-    const modalities = model.output_modalities ?? model.architecture?.output_modalities;
-    const imageHint =
-      (Array.isArray(modalities) && modalities.includes("image")) ||
-      (typeof model.type === "string" && /^(image|image[-_ ]generation)$/i.test(model.type)) ||
-      /(?:^|[/:_-])(?:gpt-image|dall-e|imagen|seedream|flux|qwen-image|nano-banana|gemini[^/]*-image)(?:$|[/:_.-])/i.test(model.id);
-    models.set(model.id, Boolean(models.get(model.id) || imageHint));
-  }
-  return {models: [...models].map(([id, imageHint]) => ({id, imageHint})).sort((a, b) =>
-    Number(b.imageHint) - Number(a.imageHint) || a.id.localeCompare(b.id),
-  )};
+  return discoverCatalog(baseUrl, apiKey, signal);
 }

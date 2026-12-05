@@ -8407,6 +8407,8 @@ html, body {
 			const [removeKey, setRemoveKey] = (0, react.useState)(false);
 			const [models, setModels] = (0, react.useState)(channel?.models ?? []);
 			const [catalog, setCatalog] = (0, react.useState)();
+			const [visibleCount, setVisibleCount] = (0, react.useState)(100);
+			const [imagesOnly, setImagesOnly] = (0, react.useState)(false);
 			const [search, setSearch] = (0, react.useState)("");
 			const [manual, setManual] = (0, react.useState)("");
 			const [busy, setBusy] = (0, react.useState)();
@@ -8419,7 +8421,8 @@ html, body {
 			const keepKey = channel?.hasKey && !removeKey && baseUrl.trim().replace(/\/+$/, "") === channel.baseUrl.replace(/\/+$/, "");
 			const toggleModel = (id) => setModels((current) => current.includes(id) ? current.filter((model) => model !== id) : [...current, id]);
 			const allModels = catalog?.models ?? [];
-			const matches = allModels.filter((model) => model.id.toLowerCase().includes(search.trim().toLowerCase()));
+			const imageCount = allModels.filter((model) => model.imageHint).length;
+			const matches = allModels.filter((model) => (!imagesOnly || model.imageHint) && model.id.toLowerCase().includes(search.trim().toLowerCase()));
 			const addManual = () => {
 				const model = manual.trim();
 				if (model && !models.includes(model)) setModels((current) => [...current, model]);
@@ -8432,6 +8435,8 @@ html, body {
 				try {
 					const result = await face.discoverImageModels(connection);
 					setSearch("");
+					setVisibleCount(100);
+					setImagesOnly(result.models.some((model) => model.imageHint));
 					setCatalog(result);
 				} catch (err) {
 					setError(err instanceof Error ? err.message : String(err));
@@ -8526,22 +8531,38 @@ html, body {
 								className: "os-image-catalog",
 								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
 									role: "status",
-									children: t(`渠道返回 ${allModels.length} 个模型，勾选要用的模型。`, `The provider listed ${allModels.length} models. Select the ones to use.`)
+									children: t(`渠道返回 ${allModels.length} 个模型，其中 ${imageCount} 个是生图候选。`, `The provider listed ${allModels.length} models, including ${imageCount} image candidates.`)
 								}), allModels.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
-									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 										className: "os-image-model-tools",
-										children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+										children: [imageCount > 0 && imageCount < allModels.length && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", { children: [t("显示范围", "Show"), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("select", {
+											value: imagesOnly ? "images" : "all",
+											onChange: (e) => {
+												setImagesOnly(e.target.value === "images");
+												setVisibleCount(100);
+											},
+											children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+												value: "images",
+												children: t("生图候选", "Image candidates")
+											}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+												value: "all",
+												children: t("全部模型", "All models")
+											})]
+										})] }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
 											type: "search",
 											"aria-label": t("搜索模型", "Search models"),
 											placeholder: t("搜索模型", "Search models"),
 											value: search,
-											onChange: (e) => setSearch(e.target.value)
-										})
+											onChange: (e) => {
+												setSearch(e.target.value);
+												setVisibleCount(100);
+											}
+										})]
 									}),
 									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 										className: "os-image-model-list",
 										children: [
-											matches.slice(0, 100).map((model) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+											matches.slice(0, visibleCount).map((model) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
 												className: "os-image-checkbox",
 												children: [
 													/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
@@ -8557,7 +8578,12 @@ html, body {
 												]
 											}, model.id)),
 											matches.length === 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t("没有匹配的模型。", "No matching models.") }),
-											matches.length > 100 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t("继续搜索以缩小结果范围。", "Search to narrow the results.") })
+											matches.length > visibleCount && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+												type: "button",
+												className: "os-btn-surface os-btn-sm",
+												onClick: () => setVisibleCount((count) => count + 100),
+												children: t(`显示更多（剩余 ${matches.length - visibleCount}）`, `Show more (${matches.length - visibleCount} remaining)`)
+											})
 										]
 									}),
 									allModels.some((model) => model.imageHint) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t("生图能力根据渠道信息和模型名推测，以实际调用为准。", "Image support is inferred from the listing. Actual generation verifies it.") })

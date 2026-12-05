@@ -55,7 +55,7 @@ dsh plugin --profile web add "git+https://github.com/dickpy/oil-slide.git#c5cdb2
   <img src="docs/assets/image-settings.png" width="460" alt="生图设置示例，两个 API 渠道共配置一个默认模型和两个备用模型">
 </p>
 
-单独使用 Skill 时，可通过 `OPENAI_BASE_URL`、`CODEX_PPT_IMAGE_MODEL` 和可选的 `OPENAI_API_KEY` 配置。本机保存的渠道优先。完整流程需要 API 支持 `POST /images/generations` 和可上传参考图的 `POST /images/edits`。模型检测读取 `GET /models`，实际生图能力以调用为准。
+单独使用 Skill 时，可通过 `OPENAI_BASE_URL`、`CODEX_PPT_IMAGE_MODEL` 和可选的 `OPENAI_API_KEY` 配置。本机保存的渠道优先。完整流程需要 API 支持 `POST /images/generations` 和可上传参考图的 `POST /images/edits`。检测会合并 `GET /models` 和 `GET /models?kind=image` 返回的目录，优先显示生图候选。自定义别名可在「全部模型」中搜索；能否生成和编辑图片以渠道实际支持为准。
 
 ## 更多作品
 

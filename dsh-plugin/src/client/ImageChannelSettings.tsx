@@ -26,6 +26,8 @@ function ChannelEditor({ channel, face, t, onSave, onBack }: {
   const [removeKey, setRemoveKey] = useState(false);
   const [models, setModels] = useState(channel?.models ?? []);
   const [catalog, setCatalog] = useState<ImageModelDiscovery>();
+  const [visibleCount, setVisibleCount] = useState(100);
+  const [imagesOnly, setImagesOnly] = useState(false);
   const [search, setSearch] = useState("");
   const [manual, setManual] = useState("");
   const [busy, setBusy] = useState<"detect" | "save">();
@@ -35,7 +37,8 @@ function ChannelEditor({ channel, face, t, onSave, onBack }: {
   const toggleModel = (id: string) => setModels(current =>
     current.includes(id) ? current.filter(model => model !== id) : [...current, id]);
   const allModels = catalog?.models ?? [];
-  const matches = allModels.filter(model =>
+  const imageCount = allModels.filter(model => model.imageHint).length;
+  const matches = allModels.filter(model => (!imagesOnly || model.imageHint) &&
     model.id.toLowerCase().includes(search.trim().toLowerCase()));
   const addManual = () => {
     const model = manual.trim();
@@ -49,6 +52,8 @@ function ChannelEditor({ channel, face, t, onSave, onBack }: {
     try {
       const result = await face.discoverImageModels(connection);
       setSearch("");
+      setVisibleCount(100);
+      setImagesOnly(result.models.some(model => model.imageHint));
       setCatalog(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -101,19 +106,29 @@ function ChannelEditor({ channel, face, t, onSave, onBack }: {
     <fieldset className="os-image-card" disabled={Boolean(busy)}>
       <h4>{t("添加生图模型", "Add image models")}</h4>
       {catalog && <div className="os-image-catalog">
-        <p role="status">{t(`渠道返回 ${allModels.length} 个模型，勾选要用的模型。`, `The provider listed ${allModels.length} models. Select the ones to use.`)}</p>
+        <p role="status">{t(`渠道返回 ${allModels.length} 个模型，其中 ${imageCount} 个是生图候选。`, `The provider listed ${allModels.length} models, including ${imageCount} image candidates.`)}</p>
         {allModels.length > 0 && <>
           <div className="os-image-model-tools">
-            <input type="search" aria-label={t("搜索模型", "Search models")} placeholder={t("搜索模型", "Search models")} value={search} onChange={e => setSearch(e.target.value)} />
+            {imageCount > 0 && imageCount < allModels.length && <label>
+              {t("显示范围", "Show")}
+              <select value={imagesOnly ? "images" : "all"} onChange={e => { setImagesOnly(e.target.value === "images"); setVisibleCount(100); }}>
+                <option value="images">{t("生图候选", "Image candidates")}</option>
+                <option value="all">{t("全部模型", "All models")}</option>
+              </select>
+            </label>}
+            <input type="search" aria-label={t("搜索模型", "Search models")} placeholder={t("搜索模型", "Search models")} value={search} onChange={e => { setSearch(e.target.value); setVisibleCount(100); }} />
           </div>
           <div className="os-image-model-list">
-            {matches.slice(0, 100).map(model => <label className="os-image-checkbox" key={model.id}>
+            {matches.slice(0, visibleCount).map(model => <label className="os-image-checkbox" key={model.id}>
               <input type="checkbox" checked={models.includes(model.id)} onChange={() => toggleModel(model.id)} />
               <span>{model.id}</span>
               {model.imageHint && <span className="os-image-badge">{t("可能支持生图", "Likely image")}</span>}
             </label>)}
             {matches.length === 0 && <p>{t("没有匹配的模型。", "No matching models.")}</p>}
-            {matches.length > 100 && <p>{t("继续搜索以缩小结果范围。", "Search to narrow the results.")}</p>}
+            {matches.length > visibleCount && <button type="button" className="os-btn-surface os-btn-sm"
+              onClick={() => setVisibleCount(count => count + 100)}>
+              {t(`显示更多（剩余 ${matches.length - visibleCount}）`, `Show more (${matches.length - visibleCount} remaining)`)}
+            </button>}
           </div>
           {allModels.some(model => model.imageHint) && <p>{t("生图能力根据渠道信息和模型名推测，以实际调用为准。", "Image support is inferred from the listing. Actual generation verifies it.")}</p>}
         </>}

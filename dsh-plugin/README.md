@@ -65,7 +65,7 @@ Ask the DSH agent to create a PowerPoint with the Oil Slide skill. Once the agen
 
 ## Image API settings
 
-Open **Oil Slide → Image settings → Add provider** in the sidebar. Enter the API root (including its version prefix) and optional API key, then use **Detect models** to query `GET /models`. Choose models from the catalog or add exact model IDs manually. The catalog does not verify that a model supports image generation or edits.
+Open **Oil Slide → Image settings → Add provider** in the sidebar. Enter the API root (including its version prefix) and optional API key, then use **Detect models** to read both `GET /models` and `GET /models?kind=image`. A base without a version also checks the same prefix under `/v1`. Detection leaves the configured generation URL in place. Choose an image candidate, search All models for deployment aliases, or add an exact ID manually. The catalog does not verify that a model supports image generation or edits.
 
 Use **Model order** to select the default and order backup models across providers. On connection failures, unavailable models, rate limits, and certain other provider failures, the renderer tries the next configured model with the same prompt and references. Each provider bills its own requests. Samples, final slides, and reconstruction assets share the same settings. Saved keys stay on the DSH host. Install Pillow and requests in the Python environment used for rendering.
 

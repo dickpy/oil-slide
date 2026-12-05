@@ -12,7 +12,8 @@ it("discovers models, sets the first default, and allows a model from another pr
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  const discoverImageModels = vi.fn().mockResolvedValue({models: [{id: "custom-gpt", imageHint: true}]});
+  const discoverImageModels = vi.fn().mockResolvedValue({models: [{id: "custom-gpt", imageHint: true}, {id: "company-chat", imageHint: false},
+    ...Array.from({length: 100}, (_, i) => ({id: "deployment-" + i, imageHint: false}))]});
   const saveImageChannels = vi.fn(async (input: ImageChannelSettingsUpdate) => ({
     revision: "saved",
     channels: input.channels.map(({apiKey, ...channel}) => ({...channel, hasKey: Boolean(apiKey)})),
@@ -50,6 +51,17 @@ it("discovers models, sets the first default, and allows a model from another pr
     await click("检测模型");
     expect(discoverImageModels).toHaveBeenCalledWith(expect.objectContaining({baseUrl: url.value, apiKey: "example-key"}));
     expect(saveImageChannels).not.toHaveBeenCalled();
+    const scope = form.querySelector<HTMLSelectElement>("select")!;
+    expect(scope.value).toBe("images");
+    expect(form.textContent).not.toContain("company-chat");
+    await act(async () => {
+      scope.value = "all";
+      scope.dispatchEvent(new Event("change", {bubbles: true}));
+    });
+    expect(form.textContent).toContain("company-chat");
+    expect(form.textContent).not.toContain("deployment-99");
+    await click("显示更多");
+    expect(form.textContent).toContain("deployment-99");
     await act(async () => form.querySelector<HTMLInputElement>('[type="checkbox"]')!.click());
     await act(async () => form.requestSubmit());
     expect(saveImageChannels.mock.lastCall?.[0].routes[0]?.model).toBe("custom-gpt");
