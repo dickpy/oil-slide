@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { NativePage } from "../shared/review.ts";
 import type { DeckSlideInfo } from "../shared/types.ts";
+import { EditableComparison, type ComparisonMode } from "./EditableComparison.tsx";
 import { FeedbackForm, ReviewImage } from "./ReviewControls.tsx";
 import { RegionReview } from "./RegionReview.tsx";
 import { Badge, folio, Footer, Intro, Modal, Panel, type StageProps } from "./StudioFrame.tsx";
@@ -9,7 +10,8 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
   const {step,page,onPage,deck,face,workspaceRoot,locale,t,action,request,open}=props;
   const w=deck.workflow;
   const native=step===4;
-  const [source,setSource]=useState(false);
+  const [compareMode, setCompareMode] = useState<ComparisonMode>("split");
+  const [split, setSplit] = useState(50);
   const [tool,setTool]=useState<"edit"|"region"|"zoom"|"history"|null>(null);
   const [restyle,setRestyle]=useState(false);
   const [object,setObject]=useState(-1);
@@ -42,7 +44,6 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
   const nativePath=data ? (data.preview && filePath(data.preview)) : rendered?.relPath;
   const download=w.editablePptxRelPath ?? (data?.file && filePath(data.file));
   const image=(s:DeckSlideInfo,thumb=false)=><ReviewImage face={face} workspaceRoot={workspaceRoot} path={s.relPath} stamp={s.mtimeMs} thumb={thumb} label={t("第 ","Slide ")+s.slideNumber+t(" 页","")}/>;
-  const nativeImage=()=>nativePath && <ReviewImage face={face} workspaceRoot={workspaceRoot} path={nativePath} stamp={rendered?.mtimeMs??0} label={t("可编辑版渲染预览","Rendered editable slide")}/>;
   const updated=!!changed?.includes(page);
   const pending=sent===fileKey;
   const convert=async(number?:number)=>{
@@ -56,7 +57,23 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
       if(await request(msg))setSent(fileKey);
     } finally {setSending(false);}
   };
-  const mark=object>=0?data?.objects[object]:undefined;
+  const waitingForInspection = hasBase && !info;
+  const missingPreview = waitingForInspection
+    ? t("正在检查可编辑预览…", "Checking the editable preview…")
+    : hasBase ? t("暂无可编辑版渲染预览", "Editable preview has not been rendered")
+      : t("这份演示文稿还没有可编辑版", "No editable version yet");
+  const editablePreview = <EditableComparison
+    face={face} workspaceRoot={workspaceRoot} t={t}
+    original={original && { path: original.relPath, stamp: original.mtimeMs }}
+    editable={nativePath ? { path: nativePath, stamp: rendered?.mtimeMs ?? 0 } : undefined}
+    mode={compareMode} onMode={setCompareMode} split={split} onSplit={setSplit}
+    object={object >= 0 ? data?.objects[object] : undefined}
+    missingPreview={missingPreview}
+    renderPreview={w.editablePptxRelPath && !waitingForInspection ? () => void request(t(
+      "请使用 preview-editable 为当前 PPTX 生成预览，再刷新面板。",
+      "Run preview-editable on this PPTX, then refresh.",
+    )) : undefined}
+  />;
   const blocked=sending||pending||!!w.regionProposal;
   const thumbTitle=(n:number)=>w.outline[n-1]?.title ?? "";
   const nav=<div className="group pagenav"><button aria-label={t("上一页","Previous slide")} disabled={page<=1} onClick={()=>onPage(page-1)}>‹</button>
@@ -72,14 +89,11 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
         {native && <Badge tone={changed?.includes(n)&&hasBase?"warn":"gray"}>{!hasBase?t("待转换","Pending"):!changed?t("核对中","Checking"):
           changed.includes(n)?t("待更新","Changed"):t("已转换","Ready")}</Badge>}</button>;})}</div></Panel>
       <section className="panel stageside"><div className="phead"><strong>{thumbTitle(page)}</strong>{nav}</div>
-      {native && <div className="preview-tabs seg">{[false,true].map(v=><button key={String(v)} aria-pressed={source===v} className={source===v?"active":""} onClick={()=>setSource(v)}>{v?t("纯图对照","Source image"):t("可编辑版","Editable")}</button>)}</div>}
-      <div className="stagebody review-body">{native && !source ? nativePath?<div className="object-surface">{nativeImage()}{mark && <i className="object-box"
-        style={{left:mark.box[0]*100+"%",top:mark.box[1]*100+"%",width:mark.box[2]*100+"%",height:mark.box[3]*100+"%"}}/>}</div>:
-        <div className="empty-preview"><p>{hasBase?t("暂无可编辑版渲染预览","Editable preview has not been rendered"):t("这份演示文稿还没有可编辑版","No editable version yet")}</p>
-        {w.editablePptxRelPath && <button onClick={()=>void request(t("请使用 preview-editable 为当前 PPTX 生成预览，再刷新面板。","Run preview-editable on this PPTX, then refresh."))}>{t("生成渲染预览","Render preview")}</button>}</div>:
-        original? native?image(original):<RegionReview workflow={w} deck={deck.relPath} {...{face,workspaceRoot,locale,action,page}} drawing={tool==="region"}
-          stop={()=>setTool(null)} original={image(original)} jump={onPage}/>:<p>{t("等待这一页生成","Waiting for this slide")}</p>}</div>
-      <div className="stagefoot"><button disabled={native&&!source?!nativePath:!original} onClick={()=>setTool("zoom")}>{t("放大","Enlarge")}</button>
+      {native ? editablePreview : <div className="stagebody review-body">
+        {original ? <RegionReview workflow={w} deck={deck.relPath} {...{face,workspaceRoot,locale,action,page}} drawing={tool==="region"}
+          stop={()=>setTool(null)} original={image(original)} jump={onPage}/>:<p>{t("等待这一页生成","Waiting for this slide")}</p>}
+      </div>}
+      <div className="stagefoot"><button disabled={!original && !(native && nativePath)} onClick={()=>setTool("zoom")}>{t("放大","Enlarge")}</button>
         <div className="group"><button disabled={!w.previousDownloads?.length} onClick={()=>setTool("history")}>{t("历史版本","History")}</button>
           {!native && <><button disabled={!canRevise||!original} aria-pressed={tool==="region"} onClick={()=>setTool(tool==="region"?null:"region")}>{t("圈选修改","Edit region")}</button>
             <button disabled={!canRevise||!original} onClick={()=>setTool(tool==="edit"?null:"edit")}>{t("修改整页","Revise slide")}</button></>}</div></div>
@@ -89,7 +103,7 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
         {w.samplePage===page && <select value={String(restyle)} onChange={e=>setRestyle(e.target.value==="true")}><option value="false">{t("只改这一页","This slide only")}</option><option value="true">{t("同步调整整套风格","Restyle all slides")}</option></select>}</FeedbackForm>}
       {native && <div className="layers">{info?.error && <p role="alert">{info.error} <button onClick={()=>retry(a=>a+1)}>{t("重试","Retry")}</button></p>}
         {data?.file && <details open key={page}><summary>{t("页面对象","Slide objects")} · {data.objects.length}</summary>
-          <div className="object-list">{data.objects.map((o,i)=><button aria-pressed={object===i} className={object===i?"active":""} key={i} onClick={()=>{setObject(object===i?-1:i);setSource(false);}}>
+          <div className="object-list">{data.objects.map((o,i)=><button aria-pressed={object===i} className={object===i?"active":""} key={i} onClick={()=>{setObject(object===i?-1:i);setCompareMode("editable");}}>
             <span>{o.label}</span><small>{{text:t("文字","Text"),image:t("图片","Image"),table:t("表格","Table"),shape:t("形状","Shape")}[o.kind]}</small></button>)}</div></details>}
         {updated && <div className="sync-row"><Badge tone="warn">{t("原图已更新","Source changed")}</Badge><button disabled={blocked||w.stage==="converting"} onClick={()=>void convert(page)}>{t("只更新这一页","Update just this slide")}</button></div>}</div>}
       </section></div></main>
@@ -102,7 +116,7 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
       {native && <>{download && <button className="primary" onClick={()=>open(download)}>{t("下载可编辑 PPTX","Download editable PPTX")}</button>}
         {(!hasBase || !!changed?.length || w.stage==="converting") && <button className={download?"":"primary"} disabled={blocked} onClick={()=>void convert()}>
           {w.stage==="converting"?t("继续转换","Resume conversion"):hasBase?t("更新全部变更页","Update changed slides"):t("生成可编辑 PPTX","Generate editable PPTX")}</button>}</>}</Footer>
-    {tool==="zoom" && <Modal wide title={thumbTitle(page)} close={()=>setTool(null)}>{native&&!source?nativeImage():original&&image(original)}{nav}</Modal>}
+    {tool==="zoom" && <Modal wide title={thumbTitle(page)} close={()=>setTool(null)}>{native ? editablePreview : original && image(original)}{nav}</Modal>}
     {tool==="history" && <Modal title={t("历史成稿","Previous exports")} close={()=>setTool(null)}>{w.previousDownloads?.map(h=><div className="brand-row" key={h.revision}><b>v{h.revision}</b>
       <button onClick={()=>open(h.image)}>{t("纯图 PPTX","Image PPTX")}</button>{h.editable && <button onClick={()=>open(h.editable!)}>{t("可编辑 PPTX","Editable PPTX")}</button>}</div>)}</Modal>}</>;
 }

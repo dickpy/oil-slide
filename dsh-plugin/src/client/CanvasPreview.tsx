@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { ComparisonSlider } from "./ComparisonSlider.tsx";
 import type { DeckSlideInfo, DeckSummary } from "../shared/types.ts";
 import { tUi, type UiLocale } from "./i18n.ts";
 import {
@@ -9,7 +10,6 @@ import {
   ColumnsIcon,
   EyeIcon,
   MinimizeIcon,
-  MoveHorizontalIcon,
   PencilIcon,
 } from "./icons.tsx";
 import {
@@ -322,7 +322,6 @@ export function CanvasPreview({
   onEditSlidePrompt,
 }: CanvasPreviewProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const frameRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const nativeFsEnteredRef = useRef(false);
   const stripScrollRef = useRef<HTMLDivElement | null>(null);
@@ -345,7 +344,6 @@ export function CanvasPreview({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [compareMode, setCompareMode] = useState<"split" | "full">("split");
   const [splitPct, setSplitPct] = useState<number>(50);
-  const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
   const [refImageMap, setRefImageMap] = useState<Record<string, string>>({});
   const stageBlobUrl = useHtmlBlobUrl(htmlDoc);
 
@@ -445,13 +443,6 @@ export function CanvasPreview({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [compareDraft, isFullscreen, onCompareDraftChange]);
-
-  const updateSplitFromClientX = useCallback((clientX: number) => {
-    const rect = frameRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0) return;
-    const pct = ((clientX - rect.left) / rect.width) * 100;
-    setSplitPct(Math.max(0, Math.min(100, Math.round(pct * 10) / 10)));
-  }, []);
 
   // Load self-contained inlined HTML from Host RPC
   useEffect(() => {
@@ -681,7 +672,6 @@ export function CanvasPreview({
         </div>
       ) : (
         <div
-          ref={frameRef}
           data-testid="slide-stage-frame"
           className="os-stage-frame"
           style={{
@@ -738,42 +728,16 @@ export function CanvasPreview({
                             compareMode === "full"
                               ? "inset(0 0 0 0)"
                               : `inset(0 ${100 - splitPct}% 0 0)`,
-                          transition: isDraggingSplit ? "none" : "clip-path 140ms ease-out",
                         }}
                       />
 
                       {compareMode === "split" && (
-                        <div
-                          data-testid="draft-compare-scrubber"
-                          className="os-compare-scrubber"
-                          onPointerDown={(e) => {
-                            e.preventDefault();
-                            e.currentTarget.setPointerCapture(e.pointerId);
-                            setIsDraggingSplit(true);
-                            updateSplitFromClientX(e.clientX);
-                          }}
-                          onPointerMove={(e) => {
-                            if (!isDraggingSplit) return;
-                            updateSplitFromClientX(e.clientX);
-                          }}
-                          onPointerUp={(e) => {
-                            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                              e.currentTarget.releasePointerCapture(e.pointerId);
-                            }
-                            setIsDraggingSplit(false);
-                          }}
-                          onPointerCancel={() => setIsDraggingSplit(false)}
-                        >
-                          <div
-                            className="os-compare-divider"
-                            style={{ left: `${splitPct}%` }}
-                          >
-                            <div className="os-compare-line" />
-                            <div className="os-compare-handle">
-                              <MoveHorizontalIcon size={15} />
-                            </div>
-                          </div>
-                        </div>
+                        <ComparisonSlider
+                          value={splitPct}
+                          onChange={setSplitPct}
+                          label={tUi(locale, "draftBadge", { page: pageNum })}
+                          testId="draft-compare-scrubber"
+                        />
                       )}
 
                       {(compareMode === "full" || splitPct > 14) && (

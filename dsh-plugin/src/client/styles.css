@@ -1453,6 +1453,12 @@
   position: absolute;
   inset: 0;
   cursor: ew-resize;
+  touch-action: pan-y;
+}
+
+.os-compare-scrubber:focus-visible {
+  outline: 2px solid var(--os-brand);
+  outline-offset: -3px;
 }
 
 .os-compare-divider {
@@ -1866,7 +1872,25 @@
 .os4 .style-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .os4 details summary { cursor: pointer; font-weight: 600; }
 .os4 .preview-tabs { align-self: flex-start; margin: 10px 14px; }
-.os4 .object-surface { position: relative; width: fit-content; max-width: 100%; overflow: hidden; }
+/* Both versions share a slide-sized frame so the divider tracks the image at any zoom. */
+.os4 .editable-compare-body { gap: 8px; grid-template-columns: minmax(0, 1fr); align-content: center; }
+.os4 .editable-compare-frame {
+  position: relative;
+  max-width: 100%;
+  width: fit-content;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 3px;
+  box-shadow: 0 1px 5px #1d332634;
+}
+.os4 .editable-compare-frame .editable-compare-base { width: auto; max-height: 55vh; }
+.os4 .editable-compare-frame .editable-compare-layer { height: 100%; object-fit: fill; }
+.os4 .editable-compare-frame .os-compare-badge { bottom: 8px; font-size: 11px; }
+.os4 .editable-compare-frame .os-compare-handle { width: 30px; height: 30px; }
+.os4 .editable-compare-status { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--os-ink-2); font-size: 12px; }
+.os4 .studio-dialog .editable-compare-body { min-height: 0; }
+.os4 .studio-dialog .editable-compare-base { max-height: 64vh; }
+.os4 .studio-dialog .editable-compare-body + .pagenav { justify-content: center; margin-top: 8px; }
 .os4 .object-box { position: absolute; border: 2px solid #267a5c; background: #29b47820; pointer-events: none; }
 .os4 .object-list { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); gap: 6px; max-height: 170px; overflow: auto; margin-top: 8px; }
 .os4 .object-list button { min-width: 0; margin: 0; }

@@ -9,14 +9,19 @@ export interface ReviewProps {
   locale: UiLocale;
 }
 
-export function ReviewImage({ face, workspaceRoot, path, stamp, thumb = false, label }: Omit<ReviewProps, "locale"> & {
-  path: string; stamp: number; thumb?: boolean; label: string;
-}) {
-  const key = buildImageCacheKey(workspaceRoot, path, stamp, thumb ? "thumb" : "full");
+export interface ReviewAsset {
+  path: string;
+  stamp: number;
+}
+
+export function useReviewImage(face: OilSlideClientFace, workspaceRoot: string | undefined, asset: ReviewAsset | undefined, thumb = false) {
+  const path = asset?.path;
+  const key = asset ? buildImageCacheKey(workspaceRoot, asset.path, asset.stamp, thumb ? "thumb" : "full") : undefined;
   const ref = useRef<HTMLSpanElement>(null);
   const [image, setImage] = useState({ key: "", src: "" });
   const [failed, setFailed] = useState("");
   useEffect(() => {
+    if (!path || !key) return;
     let active = true;
     const load = async () => {
       try {
@@ -39,8 +44,16 @@ export function ReviewImage({ face, workspaceRoot, path, stamp, thumb = false, l
     } else void load();
     return () => { active = false; observer?.disconnect(); };
   }, [face, workspaceRoot, key, path, thumb]);
-  return <span className="os-review-image" ref={ref}>
-    {image.key === key ? <img src={image.src} alt={label} /> : failed === key ? label : <span className="os-spinner" />}
+  return { ref, src: image.key === key ? image.src : undefined, failed: failed === key };
+}
+
+export function ReviewImage({ face, workspaceRoot, path, stamp, thumb = false, label }: Omit<ReviewProps, "locale"> & ReviewAsset & {
+  thumb?: boolean;
+  label: string;
+}) {
+  const image = useReviewImage(face, workspaceRoot, { path, stamp }, thumb);
+  return <span className="os-review-image" ref={image.ref}>
+    {image.src ? <img src={image.src} alt={label} /> : image.failed ? label : <span className="os-spinner" />}
   </span>;
 }
 
