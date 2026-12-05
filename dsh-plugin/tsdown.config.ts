@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "tsdown";
 
 const PROJECT_ROOT = dirname(fileURLToPath(import.meta.url));
-const PLUGIN_ID = "dsh-oil-slide";
+const { name: PACKAGE_NAME } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { name: string };
+const CSS_ID = "dsh-oil-slide";
 const CSS_PREFIX = "\0dsh-oil-slide-css:";
 const CSS_SUFFIX = ".mjs";
 
@@ -40,7 +42,7 @@ function inlineCssPlugin() {
         id.slice(CSS_PREFIX.length, -CSS_SUFFIX.length),
       );
       const css = await readFile(file, "utf8");
-      const tagId = `${PLUGIN_ID}/${basename(file)}`;
+      const tagId = `${CSS_ID}/${basename(file)}`;
       const registry = resolve(PROJECT_ROOT, "src/client/pluginCss.ts");
       return [
         `import { registerPluginCss } from ${JSON.stringify(registry)};`,
@@ -53,7 +55,7 @@ function inlineCssPlugin() {
 
 export default defineConfig([
   {
-    name: `${PLUGIN_ID}/host`,
+    name: `${PACKAGE_NAME}/host`,
     entry: { index: "src/host/index.ts" },
     outDir: "lib",
     format: "esm",
@@ -64,7 +66,7 @@ export default defineConfig([
     clean: false,
   },
   {
-    name: `${PLUGIN_ID}/client`,
+    name: `${PACKAGE_NAME}/client`,
     entry: { client: "src/client/index.tsx" },
     outDir: "lib",
     format: "cjs",
@@ -85,7 +87,7 @@ export default defineConfig([
     plugins: [inlineCssPlugin()],
     outputOptions: {
       entryFileNames: "client.js",
-      banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PLUGIN_ID)}, factory: (require) => {`,
+      banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_NAME)}, factory: (require) => {`,
       intro: "var module = { exports: {} }; var exports = module.exports;",
       footer: "return module.exports; } });",
     },

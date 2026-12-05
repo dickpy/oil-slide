@@ -15,6 +15,7 @@ Oil Slide plugin for DeepSeek Harness. Review an outline, pick from 1–3 design
 ## Install and update
 
 In the desktop Plugins page, enter `@dickpy/dsh-oil-slide` in the install field.
+After enabling the plugin, open a conversation, expand the right sidebar and select **Oil Slide** from the **+** menu.
 For Web / CLI, use your existing profile:
 
 ```bash

@@ -13,6 +13,11 @@ assert.equal(packed.version, manifest.version);
 assert.deepEqual(packed.dsh, manifest.dsh);
 const patch = execFileSync("tar", ["-xOzf", archive, "package/cordis.patch.yml"], { encoding: "utf8" });
 assert(patch.includes("name: " + JSON.stringify(manifest.name)), "Bundle patch must load the npm package");
+const clientPath = "package/" + packed.exports["./client"].replace(/^\.\//, "");
+const client = execFileSync("tar", ["-xOzf", archive, clientPath], { encoding: "utf8" });
+const registration = /^window\.__ModuleLoader__\.load\(\{\s*id:\s*("(?:[^"\\]|\\.)*")\s*,/.exec(client);
+assert(registration, "Client bundle must register with the DSH module loader");
+assert.equal(JSON.parse(registration[1]), packed.name, "Client module ID must match the npm package name");
 
 for (const file of [
   packed.main,

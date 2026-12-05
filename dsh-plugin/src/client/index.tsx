@@ -20,7 +20,7 @@ import { releasePluginCss, remountPluginCss } from "./pluginCss.ts";
 import { createOilSlideClientFace, readCtxService, type OilSlideClientFace } from "./rpc.ts";
 import "./styles.css";
 
-const TAB_ID = PACKAGE_NAME;
+const TAB_ID = "dsh-oil-slide";
 const TAB_KIND = "oil-slide";
 
 interface LocaleStore {

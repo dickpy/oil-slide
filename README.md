@@ -33,7 +33,7 @@ npx skills add dickpy/oil-slide --skill oil-slide
 
 **DeepSeek Harness 插件**
 
-从 `0.2.7` 开始，DSH 插件通过 npm 分发。桌面端在 **插件 → 安装插件** 输入包名 `@dickpy/dsh-oil-slide`。安装后，在「插件 → 已安装」里查看和更新版本。也可以添加 [Oil Slide 版本索引](https://raw.githubusercontent.com/dickpy/oil-slide/main/dsh-market.json)，从「发现」安装和更新。
+从 `0.2.7` 开始，DSH 插件通过 npm 分发。桌面端在 **插件 → 安装插件** 输入包名 `@dickpy/dsh-oil-slide`。安装后，在「插件 → 已安装」里查看和更新版本。打开一个会话，展开右侧栏，从「＋」菜单选择 **Oil Slide**。也可以添加 [Oil Slide 版本索引](https://raw.githubusercontent.com/dickpy/oil-slide/main/dsh-market.json)，从「发现」安装和更新。
 
 Web / CLI 安装或更新：
 
