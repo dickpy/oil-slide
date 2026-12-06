@@ -112,11 +112,36 @@ const fields$1 = {
 	font: z.string().max(500),
 	footer: z.string().max(500)
 };
+const placement = z.object({
+	corner: z.enum([
+		"top-left",
+		"top-right",
+		"bottom-left",
+		"bottom-right"
+	]),
+	size: z.enum([
+		"small",
+		"medium",
+		"large"
+	]),
+	scope: z.enum([
+		"all",
+		"cover",
+		"body"
+	])
+});
+const material = z.object({
+	file: z.string(),
+	name: z.string().max(120)
+});
 const brandSchema = z.object({
 	...fields$1,
 	id: key,
 	images: z.array(z.string()),
-	template: z.boolean().optional()
+	template: z.boolean().optional(),
+	logoPlacement: placement.optional(),
+	logoPreview: z.string().optional(),
+	materials: z.array(material).optional()
 });
 const regionSchema = z.object({
 	id: key,
@@ -136,8 +161,15 @@ const operationSchema = z.discriminatedUnion("kind", [
 	z.object({
 		kind: z.literal("save-brand"),
 		...fields$1,
-		logo: asset.optional(),
-		template: asset.optional()
+		baseId: key.optional(),
+		logo: asset.nullable().optional(),
+		logoPlacement: placement.optional(),
+		template: asset.nullable().optional(),
+		materials: z.array(z.object({
+			name: z.string().max(120),
+			file: z.string().optional(),
+			asset: asset.optional()
+		})).max(4).optional()
 	}),
 	z.object({
 		kind: z.literal("outline"),
@@ -2333,7 +2365,7 @@ const DSH_PLUGIN_APPENDIX = `
 
 - **反问工具映射**：需要前期澄清少量关键前提时，使用宿主原生 \`ask_user_question\` 工具结构化提问，无需长段文字追问。
 - **生图执行路径**：PPT 样稿与成稿通过 slide_workflow.py render-draft / render-page 请求「生图设置」中的模型顺序，转换素材使用同一配置的 editppt image。发生自动切换时，向用户说明实际使用的备用模型。未配置或全部模型失败时，保留当前进度并提示检查渠道。
-- 大纲阶段让用户在右侧编辑、选择品牌资料及样稿数量。需要对话确认时只发一道单选题，使用当前状态的 outlineQuestionId 作为 id，接受面板提交的最新版本、页码和数量。生成前重新读取状态。
+- 大纲阶段让用户在右侧编辑、从 PPT 素材库选择方案及样稿数量。需要对话确认时只发一道单选题，使用当前状态的 outlineQuestionId 作为 id，接受面板提交的最新版本、页码和数量。生成前重新读取状态。已配置的企业 Logo 由工作流按位置叠加，生成或导入底图时为它留白，保留用户上传的原图。
 - 圈选修改在幻灯片预览中直接生成候选并由用户决定是否采用。更新可编辑版时按 editable-prepare 返回的 changed 页码映射重建，若没有变化则直接 editable-finalize。
 - **风格选择题与右侧设计图共用一个回答**：每轮样稿齐全后读取 slide-workflow.json 的 reviewId。使用宿主的结构化提问工具发一道单选题，id 必须逐字使用 reviewId，选项以“设计稿 1 · …”“设计稿 2 · …”（英文 “Design 1 · …”）标明对应候选编号。接受自由填写的改稿、换组或恢复历史版本要求；完成后刷新面板，用新的 reviewId 重新提问。用户采用后只执行一次 approve-style，使用选中候选的当前 SHA。成稿和可编辑结果使用 canvas 预览，设计稿使用 reference。
 - **自动展开右侧预览栏（重要）**：每当生成或更新参考设计稿（如 \`s1.png\` / \`deck-2x2.png\`）、组装或更新 \`web/index.html\`、或导出 \`.pptx\` 后，**必须立即调用 \`oil_slide_open_preview\`**（传入 \`deckRelPath\` 和 \`tab: "reference"\` 或 \`"canvas"\`），自动展开并刷新右侧 Oil Slide 预览面板给用户查看。

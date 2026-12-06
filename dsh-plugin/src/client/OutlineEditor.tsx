@@ -1,32 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { Brand, OutlinePage, ReviewAction } from "../shared/review.ts";
-import { BrandForm } from "./BrandForm.tsx";
-import { Badge, folio, Footer, Intro, Modal, Panel, type StageProps, type Translate } from "./StudioFrame.tsx";
-
-export function BrandLibrary({ action, t, zh, current, choose, close }: {
-  action: ReviewAction; t: Translate; zh: boolean; current?: Brand; choose?: (b?: Brand) => void; close: () => void;
-}) {
-  const [items, setItems] = useState<Brand[]>([]);
-  const [creating, setCreating] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let live = true;
-    action({kind:"brands"}).then(r => { if (live) setItems(r.brands ?? []); }).catch(e => { if (live) setError(String(e)); });
-    return () => { live = false; };
-  }, [action]);
-  return <Modal title={t("品牌资料","Brand library")} close={close}>
-    {current && <p>{t("当前品牌","Current brand")} · {current.name}</p>}
-    {error && <p role="alert">{error}</p>}
-    {creating ? <BrandForm action={action} zh={zh} cancel={()=>setCreating(false)} saved={b=>{
-      setItems(old=>[...old,b]); setCreating(false); if (choose) choose(b);
-    }}/> : <>
-      {items.map(b=><div className="brand-row" key={b.id}><div><strong>{b.name}</strong><small>{[b.colors,b.font,b.footer].filter(Boolean).join(" · ")}</small></div>
-        {choose && <button onClick={()=>choose(b)}>{t("使用","Use")}</button>}</div>)}
-      <div className="group"><button onClick={()=>setCreating(true)}>＋ {t("新建品牌","New brand")}</button>
-        {choose && current && <button onClick={()=>choose()}>{t("移除本项目品牌","Clear project brand")}</button>}</div>
-    </>}
-  </Modal>;
-}
+import type { Brand, OutlinePage } from "../shared/review.ts";
+import { MaterialLibrary } from "./MaterialLibrary.tsx";
+import { Badge, folio, Footer, Intro, Panel, type StageProps } from "./StudioFrame.tsx";
 
 interface Draft { rows: {key: string; page: OutlinePage}[]; brand?: Brand; sample: string; count: number; }
 function initialDraft(props: StageProps): Draft {
@@ -35,7 +10,7 @@ function initialDraft(props: StageProps): Draft {
     sample:String(w.samplePage ?? Math.min(2,w.outline.length)), count:w.candidateCount ?? 2 };
 }
 
-export function OutlineEditor(props: StageProps & { brands: boolean; closeBrands: () => void }) {
+export function OutlineEditor(props: StageProps & { brands: boolean; openBrands: () => void; closeBrands: () => void }) {
   const {deck,t,request,action} = props;
   const w = deck.workflow;
   const locked = w.stage !== "outline_review";
@@ -110,6 +85,8 @@ export function OutlineEditor(props: StageProps & { brands: boolean; closeBrands
       <label className="field"><span>{t("页面标题","Title")}</span><input value={row.page.title} maxLength={4000} onChange={e=>field("title",e.target.value)}/></label>
       <label className="field"><span>{t("这页要讲什么","Main takeaway")}</span><input value={row.page.takeaway??""} maxLength={4000} onChange={e=>field("takeaway",e.target.value)}/></label>
       <label className="field"><span>{t("内容要点","Key points")}</span><textarea rows={4} value={row.page.content} maxLength={4000} onChange={e=>field("content",e.target.value)}/></label>
+      <div className="kit-selection"><span>{t("本次 PPT 素材","Materials for this deck")}</span><button type="button" disabled={freeze} onClick={props.openBrands}>
+        {brand?.name || t("选择素材方案","Choose material kit")}</button></div>
       <div className="settingsBand"><label>{t("样稿页","Sample slide")} <select value={sample} onChange={e=>setDraft({...draft,sample:e.target.value})}>{rows.map((r,i)=><option key={r.key} value={r.key}>{folio(i+1)} · {r.page.title}</option>)}</select></label>
       <label>{t("设计稿数量","Designs")}</label><div className="seg">{[1,2,3].map(n=><button key={n} aria-pressed={count===n} className={count===n?"active":""} onClick={()=>setDraft({...draft,count:n})}>{n}</button>)}</div></div>
       {!locked && <div className="move-actions"><button disabled={!index} onClick={()=>move(index,index-1)}>↑ {t("上移","Up")}</button><button disabled={index===rows.length-1} onClick={()=>move(index,index+1)}>↓ {t("下移","Down")}</button></div>}
@@ -120,7 +97,7 @@ export function OutlineEditor(props: StageProps & { brands: boolean; closeBrands
       {!locked && <>{dirty && <button disabled={freeze || !valid || stale} onClick={()=>void submit(false)}>{t("保存大纲","Save outline")}</button>}
       <button className="primary" disabled={busy || !valid || stale} onClick={()=>void submit(true)}>{sent?t("重新请求设计稿","Retry design request"):t(`确认大纲，生成 ${count} 张设计稿`,`Approve and generate ${count} designs`)} →</button></>}
     </Footer>
-    {props.brands && <BrandLibrary t={t} zh={props.locale==="zh"} action={action} current={brand} close={props.closeBrands}
+    {props.brands && <MaterialLibrary t={t} ratio={w.ratio} action={action} current={brand} close={props.closeBrands}
       choose={!freeze?b=>{setDraft({...draft,brand:b});props.closeBrands();}:undefined}/>}
   </>;
 }

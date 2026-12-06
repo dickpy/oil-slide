@@ -13,7 +13,7 @@ import sys
 import tempfile
 import uuid
 from types import SimpleNamespace
-from slide_brand import list_brands, save_brand, attach_brand, brand_inputs
+from slide_brand import list_brands, save_brand, attach_brand, brand_inputs, applies, logo_box
 
 
 STATE = "slide-workflow.json"
@@ -100,6 +100,66 @@ def canvas_image(src, out, ratio):
         atomic_write(out, buf.getvalue())
 
 
+def logo_file(root, brand):
+    return inside(root, f"assets/brand-presets/{brand['id']}/logo.png")
+
+
+def clean_file(root, state, image, number):
+    if not applies(state.get("brand"), number):
+        return image
+    clean = inside(root, f"assets/logo-backgrounds/{digest(image)}.png")
+    need(clean.is_file(), f"Missing logo-free artwork for page {number}")
+    return clean
+
+
+def place_logo(root, state, clean, out):
+    from io import BytesIO
+    from PIL import Image
+    brand = state["brand"]
+    with Image.open(clean) as page, Image.open(logo_file(root, brand)) as logo:
+        x, y, w, h = logo_box(brand["logoPlacement"], page.size, logo.size)
+        mark = logo.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
+        merged = page.convert("RGB")
+        merged.paste(mark, (x, y), mark)
+        buf = BytesIO()
+        merged.save(buf, format="PNG")
+    data = buf.getvalue()
+    background = inside(root, f"assets/logo-backgrounds/{hashlib.sha256(data).hexdigest()}.png")
+    atomic_write(background, clean.read_bytes())
+    atomic_write(out, data)
+
+
+def import_artwork(root, state, number, image, out):
+    if not applies(state.get("brand"), number):
+        canvas_image(image, out, state["ratio"])
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        clean = Path(tmp) / "normalized.png"
+        canvas_image(image, clean, state["ratio"])
+        place_logo(root, state, clean, out)
+
+
+def native_logos(root, state, numbers, source, out):
+    """Stamp only newly reconstructed slides, before merging them into the user's file."""
+    from PIL import Image
+    from pptx import Presentation
+    brand = state.get("brand")
+    if not any(applies(brand, n) for n in numbers):
+        return source
+    pres = Presentation(source)
+    need(len(pres.slides) == len(numbers), "Editable conversion returned the wrong slide count")
+    logo = logo_file(root, brand)
+    canvas = CANVASES[state["ratio"]]
+    with Image.open(logo) as image:
+        box = logo_box(brand["logoPlacement"], canvas, image.size)
+    dims = [round(n * axis / px) for n, axis, px in zip(box, (pres.slide_width, pres.slide_height) * 2, canvas * 2)]
+    for slide, number in zip(pres.slides, numbers):
+        if applies(brand, number):
+            slide.shapes.add_picture(str(logo), *dims).name = f"{brand['name']} · Logo"
+    pres.save(out)
+    return out
+
+
 def assemble(root, state, pages, destination=IMAGE_PPTX):
     path = VENDOR / "codex-ppt" / "assemble_ppt.py"
     spec = importlib.util.spec_from_file_location("oil_codex_ppt_assemble", path)
@@ -136,7 +196,7 @@ def checked_pages(root, state):
     return ordered
 
 
-def check_editable(path, pages):
+def check_editable(path, pages, clean_pages=None):
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE as Shape
     pres = Presentation(path)
@@ -155,9 +215,11 @@ def check_editable(path, pages):
         need(any((s.has_text_frame and s.text.strip())
                  or (s.has_table and any(cell.text.strip() for cell in s.table.iter_cells()))
                  for s in all_shapes), f"Page {number} has no native editable text")
-        source_bytes = source.read_bytes()
+        forbidden = {digest(source)}
+        if clean_pages and clean_pages[number - 1] != source:
+            forbidden.add(digest(clean_pages[number - 1]))
         def original_picture(s):
-            return s.shape_type == Shape.PICTURE and s.image.blob == source_bytes
+            return s.shape_type == Shape.PICTURE and hashlib.sha256(s.image.blob).hexdigest() in forbidden
         need(not any(original_picture(s) for s in all_shapes),
              f"Page {number} embeds the original slide image")
     return pres
@@ -263,11 +325,11 @@ Approved visual direction: {draft['style']}
         prompt += ("\nThe last reference is the previous version of THIS page. Preserve its content and "
                    "unaffected details. Apply these user changes, which supersede earlier directions: "
                    + revision["feedback"])
-    return dict(prompt=prompt, reference=str(anchor), canvas=CANVASES[state["ratio"]])
+    return dict(prompt=prompt, reference=str(clean_file(root, state, anchor, state["samplePage"])), canvas=CANVASES[state["ratio"]])
 
 
-def provider_render(root, prompt, refs, state, out, a):
-    brand_prompt, brand_refs = brand_inputs(state)
+def provider_render(root, prompt, refs, state, out, a, page, *, overlay=True):
+    brand_prompt, brand_refs = brand_inputs(state, page)
     prompt += brand_prompt
     # Keep the style anchor first and the previously rendered page last.
     split = 1 if refs else 0
@@ -288,7 +350,10 @@ def provider_render(root, prompt, refs, state, out, a):
             need(source.is_file(), f"Missing reference image: {ref}")
             command += ["--image", str(source)]
         subprocess.run(command, check=True, stdout=sys.stderr, cwd=root)
-        canvas_image(response, out, state["ratio"])
+        if overlay:
+            import_artwork(root, state, page, response, out)
+        else:
+            canvas_image(response, out, state["ratio"])
 
 
 def update(root, a):
@@ -367,13 +432,13 @@ def update(root, a):
             refs = a.ref
             if a.feedback:
                 need(current, "Choose the design to revise first")
-                refs = [old_image.relative_to(root), *refs]
+                refs = [clean_file(root, state, old_image, state["samplePage"]).relative_to(root), *refs]
                 prompt += "\nEdit reference 1. Keep what was not requested to change. Feedback: " + a.feedback
-            provider_render(root, prompt, refs, state, inside(root, path), a)
+            provider_render(root, prompt, refs, state, inside(root, path), a, state["samplePage"])
         elif a.cmd == "restore-draft":
             atomic_write(inside(root, path), source.read_bytes())
         else:
-            canvas_image(a.image, inside(root, path), state["ratio"])
+            import_artwork(root, state, state["samplePage"], a.image, inside(root, path))
         entries = [x for x in state["candidates"] if x["number"] != a.number]
         hash_now = digest(inside(root, path))
         entries.append(dict(number=a.number, path=path, sha256=hash_now, style=style,
@@ -397,7 +462,9 @@ def update(root, a):
         state.update(stage="production", approved=draft, pages={str(sample): {"path":ref,"sha256":a.sha256}})
     elif a.cmd == "page-prompt":
         need(stage == "production", "Confirm a visual draft before producing pages")
-        return production_prompt(root, state, a.number)
+        job = production_prompt(root, state, a.number)
+        guidelines, references = brand_inputs(state, a.number)
+        return dict(job, prompt=job["prompt"] + guidelines, materialReferences=references)
     elif a.cmd in {"add-page", "render-page"}:
         need(stage == "production", "Confirm a visual draft before recording final images")
         pending_pages = state.get("revisionsPending", {})
@@ -411,10 +478,10 @@ def update(root, a):
             refs = [Path(job["reference"]).relative_to(root), *a.ref]
             pending = state.get("revisionsPending", {}).get(str(a.number))
             if pending:
-                refs.append(pending["previous"])
-            provider_render(root, job["prompt"], refs, state, p, a)
+                refs.append(clean_file(root, state, inside(root, pending["previous"]), a.number).relative_to(root))
+            provider_render(root, job["prompt"], refs, state, p, a, a.number)
         else:
-            canvas_image(a.image, p, state["ratio"])
+            import_artwork(root, state, a.number, a.image, p)
         state["pages"][str(a.number)] = dict(path=rel, sha256=digest(p))
         change = pending_pages.pop(str(a.number), None)
         if change and change.get("restyle"):
@@ -469,7 +536,7 @@ def update(root, a):
         x, y, right, bottom = a.box
         need(0 <= x < right <= 1000 and 0 <= y < bottom <= 1000, "Invalid region coordinates")
         from PIL import Image, ImageDraw
-        source = checked_pages(root, state)[a.number - 1]
+        source = clean_file(root, state, checked_pages(root, state)[a.number - 1], a.number)
         proposal = uuid.uuid4().hex
         folder = inside(root, f"assets/region-edits/{proposal}")
         folder.mkdir(parents=True)
@@ -483,11 +550,17 @@ def update(root, a):
             generated = Path(tmp) / "generated.png"
             provider_render(root, "Edit the first full slide, keeping all elements aligned. The last image marks "
                             "the edit area in red. Return the full slide without the red border. User feedback: " +
-                            a.feedback, [source.relative_to(root), guide_path.relative_to(root)], state, generated, a)
+                            a.feedback, [source.relative_to(root), guide_path.relative_to(root)], state, generated, a, a.number, overlay=False)
             with Image.open(generated) as result:
                 merged = original.convert("RGB")
                 merged.paste(result.crop(box), box[:2])
-                merged.save(folder / "candidate.png")
+                candidate = folder / "candidate.png"
+                if applies(state.get("brand"), a.number):
+                    clean = Path(tmp) / "merged.png"
+                    merged.save(clean)
+                    place_logo(root, state, clean, candidate)
+                else:
+                    merged.save(candidate)
         state["regionProposal"] = dict(id=proposal, number=a.number, revision=a.revision, box=a.box,
                                        feedback=a.feedback, sha256=digest(folder / "candidate.png"))
     elif a.cmd == "resolve-region":
@@ -509,7 +582,7 @@ def update(root, a):
             need(state.get("deckRevision") == rev + 1, "Proposal revision no longer active")
             if state["stage"] == "production":
                 if str(page) not in state["pages"]:
-                    state = update(root, SimpleNamespace(cmd="add-page", number=page, image=candidate))
+                    state = update(root, SimpleNamespace(cmd="add-page", number=page, image=clean_file(root, state, candidate, page)))
                 state = update(root, SimpleNamespace(cmd="export-images"))
         del state["regionProposal"]
     elif a.cmd == "revise-pages":
@@ -566,10 +639,10 @@ def update(root, a):
             return dict(run=str(target), pages=0, changed=[], reused=len(pages), next=["editable-finalize"])
         if not (target / "deck_manifest.json").is_file():
             source = inside(root, IMAGE_PPTX)
-            if plan:
-                source = target.parent / "changed-input.pptx"
+            if plan or any(applies(state.get("brand"), n) for n in changed):
+                source = target.parent / "conversion-input.pptx"
                 assemble(root, dict(state, outline=[state["outline"][n-1] for n in changed]),
-                         [pages[n-1] for n in changed], source)
+                         [clean_file(root, state, pages[n-1], n) for n in changed], source)
             command = ["prepare", source, "--job-dir", target, "--serial-local"]
             command += ["--image-backend", "openai-compatible-api"]
             editppt(command)
@@ -593,6 +666,8 @@ def update(root, a):
                 manifest = json.loads((target / "deck_manifest.json").read_text(encoding="utf-8"))
                 result = inside(target.resolve(), manifest["output"])
                 need(result.is_file(), "Converter did not produce an editable PPTX")
+                rebuilt = plan["changed"] if plan else list(range(1, len(pages)+1))
+                result = native_logos(root, state, rebuilt, result, Path(tmp) / "with-logos.pptx")
             staged = Path(tmp) / "result.pptx"
             if plan:
                 base = inside(root, plan["base"])
@@ -601,7 +676,7 @@ def update(root, a):
                 patch_native_slides(base, result, plan["changed"], staged)
             else:
                 shutil.copyfile(result, staged)
-            check_editable(staged, pages)
+            check_editable(staged, pages, [clean_file(root, state, p, n) for n, p in enumerate(pages, 1)])
             staged.replace(out)
         hashes = [state["pages"][str(n)]["sha256"] for n in range(1, len(pages)+1)]
         if plan and plan.get("hashes"):

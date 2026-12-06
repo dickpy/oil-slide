@@ -17,9 +17,39 @@ def library():
     return (Path(config) if config else Path.home() / ".config") / "oil-slide/brands"
 
 
+def read_preset(key):
+    if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{32}", key):
+        raise ValueError("Unknown material kit")
+    return json.loads((library() / key / "brand.json").read_text(encoding="utf-8"))
+
+
+def for_display(preset):
+    if "logo.png" not in preset["images"]:
+        return preset
+    from PIL import Image
+    with Image.open(library() / preset["id"] / "logo.png") as logo:
+        logo.thumbnail((128, 64))
+        data = BytesIO()
+        logo.save(data, "PNG")
+    return dict(preset, logoPreview="data:image/png;base64," + base64.b64encode(data.getvalue()).decode())
+
+
 def list_brands():
-    return sorted([json.loads(f.read_text(encoding="utf-8")) for f in library().glob("[0-9a-f]*/brand.json")],
-                  key=lambda item: item["name"].casefold())
+    presets = [read_preset(f.parent.name) for f in library().glob("[0-9a-f]*/brand.json")]
+    replaced = {p.get("previousId") for p in presets}
+    return sorted((for_display(p) for p in presets if p["id"] not in replaced), key=lambda p: p["name"].casefold())
+
+
+DEFAULT_LOGO = {"corner": "top-right", "size": "medium", "scope": "all"}
+SIZES = {"small": 0.10, "medium": 0.14, "large": 0.18}
+
+
+def logo_settings(value):
+    settings = {**DEFAULT_LOGO, **(value or {})}
+    if (settings["corner"] not in {"top-left", "top-right", "bottom-left", "bottom-right"} or
+            settings["size"] not in SIZES or settings["scope"] not in {"all", "cover", "body"}):
+        raise ValueError("Invalid logo placement")
+    return settings
 
 
 def materialize_asset(asset, workspace, dest, limit):
@@ -54,11 +84,44 @@ def save_brand(data, workspace):
     with tempfile.TemporaryDirectory(dir=root, prefix=".brand-") as tmp:
         folder = Path(tmp) / "preset"
         folder.mkdir()
+        previous = read_preset(data["baseId"]) if data.get("baseId") else {}
+        previous_dir = root / previous["id"] if previous else None
+        if previous:
+            preset["previousId"] = previous["id"]
+        if previous_dir and "logo.png" in previous["images"] and "logo" not in data:
+            shutil.copyfile(previous_dir / "logo.png", folder / "logo.png")
         if data.get("logo"):
             src = Path(tmp) / "logo"
             materialize_asset(data["logo"], workspace, src, 6 << 20)
             png_image(src, folder / "logo.png")
+        if (folder / "logo.png").is_file():
             preset["images"].append("logo.png")
+            preset["logoPlacement"] = logo_settings(data.get("logoPlacement", previous.get("logoPlacement")))
+        materials = data.get("materials", previous.get("materials", []))
+        if len(materials) > 4:
+            raise ValueError("Choose up to four reference images")
+        preset["materials"] = []
+        existing = {m["file"] for m in previous.get("materials", [])}
+        for index, item in enumerate(materials, 1):
+            file = f"material-{index}.png"
+            if item.get("asset"):
+                src = Path(tmp) / "material"
+                materialize_asset(item["asset"], workspace, src, 6 << 20)
+                png_image(src, folder / file)
+            elif item.get("file") in existing:
+                shutil.copyfile(previous_dir / item["file"], folder / file)
+            else:
+                raise ValueError("Unknown reference image")
+            preset["materials"].append({"file": file, "name": str(item["name"])[:120]})
+            preset["images"].append(file)
+        if previous.get("template") and "template" not in data:
+            for file in ("reference.pptx", "reference.png"):
+                if (previous_dir / file).is_file():
+                    shutil.copyfile(previous_dir / file, folder / file)
+            if (folder / "reference.png").is_file():
+                preset["images"].append("reference.png")
+            preset["template"] = True
+            preset["templateStyle"] = previous.get("templateStyle", "")
         if data.get("template"):
             pptx = folder / "reference.pptx"
             materialize_asset(data["template"], workspace, pptx, 80 << 20)
@@ -83,7 +146,7 @@ def save_brand(data, workspace):
             preset["template"] = True
         (folder / "brand.json").write_text(json.dumps(preset, ensure_ascii=False), encoding="utf-8")
         folder.rename(root / preset["id"])
-    return preset
+    return for_display(preset)
 
 
 def attach_brand(root, key):
@@ -98,14 +161,46 @@ def attach_brand(root, key):
             copied = Path(tmp) / "snapshot"
             shutil.copytree(library() / key, copied)
             copied.rename(target)
-    return json.loads((target / "brand.json").read_text(encoding="utf-8"))
+    preset = json.loads((target / "brand.json").read_text(encoding="utf-8"))
+    if "logo.png" in preset["images"]:
+        preset.setdefault("logoPlacement", DEFAULT_LOGO)
+    return preset
 
 
-def brand_inputs(state):
+def brand_inputs(state, number):
     brand = state.get("brand") or {}
     if not brand:
         return "", []
     detail = {k: brand[k] for k in ("name", "colors", "font", "footer", "templateStyle") if brand.get(k)}
-    refs = [f"assets/brand-presets/{brand['id']}/{name}" for name in brand["images"]]
-    return ("\nBrand guidelines (use exact footer; preserve logo proportions): " +
-            json.dumps(detail, ensure_ascii=False) + ". Brand asset references: " + ", ".join(brand["images"])), refs
+    names = list(brand["images"])
+    hints = ""
+    if brand.get("logoPlacement"):
+        names.remove("logo.png")
+        hints = " Do not draw a logo or company wordmark. The original logo is added locally."
+        if applies(brand, number):
+            placement = brand["logoPlacement"]
+            hints += (f" Reserve the {placement['corner']} corner with quiet background, inset 3% on each axis, "
+                      f"within {SIZES[placement['size']]:.0%} of slide width and {SIZES[placement['size']]/2:.0%} of height.")
+    labels = {m["file"]: m["name"] for m in brand.get("materials", [])}
+    detail["references"] = [labels.get(n, n) for n in names]
+    refs = [f"assets/brand-presets/{brand['id']}/{name}" for name in names]
+    return "\nBrand guidelines: " + json.dumps(detail, ensure_ascii=False) + hints, refs
+
+
+def applies(brand, number):
+    placement = (brand or {}).get("logoPlacement")
+    if not placement:
+        return False
+    scope = placement["scope"]
+    return scope == "all" or (scope == "cover" and number == 1) or (scope == "body" and number > 1)
+
+
+def logo_box(placement, canvas, logo_size):
+    width, height = canvas
+    size = SIZES[placement["size"]]
+    scale = min(width * size / logo_size[0], height * size / 2 / logo_size[1])
+    w, h = [max(1, round(n * scale)) for n in logo_size]
+    x, y = round(width * .03), round(height * .03)
+    corner = placement["corner"]
+    return (x if corner.endswith("left") else width - x - w,
+            y if corner.startswith("top") else height - y - h, w, h)

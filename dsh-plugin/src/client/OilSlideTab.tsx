@@ -9,6 +9,7 @@ import type {
 } from "../shared/types.ts";
 import type { StudioDeck } from "./StudioFrame.tsx";
 import { CanvasPreview } from "./CanvasPreview.tsx";
+import { MaterialLibrary } from "./MaterialLibrary.tsx";
 import { DeckWorkflow } from "./DeckWorkflow.tsx";
 import { ImageChannelSettings } from "./ImageChannelSettings.tsx";
 import { EmptyEasel } from "./EmptyEasel.tsx";
@@ -75,6 +76,7 @@ export function OilSlideTab({
   onOpenResource,
 }: OilSlideTabProps) {
   const [legacyId, setLegacyId] = useState("");
+  const [materialsOpen,setMaterialsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [resolvedWorkspace, setResolvedWorkspace] = useState<string | null>(null);
   const [brand, setBrand] = useState<BrandAssetsResult>({
@@ -239,8 +241,8 @@ export function OilSlideTab({
 
   const activePath = activeDeck?.relPath;
   const reviewAction = useCallback(async (operation: ReviewOperation) => {
-    if (!activePath) throw new Error("No active deck");
-    const result = await face.reviewDeck({ workspaceRoot, deckRelPath: activePath, operation });
+    if (!activePath && operation.kind !== "brands" && operation.kind !== "save-brand") throw new Error("No active deck");
+    const result = await face.reviewDeck({ workspaceRoot, deckRelPath: activePath || ".", operation });
     if (operation.kind === "outline" || operation.kind === "resolve") await refreshDecks(false);
     return result;
   }, [activePath, face, workspaceRoot, refreshDecks]);
@@ -476,7 +478,9 @@ export function OilSlideTab({
       data-testid="oil-slide-root"
       data-workspace-root={resolvedWorkspace ?? ""}
     >
+      {materialsOpen && <div className="os4 kit-host"><MaterialLibrary action={reviewAction} t={(zh,en)=>locale==="zh"?zh:en} close={()=>setMaterialsOpen(false)}/></div>}
       <div className="os-channel-tools">
+        <button type="button" className="os-btn-surface os-btn-sm" onClick={()=>setMaterialsOpen(true)}>{locale==="zh"?"PPT 素材库":"PPT materials"}</button>
         {activeDeck?.workflow && <button className="os-btn-surface os-btn-sm" onClick={()=>setLegacyId("")}>{locale==="zh"?"返回四步工作区":"Return to workflow"}</button>}
         <button type="button" className="os-btn-surface os-btn-sm" onClick={() => setSettingsOpen(true)}>
           {locale === "zh" ? "生图设置" : "Image settings"}

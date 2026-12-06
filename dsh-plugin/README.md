@@ -2,7 +2,9 @@
 
 Oil Slide plugin for DeepSeek Harness. Review an outline, pick from 1–3 design samples, then download the image PPTX. Generate an editable PPTX separately when you need native text and shapes. The sidebar also includes the existing HTML preview and export tools.
 
-在 DSH 右侧面板审阅大纲、选择实际设计稿、下载纯图版和按需生成可编辑版。「生图设置」支持自定义 API、多渠道、模型检测与备用顺序。[项目首页](../README.md)
+在 DSH 右侧面板审阅大纲、选择实际设计稿、下载纯图版和按需生成可编辑版。在「PPT 素材库」保存企业 Logo、产品图和参考演示文稿，大纲阶段选用。Logo 默认在每页右上角，可调整位置、大小和应用页面，可编辑版中能单独移动或替换。
+
+「生图设置」支持自定义 API、多渠道、模型检测与备用顺序。[项目首页](../README.md)
 
 ## Requirements
 

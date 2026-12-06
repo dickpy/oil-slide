@@ -45,7 +45,20 @@ class StagedPptxTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
         return json.loads(run.stdout)
 
-    def prime(self, count=2, pages=2, ratio="16:9"):
+    def attach_kit(self, outline, scope):
+        env = dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"))
+        mark = self.root / "mark.png"
+        Image.new("RGBA", (90, 32), (240, 40, 90, 160)).save(mark)
+        config = self.root / "kit.json"
+        config.write_text(json.dumps({"name": "Studio", "logo": {"path": mark.name},
+            "logoPlacement": {"corner": "bottom-left", "scope": scope, "size": "large"},
+            "materials": [{"name": "Product", "asset": {"path": self.canvas.name}}]}))
+        kit = self.call("brand-create", "--workspace", self.root, "--file", config, env=env)
+        self.assertTrue(kit["logoPreview"].startswith("data:image/png;base64,"))
+        config.write_text(json.dumps({"brandId": kit["id"], "revision": outline["outlineRevision"], "pages": outline["outline"]}))
+        return self.call("edit-outline", "--file", config, env=env)
+
+    def prime(self, count=2, pages=2, ratio="16:9", logo_scope=None):
         self.outline.write_text(json.dumps([
             {"title": "Fixture text", "content": f"Page {i + 1}", "notes": f"Note {i + 1}"}
             for i in range(pages)
@@ -55,6 +68,8 @@ class StagedPptxTest(unittest.TestCase):
         self.assertFalse((self.deck / "assets").exists())
         self.call("add-draft", "--number", 1, "--image", self.canvas, "--style", self.style, fail=True)
         self.call("approve-outline", "--revision", "stale", "--count", count, "--sample-page", 1, fail=True)
+        if logo_scope:
+            first = self.attach_kit(first, logo_scope)
         self.call("approve-outline", "--revision", first["outlineRevision"], "--count", count, "--sample-page", 1)
         first = self.call("add-draft", "--number", 1, "--image", self.canvas, "--style", self.style)
         if count > 1:
@@ -180,8 +195,33 @@ class StagedPptxTest(unittest.TestCase):
         amend(updated["outlineRevision"])
         self.call("edit-outline","--file",config,fail=True,env=env)
 
+    def test_material_kit_scope_and_portable_versions(self):
+        anchor = self.prime(count=1, pages=2, ratio="3:4", logo_scope="body")
+        state = self.call("status")
+        kit = state["brand"]
+        self.assertNotIn("logoPreview", kit)
+        prompt = self.call("page-prompt", "--number", 2)
+        self.assertIn("bottom-left", prompt["prompt"])
+        self.assertTrue(prompt["materialReferences"][0].endswith("material-1.png"))
+        self.assertNotIn("logo.png", prompt["materialReferences"])
+        self.call("add-page", "--number", 2, "--image", self.canvas)
+        self.call("export-images")
+        pres = Presentation(self.deck / "dist/deck-images.pptx")
+        with Image.open(BytesIO(pres.slides[0].shapes[0].image.blob)) as cover, Image.open(BytesIO(pres.slides[1].shapes[0].image.blob)) as body:
+            self.assertEqual(cover.getpixel((40, 1390)), (255,255,255))
+            self.assertNotEqual(body.getpixel((40, 1390)), cover.getpixel((40,1390)))
+        self.assertEqual(pres.slides[0].shapes[0].image.blob, (self.deck / anchor["path"]).read_bytes())
+        env = dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"))
+        config = self.root / "update.json"
+        config.write_text(json.dumps({"baseId":kit["id"], "name":"Revised",
+            "logoPlacement":{"scope":"all","size":"small","corner":"top-right"}, "materials":[]}))
+        new = self.call("brand-create","--workspace",self.root,"--file",config,env=env)
+        self.assertEqual([i["id"] for i in self.call("brand-list", env=env)], [new["id"]])
+        self.assertEqual(new["images"], ["logo.png"])
+        self.assertEqual(self.call("status")["brand"], kit)
+
     def test_region_preview_apply_and_reject(self):
-        self.prime(count=1)
+        self.prime(count=1, logo_scope="body")
         self.call("add-page","--number",2,"--image",self.canvas)
         self.call("export-images")
         output = self.deck / "dist/deck-images.pptx"
@@ -202,7 +242,7 @@ class StagedPptxTest(unittest.TestCase):
             thread.start()
             env = dict(os.environ, XDG_CONFIG_HOME=str(self.root), OPENAI_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1",
                        OPENAI_API_KEY="fixture", CODEX_PPT_IMAGE_MODEL="test-image", NO_PROXY="127.0.0.1")
-            args = ["propose-region","--revision",1,"--number",2,"--box",250,250,750,750,"--feedback","Fix label"]
+            args = ["propose-region","--revision",1,"--number",2,"--box",0,250,750,1000,"--feedback","Fix label"]
             try:
                 for choice in ["keep","apply"]:
                     state = self.call(*args, env=env)
@@ -210,9 +250,11 @@ class StagedPptxTest(unittest.TestCase):
                     self.assertEqual(old,output.read_bytes())
                     self.call(*args, env=env, fail=True)
                     page = self.deck / "assets/region-edits" / prop["id"] / "candidate.png"
-                    with Image.open(page) as image, Image.open(self.canvas) as original:
+                    with Image.open(page) as image, Image.open(self.deck / "assets/reference/s2.png") as original:
                         self.assertEqual(image.getpixel((1000,400)),(255,0,0))
-                        self.assertEqual(image.crop((0,0,384,864)).tobytes(),original.crop((0,0,384,864)).tobytes())
+                        self.assertTrue(all(abs(actual - expected) <= 1 for actual, expected in
+                                            zip(image.getpixel((80,810)), (246,25,56))))
+                        self.assertEqual(image.crop((0,0,1536,216)).tobytes(),original.crop((0,0,1536,216)).tobytes())
                     state = self.call("resolve-region","--proposal",prop["id"],"--choice",choice)
                     self.assertNotIn("regionProposal",state)
                     if choice=="keep":
@@ -235,7 +277,7 @@ class StagedPptxTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("editppt") and os.environ.get("OIL_TEST_EDITPPT") == "1", "optional local editppt integration")
     def test_real_editppt_serial_multi_page_round_trip(self):
-        self.prime(count=1, pages=2)
+        self.prime(count=1, pages=2, logo_scope="all")
         self.call("add-page", "--number", 2, "--image", self.canvas)
         self.call("export-images")
         self.call("approve-images")
@@ -245,6 +287,9 @@ class StagedPptxTest(unittest.TestCase):
         prepared = self.call("editable-prepare", "--backend", "editppt-image-cli", env=env)
         run = Path(prepared["run"])
         self.assertEqual(json.loads((run / "deck_manifest.json").read_text())["image_backend"]["backend_id"], "openai-compatible-api")
+        source = Presentation(run.parent / "conversion-input.pptx")
+        with Image.open(BytesIO(source.slides[0].shapes[0].image.blob)) as image:
+            self.assertEqual(image.getpixel((50, 820)), (255,255,255))
         def edit(*args):
             result = subprocess.run(["editppt", *map(str, args)], text=True, capture_output=True, env=env)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
@@ -289,6 +334,13 @@ class StagedPptxTest(unittest.TestCase):
         self.assertTrue((self.deck / "dist/deck-images.pptx").exists())
         native = Presentation(self.deck / "dist/deck-editable.pptx")
         self.assertEqual([page.shapes[0].text for page in native.slides], ["Fixture page_001", "Fixture page_002"])
+        for slide in native.slides:
+            logo = slide.shapes[-1]
+            self.assertEqual(logo.name, "Studio · Logo")
+            self.assertEqual(logo.image.blob, (self.deck / "assets/brand-presets" / self.call("status")["brand"]["id"] / "logo.png").read_bytes())
+            self.assertAlmostEqual(logo.left / native.slide_width, .03, places=3)
+            self.assertAlmostEqual((logo.top+logo.height) / native.slide_height, .97, places=3)
+        native.slides[0].shapes[-1].left = 12345
         native.slides[1].shapes[0].text = "Edited"
         saved = self.root / "changed.pptx"
         native.save(saved)
@@ -321,6 +373,8 @@ class StagedPptxTest(unittest.TestCase):
         self.assertEqual(native.slides[0].shapes[0].text,"Manual PowerPoint edit")
         self.assertEqual(native.slides[0].shapes[-1].image.blob,photo.read_bytes())
         self.assertEqual(native.slides[1].shapes[0].text,"Updated slide 2")
+        self.assertEqual(native.slides[0].shapes[1].left, 12345)
+        self.assertEqual([s.name for s in native.slides[1].shapes].count("Studio · Logo"), 1)
         previous = current.read_bytes()
         self.call("revise-pages", "--revision", 2, "--number", 2, "--feedback", "Retain the existing visual")
         self.call("add-page", "--number", 2, "--image", self.canvas)

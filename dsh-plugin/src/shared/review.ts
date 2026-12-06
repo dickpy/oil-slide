@@ -8,14 +8,23 @@ export const pageSchema = z.object({
 const key = z.string().regex(/^[a-f0-9]{32}$/);
 const asset = z.union([z.object({ data: z.string().min(1).max(4 * 1024 * 1024) }), z.object({ path: z.string().min(1).max(2048) })]);
 const fields = { name: z.string().trim().min(1).max(120), colors: z.string().max(500), font: z.string().max(500), footer: z.string().max(500) };
-export const brandSchema = z.object({ ...fields, id: key, images: z.array(z.string()), template: z.boolean().optional() });
+const placement = z.object({
+  corner: z.enum(["top-left", "top-right", "bottom-left", "bottom-right"]),
+  size: z.enum(["small", "medium", "large"]), scope: z.enum(["all", "cover", "body"]),
+});
+export type LogoPlacement = z.infer<typeof placement>;
+const material = z.object({ file: z.string(), name: z.string().max(120) });
+export const brandSchema = z.object({ ...fields, id: key, images: z.array(z.string()), template: z.boolean().optional(), logoPlacement: placement.optional(),
+  logoPreview: z.string().optional(), materials: z.array(material).optional() });
 export const regionSchema = z.object({ id: key, number: z.number().int().positive(), revision: z.number().int().positive(),
   feedback: z.string(), sha256: z.string(), applying: z.boolean().optional() });
 const coord = z.number().int().min(0).max(1000);
 export const operationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("inspect-native"), number: z.number().int().min(1).max(60) }),
   z.object({ kind: z.literal("brands") }),
-  z.object({ kind: z.literal("save-brand"), ...fields, logo: asset.optional(), template: asset.optional() }),
+  z.object({ kind: z.literal("save-brand"), ...fields, baseId: key.optional(), logo: asset.nullable().optional(),
+    logoPlacement: placement.optional(), template: asset.nullable().optional(),
+    materials: z.array(z.object({ name: z.string().max(120), file: z.string().optional(), asset: asset.optional() })).max(4).optional() }),
   z.object({ kind: z.literal("outline"), revision: z.string(), pages: z.array(pageSchema).min(1).max(60), brandId: key.nullable() }),
   z.object({ kind: z.literal("region"), revision: z.number().int().positive(), number: z.number().int().min(1).max(60),
     feedback: z.string().trim().min(1).max(4000), box: z.tuple([coord, coord, coord, coord]) }),
