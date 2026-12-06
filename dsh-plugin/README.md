@@ -4,6 +4,8 @@ Oil Slide plugin for DeepSeek Harness. Review an outline, pick from 1–3 design
 
 在 DSH 右侧面板审阅大纲、选择实际设计稿、下载纯图版和按需生成可编辑版。在「PPT 素材库」保存企业 Logo、产品图和参考演示文稿，大纲阶段选用。Logo 默认在每页右上角，可调整位置、大小和应用页面，可编辑版中能单独移动或替换。
 
+在「可编辑版 → 编辑本页」可以直接修改原生文字和表格单元格、移动或缩放页面对象、替换图片。保存后可下载修改后的 PPTX。对象画布可直接使用，精确的渲染对照使用本机 LibreOffice 与 pdftoppm，macOS 也支持 Keynote 与 pdftoppm。
+
 「生图设置」支持自定义 API、多渠道、模型检测与备用顺序。[项目首页](../README.md)
 
 ## Requirements

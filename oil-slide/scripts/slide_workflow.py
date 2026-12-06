@@ -495,6 +495,50 @@ def update(root, a):
         assemble(root, state, pages)
         if stage == "production":
             state["stage"] = "image_ready"
+    elif a.cmd in {"open-native", "save-native", "render-native"}:
+        from slide_native import editor_page, write_edits
+        need(stage == "editable_ready", "Finish editable conversion before editing the current PPTX")
+        need(1 <= a.number <= len(state["outline"]), "Page is outside the deck")
+        out = inside(root, EDITABLE_PPTX)
+        data = out.read_bytes()
+        version = hashlib.sha256(data).hexdigest()
+        if a.cmd == "open-native":
+            return editor_page(data, a.number)
+        if a.cmd == "render-native":
+            need(version == a.version, "The editable file changed")
+            from verify_deck import render_pptx_to_pngs
+            folder = inside(root, f"dist/preview/{version}")
+            folder.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                snapshot = Path(tmp) / "deck.pptx"
+                snapshot.write_bytes(data)
+                result = render_pptx_to_pngs(snapshot, Path(tmp), number=a.number)
+                need(result["ok"] and len(result["images"]) == 1, "PPTX saved. A PowerPoint preview renderer is unavailable.")
+                Path(result["images"][0]).replace(inside(root, folder / f"s{a.number}.png"))
+            return dict(version=version)
+        changes = json.loads(a.file.read_text(encoding="utf-8"))
+        need(version == changes["version"], "PPTX changed since opening this page. Reload before saving.")
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            staged = Path(tmp) / "edit.pptx"
+            write_edits(data, staged, a.number, changes["edits"])
+            new_version = digest(staged)
+            if version != new_version:
+                # Cached previews from other versions are immutable; share unchanged pages.
+                folder = inside(root, f"dist/preview/{new_version}")
+                folder.mkdir(parents=True, exist_ok=True)
+                for n in range(1, len(state["outline"])+1):
+                    old = inside(root, f"dist/preview/{version}/s{n}.png")
+                    target = inside(root, folder / f"s{n}.png")
+                    if n != a.number and old.is_file() and not target.exists():
+                        try:
+                            os.link(old, target)
+                        except OSError:
+                            archive_file(root, old, target)
+                need(digest(out) == version, "PPTX changed during save. Reload before saving.")
+                staged.replace(out)
+            state["editablePreview"] = new_version
+            atomic_write(file, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode())
+        return dict(version=new_version)
     elif a.cmd == "inspect-native":
         from slide_incremental import native_objects
         need(1 <= a.number <= len(state["outline"]), "Page is outside the deck")
@@ -706,7 +750,13 @@ def parser():
     brand = sub.add_parser("brand-create")
     brand.add_argument("--file", required=True, type=Path)
     brand.add_argument("--workspace", required=True, type=Path)
-    sub.add_parser("inspect-native").add_argument("--number", type=int, required=True)
+    for name in ("inspect-native", "open-native", "render-native", "save-native"):
+        command = sub.add_parser(name)
+        command.add_argument("--number", type=int, required=True)
+        if name == "save-native":
+            command.add_argument("--file", type=Path, required=True)
+        if name == "render-native":
+            command.add_argument("--version", required=True)
     sub.add_parser("approve-images").add_argument("--number", type=int)
     for cmd in ["brand-list", "status", "export-images", "editable-finalize", "preview-editable"]:
         sub.add_parser(cmd)
@@ -770,7 +820,7 @@ def main():
     args = parser().parse_args()
     root = args.deck.resolve()
     try:
-        if args.cmd in {"status", "page-prompt", "brand-list", "brand-create", "inspect-native"}:
+        if args.cmd in {"status", "page-prompt", "brand-list", "brand-create", "inspect-native", "open-native", "render-native"}:
             result = update(root, args)
         else:
             with lock(root):

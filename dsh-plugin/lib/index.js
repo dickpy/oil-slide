@@ -152,10 +152,74 @@ const regionSchema = z.object({
 	applying: z.boolean().optional()
 });
 const coord = z.number().int().min(0).max(1e3);
+const slideNumber = z.number().int().min(1).max(60);
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const box = z.tuple([
+	z.number(),
+	z.number(),
+	z.number(),
+	z.number()
+]);
+const editSchema = z.object({
+	id: z.number().int().positive(),
+	box: box.optional(),
+	text: z.string().max(32e3).optional(),
+	cells: z.array(z.object({
+		row: z.number().int().nonnegative(),
+		col: z.number().int().nonnegative(),
+		text: z.string().max(32e3)
+	})).optional(),
+	picture: z.string().min(1).max(4194304).optional(),
+	fontSize: z.number().min(1).max(400).optional(),
+	bold: z.boolean().optional(),
+	color: z.string().regex(/^#[a-f0-9]{6}$/i).optional()
+});
+const editorSchema = z.object({
+	version: digest,
+	slideWidth: z.number(),
+	slideHeight: z.number(),
+	background: z.string().nullish(),
+	objects: z.array(z.object({
+		id: z.number(),
+		label: z.string(),
+		kind: z.enum([
+			"text",
+			"shape",
+			"image",
+			"table"
+		]),
+		box,
+		rotation: z.number(),
+		text: z.string().optional(),
+		canText: z.boolean().optional(),
+		fontSize: z.number().optional(),
+		bold: z.boolean().optional(),
+		color: z.string().nullish(),
+		fill: z.string().nullish(),
+		image: z.string().nullish(),
+		canReplace: z.boolean().optional(),
+		cells: z.array(z.array(z.string().nullable())).optional()
+	}))
+});
 const operationSchema = z.discriminatedUnion("kind", [
 	z.object({
 		kind: z.literal("inspect-native"),
 		number: z.number().int().min(1).max(60)
+	}),
+	z.object({
+		kind: z.literal("open-native"),
+		number: slideNumber
+	}),
+	z.object({
+		kind: z.literal("save-native"),
+		number: slideNumber,
+		version: digest,
+		edits: z.array(editSchema).min(1).max(250)
+	}),
+	z.object({
+		kind: z.literal("render-native"),
+		number: slideNumber,
+		version: digest
 	}),
 	z.object({ kind: z.literal("brands") }),
 	z.object({
@@ -226,6 +290,8 @@ const reviewResultSchema = z.object({
 	brand: brandSchema.optional(),
 	busy: z.boolean().optional(),
 	error: z.string().optional(),
+	editor: editorSchema.optional(),
+	version: digest.optional(),
 	native: nativePageSchema.optional(),
 	revision: z.string().optional()
 });
@@ -1836,8 +1902,16 @@ async function runReview(assets, workspace, deck, op) {
 		];
 		const file = join(tmp, "input.json");
 		switch (op.kind) {
+			case "save-native":
+				await writeFile(file, JSON.stringify(op), { mode: 384 });
+				args.push("save-native", "--number", String(op.number), "--file", file);
+				break;
+			case "render-native":
+				args.push("render-native", "--number", String(op.number), "--version", op.version);
+				break;
+			case "open-native":
 			case "inspect-native":
-				args.push("inspect-native", "--number", String(op.number));
+				args.push(op.kind, "--number", String(op.number));
 				break;
 			case "brands":
 				args.push("brand-list");
@@ -1868,6 +1942,8 @@ async function runReview(assets, workspace, deck, op) {
 			windowsHide: true
 		});
 		const state = JSON.parse(stdout);
+		if (op.kind === "open-native") return { editor: state };
+		if (op.kind === "save-native" || op.kind === "render-native") return { version: state.version };
 		if (op.kind === "inspect-native") return { native: state };
 		if (op.kind === "brands") return { brands: state };
 		if (op.kind === "save-brand") return { brand: state };

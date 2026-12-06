@@ -243,7 +243,7 @@ export function OilSlideTab({
   const reviewAction = useCallback(async (operation: ReviewOperation) => {
     if (!activePath && operation.kind !== "brands" && operation.kind !== "save-brand") throw new Error("No active deck");
     const result = await face.reviewDeck({ workspaceRoot, deckRelPath: activePath || ".", operation });
-    if (operation.kind === "outline" || operation.kind === "resolve") await refreshDecks(false);
+    if (["outline", "resolve", "save-native", "render-native"].includes(operation.kind)) await refreshDecks(false);
     return result;
   }, [activePath, face, workspaceRoot, refreshDecks]);
 

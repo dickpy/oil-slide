@@ -19,8 +19,31 @@ export const brandSchema = z.object({ ...fields, id: key, images: z.array(z.stri
 export const regionSchema = z.object({ id: key, number: z.number().int().positive(), revision: z.number().int().positive(),
   feedback: z.string(), sha256: z.string(), applying: z.boolean().optional() });
 const coord = z.number().int().min(0).max(1000);
+const slideNumber = z.number().int().min(1).max(60);
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const box = z.tuple([z.number(), z.number(), z.number(), z.number()]);
+const editSchema = z.object({
+  id: z.number().int().positive(), box: box.optional(), text: z.string().max(32000).optional(),
+  cells: z.array(z.object({row: z.number().int().nonnegative(), col: z.number().int().nonnegative(), text: z.string().max(32000)})).optional(),
+  picture: z.string().min(1).max(4*1024*1024).optional(), fontSize: z.number().min(1).max(400).optional(),
+  bold: z.boolean().optional(), color: z.string().regex(/^#[a-f0-9]{6}$/i).optional(),
+});
+const editorSchema = z.object({
+  version: digest, slideWidth: z.number(), slideHeight: z.number(), background: z.string().nullish(),
+  objects: z.array(z.object({
+    id: z.number(), label: z.string(), kind: z.enum(["text","shape","image","table"]), box, rotation: z.number(),
+    text: z.string().optional(), canText: z.boolean().optional(), fontSize: z.number().optional(), bold: z.boolean().optional(),
+    color: z.string().nullish(), fill: z.string().nullish(), image: z.string().nullish(), canReplace: z.boolean().optional(),
+    cells: z.array(z.array(z.string().nullable())).optional(),
+  })),
+});
+export type SlideEdit = z.infer<typeof editSchema>;
+export type SlideEditorData = z.infer<typeof editorSchema>;
 export const operationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("inspect-native"), number: z.number().int().min(1).max(60) }),
+  z.object({ kind: z.literal("open-native"), number: slideNumber }),
+  z.object({ kind: z.literal("save-native"), number: slideNumber, version: digest, edits: z.array(editSchema).min(1).max(250) }),
+  z.object({ kind: z.literal("render-native"), number: slideNumber, version: digest }),
   z.object({ kind: z.literal("brands") }),
   z.object({ kind: z.literal("save-brand"), ...fields, baseId: key.optional(), logo: asset.nullable().optional(),
     logoPlacement: placement.optional(), template: asset.nullable().optional(),
@@ -40,7 +63,7 @@ const nativePageSchema = z.object({
 export type NativePage = z.infer<typeof nativePageSchema>;
 export const reviewResultSchema = z.object({
   brands: z.array(brandSchema).optional(), brand: brandSchema.optional(), busy: z.boolean().optional(), error: z.string().optional(),
-  native: nativePageSchema.optional(), revision: z.string().optional(),
+  editor: editorSchema.optional(), version: digest.optional(), native: nativePageSchema.optional(), revision: z.string().optional(),
 });
 export type OutlinePage = z.infer<typeof pageSchema>;
 export type Brand = z.infer<typeof brandSchema>;

@@ -346,12 +346,16 @@ class StagedPptxTest(unittest.TestCase):
         native.save(saved)
         self.assertEqual(Presentation(saved).slides[1].shapes[0].text, "Edited")
         from pptx.util import Inches
-        native.slides[0].shapes[0].text = "Manual PowerPoint edit"
         # Use a distinct image to avoid embedding the original slide bitmap.
         photo = self.root / "photo.png"
         Image.new("RGB",(32,24),"green").save(photo)
         native.slides[0].shapes.add_picture(str(photo), Inches(1), Inches(1), width=Inches(1))
         native.save(self.deck / "dist/deck-editable.pptx")
+        editor = self.call("open-native", "--number", 1)
+        patch = self.root / "page-edits.json"
+        patch.write_text(json.dumps({"version":editor["version"], "edits":[
+            {"id":editor["objects"][0]["id"], "text":"Edited in the sidebar"}]}))
+        self.call("save-native", "--number", 1, "--file", patch)
         old_file = (self.deck / "dist/deck-editable.pptx").read_bytes()
         self.call("revise-pages", "--revision", 1, "--number", 2, "--feedback", "Change subtitle")
         self.assertEqual((self.deck / "dist/revisions/r1/deck-editable.pptx").read_bytes(), old_file)
@@ -370,7 +374,7 @@ class StagedPptxTest(unittest.TestCase):
             for name in ("ppt/slides/slide1.xml","ppt/slides/_rels/slide1.xml.rels"):
                 self.assertEqual(prior.read(name),new.read(name))
         native = Presentation(current)
-        self.assertEqual(native.slides[0].shapes[0].text,"Manual PowerPoint edit")
+        self.assertEqual(native.slides[0].shapes[0].text,"Edited in the sidebar")
         self.assertEqual(native.slides[0].shapes[-1].image.blob,photo.read_bytes())
         self.assertEqual(native.slides[1].shapes[0].text,"Updated slide 2")
         self.assertEqual(native.slides[0].shapes[1].left, 12345)
@@ -393,7 +397,7 @@ class StagedPptxTest(unittest.TestCase):
         self.call("export-images")
         pending = self.call("inspect-native", "--number", 1)
         self.assertEqual(pending["changed"], [1,2])
-        self.assertEqual(pending["objects"][0]["label"], "Manual PowerPoint edit")
+        self.assertEqual(pending["objects"][0]["label"], "Edited in the sidebar")
         self.assertEqual(pending["objects"][-1]["kind"], "image")
         self.assertGreater(pending["objects"][0]["box"][2], 0)
         for n, remaining in [(2, [1]), (1, [])]:
@@ -404,5 +408,5 @@ class StagedPptxTest(unittest.TestCase):
             self.call("editable-finalize", env=env)
             self.assertEqual(self.call("inspect-native", "--number", 2)["changed"], remaining)
             first = Presentation(current).slides[0].shapes[0].text
-            self.assertEqual(first, "Manual PowerPoint edit" if n == 2 else "Selected 1")
+            self.assertEqual(first, "Edited in the sidebar" if n == 2 else "Selected 1")
             self.assertEqual(Presentation(current).slides[1].shapes[0].text, "Selected 2")

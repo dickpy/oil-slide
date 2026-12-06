@@ -1944,18 +1944,20 @@ def capture_html_slides(
     }
 
 
-def render_pptx_to_pngs(pptx_path: Path, out_dir: Path) -> dict[str, Any]:
+def render_pptx_to_pngs(pptx_path: Path, out_dir: Path, *, number: int | None = None) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("pptx-s*.png"):
         old.unlink()
 
+    page_args = ["-f", str(number), "-l", str(number)] if number else []
     pdftoppm = shutil.which("pdftoppm")
     soffice = find_soffice()
     if soffice:
         with tempfile.TemporaryDirectory(prefix="pptx-pdf-") as tmp:
             tmp_dir = Path(tmp)
             proc = subprocess.run(
-                [soffice, "--headless", "--convert-to", "pdf", "--outdir", str(tmp_dir), str(pptx_path)],
+                [soffice, *([f"-env:UserInstallation={(tmp_dir / 'profile').as_uri()}"] if number else []),
+                 "--headless", "--convert-to", "pdf", "--outdir", str(tmp_dir), str(pptx_path)],
                 capture_output=True,
                 text=True,
                 timeout=90,
@@ -1964,7 +1966,7 @@ def render_pptx_to_pngs(pptx_path: Path, out_dir: Path) -> dict[str, Any]:
             if proc.returncode == 0 and pdfs and pdftoppm:
                 prefix = tmp_dir / "slide"
                 p2 = subprocess.run(
-                    [pdftoppm, "-png", "-r", "144", str(pdfs[0]), str(prefix)],
+                    [pdftoppm, *page_args, "-png", "-r", "144", str(pdfs[0]), str(prefix)],
                     capture_output=True,
                     text=True,
                     timeout=90,
@@ -2040,7 +2042,7 @@ end tell
                     if proc and proc.returncode == 0 and pdf_out.is_file():
                         prefix = tmp_dir / "slide"
                         p2 = subprocess.run(
-                            [pdftoppm, "-png", "-r", "144", str(pdf_out), str(prefix)],
+                            [pdftoppm, *page_args, "-png", "-r", "144", str(pdf_out), str(prefix)],
                             capture_output=True,
                             text=True,
                             timeout=60,
