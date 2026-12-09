@@ -10910,6 +10910,12 @@ html, body {
 			if (actx === void 0 || actx === null) return void 0;
 			return readCtxService(actx, "conversation")?.input?.for?.(actx);
 		}
+		function pendingCardForSession(ctx, sessionId) {
+			if (!sessionId) return void 0;
+			const ui = readCtxService(ctx, "uiSession");
+			if (ui?.pendingInteractions) return ui.pendingInteractions.getSnapshot().get(sessionId);
+			return ui?.sessionStatus?.getSnapshot().get(sessionId)?.pendingInteraction;
+		}
 		function optionNumber(label) {
 			const token = /^(?:设计稿|方案|方向|design|option)\s*([123一二三])(?=$|[\s·:：.、(（–—-])/i.exec(label.trim())?.[1];
 			return token ? {
@@ -11033,8 +11039,7 @@ html, body {
 					return answer.value;
 				},
 				requestWorkflow: async (sessionId, text, review) => {
-					const ui = readCtxService(ctx, "uiSession");
-					const pending = sessionId ? ui?.sessionStatus?.getSnapshot().get(sessionId)?.pendingInteraction : void 0;
+					const pending = pendingCardForSession(ctx, sessionId);
 					if (pending && sessionId) {
 						if (review && "outlineId" in review) {
 							const question = pending.questions?.[0];
@@ -12392,6 +12397,7 @@ html, body {
 			"slots",
 			"sidebarRight",
 			"sidebarRightTabs",
+			"uiSession",
 			"remote"
 		];
 		function apply(ctx) {

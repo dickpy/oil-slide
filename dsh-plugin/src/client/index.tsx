@@ -409,6 +409,7 @@ export const inject = [
   "slots",
   "sidebarRight",
   "sidebarRightTabs",
+  "uiSession",
   "remote",
 ];
 

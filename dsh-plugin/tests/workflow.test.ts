@@ -25,7 +25,7 @@ describe("staged workflow submission", () => {
   });
 });
 
-describe("design review and the DSH question seat", () => {
+describe.each(["legacy", "split"])("workflow review with the %s DSH session service", (host) => {
   function setup() {
     const answer = vi.fn().mockResolvedValue(undefined);
     const dismiss = vi.fn().mockResolvedValue(undefined);
@@ -34,11 +34,30 @@ describe("design review and the DSH question seat", () => {
     const card = { sessionId: "s", kind: "question", questions: [question], answer, dismiss,
       snapshot: () => ({ channel: "rpc", closed: false }) };
     const scope = vi.fn();
-    const face = createOilSlideClientFace({ uiSession: { sessionStatus: {
-      getSnapshot: () => new Map([["s", { pendingInteraction: card }]]) } }, sessions: { scope } });
+    const uiSession = host === "legacy"
+      ? { sessionStatus: { getSnapshot: () => new Map([["s", { pendingInteraction: card }]]) } }
+      : {
+          pendingInteractions: { getSnapshot: () => new Map([["s", card]]) },
+          get sessionStatus(): never { throw new Error("cannot get property uiSession.sessionStatus without inject"); },
+        };
+    const face = createOilSlideClientFace({ uiSession, sessions: { scope } });
     const review = { reviewId: question.id, candidates: [1, 2], selected: 1 };
     return { face, card, question, review, answer, dismiss, scope };
   }
+  it("submits through the target session's composer when only a different session has a card", async () => {
+    const { face, scope, answer } = setup();
+    let draft = "";
+    const input = {
+      state: { getSnapshot: () => ({ draft, phase: "plain", attachmentIds: [] }) },
+      setDraft: (text: string) => { draft = text; },
+      submit: vi.fn(),
+    };
+    scope.mockReturnValue({ conversation: { input: { for: () => input } } });
+    expect(await face.requestWorkflow!("other", "continue")).toBe("requested");
+    expect(scope).toHaveBeenCalledWith("other");
+    expect(input.submit).toHaveBeenCalledTimes(1);
+    expect(answer).not.toHaveBeenCalled();
+  });
   it("settles and closes the matching card once using its real label, without touching the queue", async () => {
     const { face, review, question, answer, dismiss, scope } = setup();
     expect(await face.requestWorkflow!("s", "approve", review)).toBe("answered");

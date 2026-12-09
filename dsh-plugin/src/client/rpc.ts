@@ -177,6 +177,17 @@ interface PendingCard {
   dismiss?: () => Promise<void>;
 }
 
+function pendingCardForSession(ctx: unknown, sessionId: string | undefined): PendingCard | undefined {
+  if (!sessionId) return undefined;
+  const ui = readCtxService(ctx, "uiSession") as {
+    pendingInteractions?: { getSnapshot(): ReadonlyMap<string, PendingCard> };
+    sessionStatus?: { getSnapshot(): ReadonlyMap<string, { pendingInteraction?: PendingCard }> };
+  } | undefined;
+  // Newer hosts expose pending interactions directly. An empty entry means this session has no card.
+  if (ui?.pendingInteractions) return ui.pendingInteractions.getSnapshot().get(sessionId);
+  return ui?.sessionStatus?.getSnapshot().get(sessionId)?.pendingInteraction;
+}
+
 // Match the literal choice identity, including when the host puts the recommended option first.
 function optionNumber(label: string): number | undefined {
   const token = /^(?:设计稿|方案|方向|design|option)\s*([123一二三])(?=$|[\s·:：.、(（–—-])/i.exec(label.trim())?.[1];
@@ -317,9 +328,7 @@ export function createOilSlideClientFace(ctx: unknown): OilSlideClientFace {
       return answer.value;
     },
     requestWorkflow: async (sessionId, text, review) => {
-      const ui = readCtxService(ctx, "uiSession") as { sessionStatus?: {
-        getSnapshot(): ReadonlyMap<string, { pendingInteraction?: PendingCard }> } } | undefined;
-      const pending = sessionId ? ui?.sessionStatus?.getSnapshot().get(sessionId)?.pendingInteraction : undefined;
+      const pending = pendingCardForSession(ctx, sessionId);
       if (pending && sessionId) {
         if (review && "outlineId" in review) {
           const question = pending.questions?.[0];
