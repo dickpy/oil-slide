@@ -2,7 +2,7 @@
 
 Oil Slide plugin for DeepSeek Harness. Review an outline, pick from 1–3 design samples, then download the image PPTX. Generate an editable PPTX separately when you need native text and shapes. The sidebar also includes the existing HTML preview and export tools.
 
-在 DSH 右侧面板审阅大纲、选择实际设计稿、下载纯图版和按需生成可编辑版。在「PPT 素材库」保存企业 Logo、产品图和参考演示文稿，大纲阶段选用。Logo 默认在每页右上角，可调整位置、大小和应用页面，可编辑版中能单独移动或替换。
+在 DSH 右侧面板审阅大纲、选择实际设计稿、下载纯图版和按需生成可编辑版。在大纲的「整套 PPT 设置」多选或上传参考图片，独立开启固定页眉和右上角企业 Logo。两个选项默认关闭，Logo 在可编辑版中是独立图片。旧项目和文件不受影响。
 
 在「可编辑版 → 编辑本页」可以直接修改原生文字和表格单元格、移动或缩放页面对象、替换图片。保存后可下载修改后的 PPTX。对象画布可直接使用，精确的渲染对照使用本机 LibreOffice 与 pdftoppm，macOS 也支持 Keynote 与 pdftoppm。
 
@@ -35,7 +35,7 @@ DSH handles npm updates for the same package. [DSH plugin index guide](https://g
 
 When the npm package is available, disable the old `dsh-oil-slide` bundle, install
 `@dickpy/dsh-oil-slide` in the same DSH profile, then uninstall the legacy bundle.
-Both packages read image channels and brand presets from the same local directories.
+Both packages read image channels from the same local directory. Legacy materials remain available in existing projects.
 Project drafts and exports stay in the workspace. Restart when DSH prompts you.
 
 ### Legacy Git installation
@@ -70,7 +70,7 @@ and records the version in the Discover index once npm returns it.
 
 ## Staged PPTX creation
 
-Ask the DSH agent to create a PowerPoint with the Oil Slide skill. Once the agent creates the outline, the panel lets you choose the sample slide and 1–3 design images, then request the next step from the same conversation. In the outline editor, edit titles and body text, insert, delete or reorder pages and select a saved brand. A preset can include logo, palette, typography, footer and a reference PPTX. In step 3, drag a rectangle to propose a local image edit and compare before accepting. Updating the editable PPTX rebuilds changed slides and retains the other native slides from the project's previous editable export. The selected image becomes the exact final image for that slide. The original image PPTX is available first; optional conversion uses the pinned `editppt` skill with native object and page validation. Both PPTX files remain separately accessible through the DSH file viewer. Choosing a design answers its matched DSH choice directly. Revise a candidate, compare and restore past designs, or request a fresh set. The four-step sidebar keeps navigation and downloads in place. Compare actual design samples side by side, then review slide images inline with thumbnails and an enlarged view. In the optional editable step, inspect native objects and drag the divider to compare the original with the editable rendering, including in the enlarged view. Update a single changed page or all changed pages. Revise any slide, optionally restyle the whole deck from the sample, and access previous exports. An installed PPTX renderer adds a preview of the exported editable file. Other workflow actions use the active conversation. If its composer already contains text or attachments, the request is copied instead, without overwriting your draft. See the [workflow](../oil-slide/references/staged-pptx.md) for requirements.
+Ask the DSH agent to create a PowerPoint with the Oil Slide skill. Once the agent creates the outline, the panel lets you choose the sample slide and 1–3 design images, then request the next step from the same conversation. In the outline editor, edit titles and body text, insert, delete or reorder pages and choose multiple saved or uploaded reference images. The header and a top-right uploaded logo can be independently enabled for this presentation. In step 3, drag a rectangle to propose a local image edit and compare before accepting. Updating the editable PPTX rebuilds changed slides and retains the other native slides from the project's previous editable export. The selected image becomes the exact final image for that slide. The original image PPTX is available first; optional conversion uses the pinned `editppt` skill with native object and page validation. Both PPTX files remain separately accessible through the DSH file viewer. Choosing a design answers its matched DSH choice directly. Revise a candidate, compare and restore past designs, or request a fresh set. The four-step sidebar keeps navigation and downloads in place. Compare actual design samples side by side, then review slide images inline with thumbnails and an enlarged view. In the optional editable step, inspect native objects and drag the divider to compare the original with the editable rendering, including in the enlarged view. Update a single changed page or all changed pages. Revise any slide, optionally restyle the whole deck from the sample, and access previous exports. An installed PPTX renderer adds a preview of the exported editable file. Other workflow actions use the active conversation. If its composer already contains text or attachments, the plugin does not overwrite it and shows that the request was not sent. See the [workflow](../oil-slide/references/staged-pptx.md) for requirements.
 
 ## Image API settings
 

@@ -17,6 +17,11 @@ async function runReview(assets: ResolvedPluginAssets, workspace: string, deck: 
     const args = [join(assets.scriptsDir, "slide_workflow.py"), "--deck", deck];
     const file = join(tmp, "input.json");
     switch (op.kind) {
+      case "project-images":
+      case "upload-project-image":
+        await writeFile(file, JSON.stringify(op), { mode: 0o600 });
+        args.splice(0, args.length, join(assets.scriptsDir, "slide_images.py"), "--file", file);
+        break;
       case "save-native":
         await writeFile(file, JSON.stringify(op), { mode: 0o600 });
         args.push("save-native", "--number", String(op.number), "--file", file); break;
@@ -37,6 +42,7 @@ async function runReview(assets: ResolvedPluginAssets, workspace: string, deck: 
     }
     const { stdout } = await exec(py.bin, args, { cwd: deck, env: { ...process.env, PYTHONIOENCODING: "utf-8" }, maxBuffer: 8 << 20, windowsHide: true });
     const state = JSON.parse(stdout);
+    if (op.kind === "project-images" || op.kind === "upload-project-image") return state;
     if (op.kind === "open-native") return { editor: state };
     if (op.kind === "save-native" || op.kind === "render-native") return { version: state.version };
     if (op.kind === "inspect-native") return { native: state };

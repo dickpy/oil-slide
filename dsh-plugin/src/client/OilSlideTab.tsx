@@ -9,7 +9,6 @@ import type {
 } from "../shared/types.ts";
 import type { StudioDeck } from "./StudioFrame.tsx";
 import { CanvasPreview } from "./CanvasPreview.tsx";
-import { MaterialLibrary } from "./MaterialLibrary.tsx";
 import { DeckWorkflow } from "./DeckWorkflow.tsx";
 import { ImageChannelSettings } from "./ImageChannelSettings.tsx";
 import { EmptyEasel } from "./EmptyEasel.tsx";
@@ -76,7 +75,6 @@ export function OilSlideTab({
   onOpenResource,
 }: OilSlideTabProps) {
   const [legacyId, setLegacyId] = useState("");
-  const [materialsOpen,setMaterialsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [resolvedWorkspace, setResolvedWorkspace] = useState<string | null>(null);
   const [brand, setBrand] = useState<BrandAssetsResult>({
@@ -393,7 +391,7 @@ export function OilSlideTab({
     const id = window.setInterval(() => { if (!document.hidden) void refreshDecks(false); }, 4500);
     return () => window.clearInterval(id);
   }, [reviewBusy, activeDeck?.workflow?.stage, refreshDecks]);
-  const requestWorkflow = async (text: string, styleAction = false, selected?: number): Promise<boolean> => {
+  const requestWorkflow = async (text: string, styleAction = false, selected?: number, inline=false): Promise<boolean> => {
     if (!activeDeck?.workflow) return false;
     if (styleAction) {
       if (sendingReview.current === reviewKey || reviewBusy) return false;
@@ -402,33 +400,30 @@ export function OilSlideTab({
     }
     const zh = locale === "zh";
     const suffix = zh ? "工作区项目路径（JSON）：" : "Workspace deck path (JSON): ";
+    const fail = (zhText: string, enText: string) => {
+      if (styleAction) setSentReview(null);
+      const message = zh ? zhText : enText;
+      if (inline) throw new Error(message);
+      showToast(message);
+      return false;
+    };
+    let mode: Awaited<ReturnType<NonNullable<typeof face.requestWorkflow>>>;
     try {
-      const mode = await face.requestWorkflow?.(sessionId, `${text}\n\n${suffix}${JSON.stringify(activeDeck.relPath)}`, styleAction ? {
+      mode = await face.requestWorkflow?.(sessionId, `${text}\n\n${suffix}${JSON.stringify(activeDeck.relPath)}`, styleAction ? {
         reviewId: activeDeck.workflow.reviewId, selected, candidates: activeDeck.workflow.candidates.map(c => c.number),
         legacySingleDeck: decks.length === 1,
       } : activeDeck.workflow.stage === "outline_review" && activeDeck.workflow.outlineQuestionId
-        ? { outlineId: activeDeck.workflow.outlineQuestionId } : undefined);
-      if (mode === "blocked") {
-        if (styleAction) setSentReview(null);
-        showToast(zh ? "当前对话正在等待另一项确认，请先处理左侧问题。" : "Resolve the active chat question before continuing.");
-        return false;
-      }
-      if (mode === "answered") {
-        showToast(zh ? "已回答当前选择题" : "Answered in this conversation");
-        return true;
-      }
-      showToast(zh
-        ? (mode === "requested" ? "已在当前对话请求，请查看对话进度" : mode === "clipboard" ? "已复制请求，未覆盖草稿；请在当前对话粘贴发送" : "请在当前对话里发送确认")
-        : (mode === "requested" ? "Requested in this chat. Follow the progress there." : mode === "clipboard" ? "Copied without replacing your draft. Paste and send in this chat." : "Confirm in this chat to continue."));
-      if (mode !== "requested" && styleAction) setSentReview(null);
-      return mode === "requested";
+        ? { outlineId: activeDeck.workflow.outlineQuestionId } : undefined) ?? "none";
     } catch {
-      showToast(zh ? "未能确认请求状态，请先检查当前对话" : "Request status unknown. Check the active chat.");
-      if (styleAction) setSentReview(null);
-      return false;
+      return fail("未能提交确认。可刷新工作区后重试。", "Could not submit approval. Refresh the workspace and retry.");
     } finally {
       if (sendingReview.current === reviewKey) sendingReview.current = null;
     }
+    if (mode === "blocked") return fail("当前会话有另一项待确认请求，尚未提交这一步。", "A different question is pending; this step was not submitted.");
+    if (mode === "clipboard") return fail("请求未提交，已复制。为避免覆盖输入框草稿，没有自动发送。", "Not submitted. The request was copied without replacing your chat draft.");
+    if (mode === "none") return fail("未连接到可提交的会话，刷新后可重试。", "No eligible conversation. Refresh and retry.");
+    if (!inline) showToast(zh ? "已在当前会话提交" : "Submitted in the active conversation.");
+    return true;
   };
 
   const exportPptxLabel = compiling
@@ -478,9 +473,7 @@ export function OilSlideTab({
       data-testid="oil-slide-root"
       data-workspace-root={resolvedWorkspace ?? ""}
     >
-      {materialsOpen && <div className="os4 kit-host"><MaterialLibrary action={reviewAction} t={(zh,en)=>locale==="zh"?zh:en} close={()=>setMaterialsOpen(false)}/></div>}
       <div className="os-channel-tools">
-        <button type="button" className="os-btn-surface os-btn-sm" onClick={()=>setMaterialsOpen(true)}>{locale==="zh"?"PPT 素材库":"PPT materials"}</button>
         {activeDeck?.workflow && <button className="os-btn-surface os-btn-sm" onClick={()=>setLegacyId("")}>{locale==="zh"?"返回四步工作区":"Return to workflow"}</button>}
         <button type="button" className="os-btn-surface os-btn-sm" onClick={() => setSettingsOpen(true)}>
           {locale === "zh" ? "生图设置" : "Image settings"}

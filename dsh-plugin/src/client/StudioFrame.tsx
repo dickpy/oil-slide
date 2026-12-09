@@ -9,7 +9,7 @@ export interface StageProps extends ReviewProps {
   deck: StudioDeck;
   t: Translate;
   action: ReviewAction;
-  request: (message: string, style?: boolean, selected?: number) => Promise<boolean>;
+  request: (message: string, style?: boolean, selected?: number, inline?: boolean) => Promise<boolean>;
   open: (relPath: string) => void;
 }
 export const folio = (n: number) => String(n).padStart(2, "0");

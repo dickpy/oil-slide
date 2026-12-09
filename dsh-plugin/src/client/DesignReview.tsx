@@ -23,7 +23,7 @@ export function DesignReview({ face, workspaceRoot, deck, candidate, locale, onR
         void onRequest(zh ? `采用设计稿 ${n}（${candidate.sha256}），以它为参考生成其余页面，先导出纯图 PPTX。`
           : `Approve design ${n} (${candidate.sha256}) and produce the image PPTX.`, n)}>
         {submitting ? (zh ? "已提交选择" : "Selection sent") : (zh ? "采用设计稿" : "Use design")}</button>}
-      <button type="button" className="os-btn-surface os-btn-sm" disabled={disabled} onClick={() => setMode(mode === "edit" ? null : "edit")}>{zh ? "修改这稿" : "Revise design"}</button>
+      <button type="button" className="os-btn-surface os-btn-sm" disabled={disabled} onClick={() => setMode(mode === "edit" ? null : "edit")}>{zh ? `修改 ${String(n).padStart(2,"0")} 稿` : `Revise design ${n}`}</button>
       {history.length > 0 && <button type="button" className="os-btn-surface os-btn-sm" onClick={() => setMode(mode === "history" ? null : "history")}>{zh ? "历史版本" : "History"}</button>}
     </div>
     {mode === "edit" && <FeedbackForm locale={locale} onCancel={() => setMode(null)} onSend={feedback =>

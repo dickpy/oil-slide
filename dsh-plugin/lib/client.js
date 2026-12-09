@@ -5841,6 +5841,17 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 		const coord = number().int().min(0).max(1e3);
 		const slideNumber = number().int().min(1).max(60);
 		const digest = string().regex(/^[0-9a-f]{64}$/);
+		const projectImageSchema = object({
+			id: digest,
+			name: string().max(120),
+			preview: string()
+		});
+		const presentationSchema = object({
+			headerEnabled: boolean(),
+			logoEnabled: boolean(),
+			logoId: digest.nullable(),
+			materialIds: array(digest).max(8)
+		});
 		const box = tuple([
 			number(),
 			number(),
@@ -5926,7 +5937,18 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 				kind: literal("outline"),
 				revision: string(),
 				pages: array(pageSchema).min(1).max(60),
-				brandId: key.nullable()
+				brandId: key.nullable().optional(),
+				presentation: presentationSchema.optional()
+			}),
+			object({
+				kind: literal("project-images"),
+				offset: number().int().min(0).max(1e5).optional(),
+				selected: array(digest).max(9).optional()
+			}),
+			object({
+				kind: literal("upload-project-image"),
+				name: string().trim().min(1).max(120),
+				data: string().min(1).max(4194304)
 			}),
 			object({
 				kind: literal("region"),
@@ -5977,6 +5999,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			brand: brandSchema.optional(),
 			busy: boolean().optional(),
 			error: string().optional(),
+			images: array(projectImageSchema).optional(),
+			image: projectImageSchema.optional(),
+			nextOffset: number().nullable().optional(),
 			editor: editorSchema.optional(),
 			version: digest.optional(),
 			native: nativePageSchema.optional(),
@@ -6028,6 +6053,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			ratio: string().optional(),
 			outline: workflowOutlineSchema,
 			brand: brandSchema.optional(),
+			presentation: presentationSchema.optional(),
 			regionProposal: regionSchema.optional(),
 			outlineRevision: string().regex(/^[a-f0-9]{12}$/),
 			count: number().int().min(1).max(3).optional(),
@@ -6044,6 +6070,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 			ratio: string().optional(),
 			outline: workflowOutlineSchema,
 			brand: brandSchema.optional(),
+			presentation: presentationSchema.optional(),
 			regionProposal: regionSchema.optional(),
 			outlineRevision: string(),
 			candidateCount: number().optional(),
@@ -7624,560 +7651,6 @@ html, body {
 				})]
 			});
 		}
-		// src/client/BrandForm.tsx
-		const imageTypes = "image/png,image/jpeg,image/webp";
-		const defaultLogo = {
-			corner: "top-right",
-			size: "medium",
-			scope: "all"
-		};
-		const corners = {
-			"top-left": ["左上角", "Top left"],
-			"top-right": ["右上角", "Top right"],
-			"bottom-left": ["左下角", "Bottom left"],
-			"bottom-right": ["右下角", "Bottom right"]
-		};
-		async function loadFile(file, t) {
-			if (file.size > 3145728) throw new Error(t("单个上传文件限 3 MB。较大的 PPTX 可以从工作区导入。", "Uploads are limited to 3 MB each. For a larger PPTX, use a workspace path."));
-			return new Promise((resolve, reject) => {
-				const reader = new FileReader();
-				reader.onload = () => {
-					const preview = String(reader.result);
-					resolve({
-						data: preview.slice(preview.indexOf(",") + 1),
-						name: file.name.slice(0, 120),
-						preview
-					});
-				};
-				reader.onerror = () => reject(new Error(t("无法读取文件，请重新选择。", "Could not read the file. Choose it again.")));
-				reader.readAsDataURL(file);
-			});
-		}
-		function FileTile({ label, hint, accept, multiple, onFiles, thumbnail, disabled }) {
-			const input = (0, react.useRef)(null);
-			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-				className: "kit-upload",
-				children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
-					hidden: true,
-					ref: input,
-					"aria-label": label,
-					type: "file",
-					accept,
-					multiple,
-					onChange: (e) => {
-						const files = Array.from(e.target.files ?? []);
-						e.target.value = "";
-						if (files.length) onFiles(files);
-					}
-				}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-					type: "button",
-					className: "kit-tile",
-					disabled,
-					onClick: () => input.current?.click(),
-					onDragOver: (e) => e.preventDefault(),
-					onDrop: (e) => {
-						e.preventDefault();
-						if (!disabled) onFiles(Array.from(e.dataTransfer.files));
-					},
-					children: [
-						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-							className: "kit-icon",
-							children: thumbnail ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("img", {
-								src: thumbnail,
-								alt: ""
-							}) : accept === ".pptx" ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(FileOutputIcon, { size: 20 }) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)(ImageIcon, { size: 20 })
-						}),
-						/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("b", { children: label }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("small", { children: hint })] }),
-						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-							"aria-hidden": "true",
-							children: "＋"
-						})
-					]
-				})]
-			});
-		}
-		function BrandForm({ action, t, initial, ratio = "16:9", apply, saved, cancel }) {
-			const [logo, setLogo] = (0, react.useState)();
-			const [template, setTemplate] = (0, react.useState)();
-			const [path, setPath] = (0, react.useState)("");
-			const [refs, setRefs] = (0, react.useState)(initial?.materials ?? []);
-			const [placement, setPlacement] = (0, react.useState)(initial?.logoPlacement ?? defaultLogo);
-			const [details, setDetails] = (0, react.useState)(Boolean(initial?.colors || initial?.font || initial?.footer));
-			const [name, setName] = (0, react.useState)(initial?.name ?? "");
-			const [colors, setColors] = (0, react.useState)(initial?.colors ?? "");
-			const [font, setFont] = (0, react.useState)(initial?.font ?? "");
-			const [footer, setFooter] = (0, react.useState)(initial?.footer ?? "");
-			const [busy, setBusy] = (0, react.useState)(false);
-			const [error, setError] = (0, react.useState)("");
-			const thumbnail = logo === void 0 ? initial?.logoPreview : logo?.preview;
-			const hasLogo = logo === void 0 ? initial?.images.includes("logo.png") : Boolean(logo);
-			const hasTemplate = Boolean(path || (template === void 0 ? initial?.template : template));
-			const updatePlacement = (key, value) => setPlacement((old) => ({
-				...old,
-				[key]: value
-			}));
-			const width = {
-				small: 10,
-				medium: 14,
-				large: 18
-			}[placement.size];
-			const [vertical, horizontal] = placement.corner.split("-");
-			async function pick(files, kind) {
-				setError("");
-				setBusy(true);
-				try {
-					if (kind === "refs" && files.length + refs.length > 4) throw new Error(t("每套最多 4 张参考图，请先移除不需要的图片。", "A kit holds up to four references. Remove one first."));
-					if (kind !== "refs" && files.length !== 1) throw new Error(t("请一次选择一个文件。", "Choose one file at a time."));
-					for (const f of files) if (kind === "template" ? !/\.pptx$/i.test(f.name) : !/\.(png|jpe?g|webp)$/i.test(f.name)) throw new Error(t("文件格式不支持，请按上传区域的说明选择。", "Choose a file in the format shown."));
-					const uploads = await Promise.all(files.map((f) => loadFile(f, t)));
-					if (kind === "refs") setRefs((old) => [...old, ...uploads.map((upload) => ({
-						name: upload.name,
-						upload
-					}))]);
-					if (kind === "logo") setLogo(uploads[0]);
-					if (kind === "template") {
-						setTemplate(uploads[0]);
-						setPath("");
-					}
-				} catch (err) {
-					setError(String(err instanceof Error ? err.message : err));
-				} finally {
-					setBusy(false);
-				}
-			}
-			async function save() {
-				if (!name.trim() || busy) return;
-				setBusy(true);
-				setError("");
-				try {
-					const result = await action({
-						kind: "save-brand",
-						baseId: initial?.id,
-						name: name.trim(),
-						colors,
-						font,
-						footer,
-						logo: logo && { data: logo.data },
-						logoPlacement: placement,
-						template: path.trim() ? { path: path.trim() } : template && { data: template.data },
-						materials: refs.map((r) => ({
-							name: r.name,
-							file: r.file,
-							asset: r.upload && { data: r.upload.data }
-						}))
-					});
-					if (!result.brand) throw new Error(t("保存失败，请重试。", "Could not save this kit."));
-					saved(result.brand);
-				} catch (err) {
-					setError(String(err instanceof Error ? err.message : err));
-				} finally {
-					setBusy(false);
-				}
-			}
-			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("form", {
-				className: "kit-form",
-				onSubmit: (e) => {
-					e.preventDefault();
-					save();
-				},
-				children: [
-					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
-						className: "kit-field",
-						children: [t("方案名称", "Kit name"), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
-							value: name,
-							maxLength: 120,
-							placeholder: t("例如：公司季度经营汇报", "e.g. Quarterly business review"),
-							onChange: (e) => setName(e.target.value)
-						})]
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("section", { children: [
-						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", { children: t("企业 Logo", "Company logo") }),
-						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(FileTile, {
-							label: hasLogo ? t("替换 Logo", "Replace logo") : t("上传企业 Logo", "Upload company logo"),
-							hint: logo?.name ?? t("PNG、JPG 或 WebP · 推荐透明 PNG", "PNG, JPG or WebP · Transparent PNG recommended"),
-							accept: imageTypes,
-							disabled: busy,
-							thumbnail,
-							onFiles: (f) => void pick(f, "logo")
-						}),
-						hasLogo && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-							className: "kit-layout",
-							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-								className: "kit-preview-wrap",
-								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-									className: "kit-preview",
-									style: { aspectRatio: ratio.replace(":", " / ") },
-									children: [
-										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", { className: "kit-fake-title" }),
-										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", { className: "kit-fake-copy" }),
-										/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-											className: "kit-fake-chart",
-											children: [
-												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("i", {}),
-												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("i", {}),
-												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("i", {}),
-												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("i", {})
-											]
-										}),
-										thumbnail && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("img", {
-											alt: t("Logo 位置预览", "Logo placement preview"),
-											style: {
-												[vertical]: "3%",
-												[horizontal]: "3%",
-												width: width + "%",
-												height: width / 2 + "%",
-												objectPosition: horizontal + " " + vertical
-											},
-											src: thumbnail
-										})
-									]
-								}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("small", { children: [
-									t("位置预览", "Placement preview"),
-									" · ",
-									ratio
-								] })]
-							}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-								className: "kit-options",
-								children: [
-									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-										role: "group",
-										"aria-label": t("位置", "Position"),
-										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("b", { children: t("位置", "Position") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-											className: "kit-corners",
-											children: Object.keys(corners).map((c) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-												type: "button",
-												"aria-pressed": placement.corner === c,
-												onClick: () => updatePlacement("corner", c),
-												children: t(corners[c][0], corners[c][1])
-											}, c))
-										})]
-									}),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-										role: "group",
-										"aria-label": t("大小", "Size"),
-										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("b", { children: t("大小", "Size") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-											className: "kit-segments",
-											children: [
-												"small",
-												"medium",
-												"large"
-											].map((v, i) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-												type: "button",
-												"aria-pressed": placement.size === v,
-												onClick: () => updatePlacement("size", v),
-												children: t([
-													"小",
-													"标准",
-													"大"
-												][i], [
-													"Small",
-													"Medium",
-													"Large"
-												][i])
-											}, v))
-										})]
-									}),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-										role: "group",
-										"aria-label": t("应用页面", "Apply to"),
-										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("b", { children: t("应用页面", "Apply to") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-											className: "kit-segments",
-											children: [
-												"all",
-												"cover",
-												"body"
-											].map((v, i) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-												type: "button",
-												"aria-pressed": placement.scope === v,
-												onClick: () => updatePlacement("scope", v),
-												children: t([
-													"全部页",
-													"仅封面",
-													"仅内页"
-												][i], [
-													"All slides",
-													"Cover",
-													"Body"
-												][i])
-											}, v))
-										})]
-									}),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-										type: "button",
-										className: "kit-link",
-										onClick: () => setLogo(null),
-										children: t("移除 Logo", "Remove logo")
-									})
-								]
-							})]
-						})
-					] }),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("section", { children: [
-						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", { children: t("参考素材", "Reference materials") }),
-						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(FileTile, {
-							label: t("添加参考图片", "Add reference images"),
-							hint: t(`产品、场景或风格参考 · ${refs.length}/4 张`, `Product, scene or style references · ${refs.length}/4`),
-							accept: imageTypes,
-							multiple: true,
-							disabled: busy || refs.length >= 4,
-							onFiles: (f) => void pick(f, "refs")
-						}),
-						refs.map((r, i) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-							className: "kit-file-row",
-							children: [
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)(ImageIcon, {}),
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: r.name }),
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => setRefs(refs.filter((_, n) => n !== i)),
-									"aria-label": t("移除 ", "Remove ") + r.name,
-									children: "×"
-								})
-							]
-						}, i)),
-						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(FileTile, {
-							label: hasTemplate ? t("替换参考 PPTX", "Replace reference PPTX") : t("导入参考 PPTX", "Import reference PPTX"),
-							hint: template?.name || path || (hasTemplate ? t("已保存参考演示文稿", "Saved reference deck") : t("提取主题色、字体和内嵌缩略图", "Use theme colors, fonts and the embedded thumbnail")),
-							accept: ".pptx",
-							disabled: busy,
-							onFiles: (f) => void pick(f, "template")
-						}),
-						hasTemplate && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-							type: "button",
-							className: "kit-link",
-							onClick: () => {
-								setTemplate(null);
-								setPath("");
-							},
-							children: t("移除参考 PPTX", "Remove reference PPTX")
-						})
-					] }),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-						type: "button",
-						className: "kit-more",
-						"aria-expanded": details,
-						onClick: () => setDetails(!details),
-						children: [
-							t("样式与工作区文件", "Style and workspace files"),
-							" ",
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: details ? "−" : "＋" })
-						]
-					}),
-					details && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-						className: "kit-details",
-						children: [
-							[
-								t("品牌色", "Brand colors"),
-								colors,
-								setColors
-							],
-							[
-								t("字体", "Typeface"),
-								font,
-								setFont
-							],
-							[
-								t("页脚文字", "Footer text"),
-								footer,
-								setFooter
-							],
-							[
-								t("工作区 PPTX 路径（最大 80 MB）", "Workspace PPTX path (up to 80 MB)"),
-								path,
-								setPath
-							]
-						].map(([label, value, set], i) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
-							className: "kit-field",
-							children: [label, /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
-								value,
-								maxLength: i === 3 ? 2048 : 500,
-								onChange: (e) => set(e.target.value)
-							})]
-						}, label))
-					}),
-					error && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
-						role: "alert",
-						children: error
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-						className: "kit-footer",
-						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-							type: "button",
-							disabled: busy,
-							onClick: cancel,
-							children: t("返回", "Back")
-						}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-							className: "primary",
-							disabled: busy || !name.trim(),
-							children: apply ? t("保存并选用于大纲", "Save and select for outline") : t("保存素材方案", "Save kit")
-						})]
-					})
-				]
-			});
-		}
-		// src/client/MaterialLibrary.tsx
-		function MaterialLibrary({ action, t, current, choose, close, ratio }) {
-			const [items, setItems] = (0, react.useState)([]);
-			const [loading, setLoading] = (0, react.useState)(true);
-			const [editor, setEditor] = (0, react.useState)(null);
-			const [error, setError] = (0, react.useState)("");
-			const panel = (0, react.useRef)(null);
-			const body = (0, react.useRef)(null);
-			const dismiss = (0, react.useRef)(close);
-			dismiss.current = close;
-			(0, react.useEffect)(() => {
-				const prior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-				panel.current?.focus();
-				const keydown = (event) => {
-					if (event.key === "Escape") {
-						event.preventDefault();
-						event.stopPropagation();
-						dismiss.current();
-						return;
-					}
-					if (event.key !== "Tab") return;
-					const controls = Array.from(panel.current?.querySelectorAll("button:enabled, input:enabled, textarea:enabled, [tabindex='0']") ?? []).filter((el) => el.getClientRects().length);
-					const first = controls[0], last = controls.at(-1);
-					if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) {
-						event.preventDefault();
-						last?.focus();
-					} else if (!event.shiftKey && document.activeElement === last) {
-						event.preventDefault();
-						first?.focus();
-					}
-				};
-				document.addEventListener("keydown", keydown, true);
-				return () => {
-					document.removeEventListener("keydown", keydown, true);
-					prior?.focus();
-				};
-			}, []);
-			(0, react.useEffect)(() => {
-				let live = true;
-				action({ kind: "brands" }).then((r) => {
-					if (live) setItems(r.brands ?? []);
-				}).catch((e) => {
-					if (live) setError(String(e));
-				}).finally(() => {
-					if (live) setLoading(false);
-				});
-				return () => {
-					live = false;
-				};
-			}, [action]);
-			(0, react.useEffect)(() => {
-				if (body.current) body.current.scrollTop = 0;
-			}, [editor]);
-			const title = editor === "new" ? t("新建素材方案", "New material kit") : editor ? t("编辑素材方案", "Edit material kit") : t("PPT 素材库", "PPT materials");
-			return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-				className: "kit-backdrop",
-				children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-					className: "kit-sheet",
-					role: "dialog",
-					"aria-modal": "true",
-					"aria-label": title,
-					ref: panel,
-					tabIndex: -1,
-					children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("header", {
-						className: "kit-head",
-						children: [
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-								className: "kit-symbol",
-								children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(GridIcon, { size: 20 })
-							}),
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h2", { children: title }),
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-								type: "button",
-								className: "kit-close",
-								"aria-label": t("关闭素材库", "Close materials"),
-								onClick: close,
-								children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(CloseIcon, {})
-							})
-						]
-					}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-						ref: body,
-						className: "kit-scroll",
-						children: [error && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
-							role: "alert",
-							children: error
-						}), editor ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(BrandForm, {
-							action,
-							t,
-							ratio,
-							initial: editor === "new" ? void 0 : editor,
-							apply: Boolean(choose),
-							cancel: () => setEditor(null),
-							saved: (b) => {
-								setItems((old) => [b, ...old.filter((item) => editor === "new" || item.id !== editor.id)]);
-								setEditor(null);
-								choose?.(b);
-							}
-						}, editor === "new" ? "new" : editor.id) : /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
-								className: "kit-intro",
-								children: t("把企业 Logo、产品图片和参考 PPT 存为一套，在不同汇报的大纲里重复使用。", "Save your company logo, reference images and PowerPoint as a kit to reuse across presentations.")
-							}),
-							loading ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
-								role: "status",
-								children: t("正在载入素材…", "Loading materials…")
-							}) : items.length === 0 && !error ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-								className: "kit-empty",
-								children: [
-									/* @__PURE__ */ (0, react_jsx_runtime.jsx)(GridIcon, { size: 28 }),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", { children: t("创建第一套 PPT 素材", "Create your first material kit") }),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: t("从企业 Logo 开始，选好它在页面上的位置。", "Start with the company logo and choose its place on the slide.") })
-								]
-							}) : null,
-							items.map((b) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("article", {
-								className: "kit-card",
-								children: [
-									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-										className: "kit-icon",
-										children: b.logoPreview ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("img", {
-											src: b.logoPreview,
-											alt: ""
-										}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)(GridIcon, { size: 22 })
-									}),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-										className: "kit-caption",
-										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", { children: b.name }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("small", { children: [
-											b.images.includes("logo.png") ? "Logo" : "",
-											b.materials?.length ? t(`${b.materials.length} 张参考图`, `${b.materials.length} references`) : "",
-											b.template ? "PPTX" : "",
-											b.id === current?.id ? t("大纲已选", "Selected") : ""
-										].filter(Boolean).join(" · ") })]
-									}),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-										type: "button",
-										"aria-label": t("编辑 ", "Edit ") + b.name,
-										onClick: () => setEditor(b),
-										children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(PencilIcon, {})
-									}),
-									choose && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-										type: "button",
-										onClick: () => choose(b),
-										children: t("选用", "Use")
-									})
-								]
-							}, b.id)),
-							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-								className: "kit-footer",
-								children: [choose && current && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => choose(),
-									children: t("移出此大纲", "Clear selection")
-								}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-									type: "button",
-									className: "primary",
-									onClick: () => setEditor("new"),
-									children: t("新建素材方案", "New material kit")
-								})]
-							})
-						] })]
-					})]
-				})
-			});
-		}
 		// src/client/ImageChannelSettings.tsx
 		function sameRoute(a, b) {
 			return a.channelId === b.channelId && a.model === b.model;
@@ -8750,6 +8223,402 @@ html, body {
 				})]
 			});
 		}
+		function emptyLayout() {
+			return {
+				headerEnabled: false,
+				logoEnabled: false,
+				logoId: null,
+				materialIds: []
+			};
+		}
+		async function upload(file, action, t) {
+			if (!/\.(png|jpe?g|webp)$/i.test(file.name) || file.size > 3145728) throw new Error(t("请选择不超过 3 MB 的 PNG、JPG 或 WebP 图片。", "Choose a PNG, JPG or WebP image under 3 MB."));
+			const data = await new Promise((resolve, reject) => {
+				const reader = new FileReader();
+				reader.onerror = () => reject(new Error(t("无法读取图片", "Could not read image")));
+				reader.onload = () => {
+					const payload = String(reader.result).split(",", 2)[1];
+					if (payload) resolve(payload);
+					else reject(new Error(t("图片内容为空", "Empty image")));
+				};
+				reader.readAsDataURL(file);
+			});
+			const result = await action({
+				kind: "upload-project-image",
+				name: file.name.slice(0, 120),
+				data
+			});
+			if (!result.image) throw new Error(t("没有收到上传结果", "No upload result returned"));
+			return result.image;
+		}
+		const accept = "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp";
+		function MaterialPicker({ action, t, current, apply, close, cached, put, onBusy }) {
+			const [choice, select] = (0, react.useState)(current);
+			const [offset, setOffset] = (0, react.useState)(0);
+			const [next, setNext] = (0, react.useState)(null);
+			const [items, setItems] = (0, react.useState)([]);
+			const [busy, setBusy] = (0, react.useState)(false);
+			const [loading, setLoading] = (0, react.useState)(true);
+			const [fault, setFault] = (0, react.useState)("");
+			const [attempt, retry] = (0, react.useState)(0);
+			const input = (0, react.useRef)(null);
+			const actions = (0, react.useRef)({
+				action,
+				put
+			});
+			actions.current = {
+				action,
+				put
+			};
+			(0, react.useEffect)(() => {
+				let live = true;
+				setLoading(true);
+				actions.current.action({
+					kind: "project-images",
+					offset
+				}).then((r) => {
+					if (!live) return;
+					setItems(r.images ?? []);
+					setNext(r.nextOffset ?? null);
+					actions.current.put(r.images ?? []);
+				}).catch((e) => {
+					if (live) setFault(String(e));
+				}).finally(() => {
+					if (live) setLoading(false);
+				});
+				return () => {
+					live = false;
+				};
+			}, [offset, attempt]);
+			async function add(files) {
+				if (busy || !files.length) return;
+				setFault("");
+				setBusy(true);
+				onBusy(true);
+				try {
+					const remaining = 8 - choice.length;
+					const added = [];
+					const failures = [];
+					for (const f of files.slice(0, Math.max(remaining, 0))) try {
+						added.push(await upload(f, action, t));
+					} catch (e) {
+						failures.push(f.name + "： " + String(e));
+					}
+					if (added.length) {
+						put(added);
+						select((old) => Array.from(/* @__PURE__ */ new Set([...old, ...added.map((img) => img.id)])).slice(0, 8));
+						setItems((old) => [...new Map([...added, ...old].map((img) => [img.id, img])).values()]);
+					}
+					if (files.length > remaining) failures.push(t("超过剩余可选数量的图片未上传。", "Files beyond the selection limit were not uploaded."));
+					setFault(failures.join("\n"));
+				} finally {
+					setBusy(false);
+					onBusy(false);
+				}
+			}
+			const shown = [...new Map([...offset === 0 ? choice.flatMap((id) => cached[id] ? [cached[id]] : []) : [], ...items].map((img) => [img.id, img])).values()];
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Modal, {
+				wide: true,
+				title: t("选择素材图片", "Choose reference images"),
+				close: () => {
+					if (!busy) close();
+				},
+				children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+					className: "project-picker",
+					children: [
+						/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							className: "project-picker-head",
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t("可混选已保存的图片和本地上传的图片。仅作为这份 PPT 的内容参考。", "Choose saved or new images as references for this presentation.") }),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+									type: "button",
+									disabled: busy || choice.length >= 8,
+									onClick: () => input.current?.click(),
+									children: ["＋ ", t("上传图片", "Upload images")]
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+									type: "file",
+									hidden: true,
+									ref: input,
+									accept,
+									multiple: true,
+									onChange: (e) => {
+										const files = Array.from(e.target.files ?? []);
+										e.target.value = "";
+										add(files);
+									}
+								})
+							]
+						}),
+						fault && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", {
+							className: "project-error",
+							role: "alert",
+							children: [
+								fault,
+								" ",
+								!items.length && !busy && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => {
+										setFault("");
+										retry((n) => n + 1);
+									},
+									children: t("重试", "Retry")
+								})
+							]
+						}),
+						loading ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+							role: "status",
+							children: t("正在载入素材…", "Loading images…")
+						}) : !shown.length && !fault ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+							className: "project-picker-empty",
+							children: t("素材库还是空的。上传几张图片，之后可以重复选用。", "Your library is empty. Upload images to reuse in future decks.")
+						}) : null,
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+							className: "project-picker-grid",
+							children: shown.map((img) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+								type: "button",
+								"aria-pressed": choice.includes(img.id),
+								title: img.name,
+								disabled: busy || choice.length >= 8 && !choice.includes(img.id),
+								onClick: () => select((old) => old.includes(img.id) ? old.filter((id) => id !== img.id) : [...old, img.id]),
+								children: [
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("img", {
+										src: img.preview,
+										alt: ""
+									}),
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: img.name }),
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("i", {
+										"aria-hidden": "true",
+										children: choice.includes(img.id) ? "✓" : ""
+									})
+								]
+							}, img.id))
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							className: "project-picker-foot",
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									role: "status",
+									children: busy ? t("正在上传…", "Uploading…") : t(`已选 ${choice.length} / 8 张`, `Selected ${choice.length} / 8`)
+								}),
+								(offset > 0 || next != null) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+									className: "group",
+									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										disabled: busy || loading || offset === 0,
+										onClick: () => setOffset((n) => Math.max(0, n - 24)),
+										children: t("上一页", "Previous")
+									}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										disabled: busy || loading || next == null,
+										onClick: () => setOffset(next ?? 0),
+										children: t("下一页", "Next")
+									})]
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+									type: "button",
+									className: "primary",
+									disabled: busy,
+									onClick: () => apply(choice),
+									children: t("使用选中的素材", "Use selected images")
+								})
+							]
+						})
+					]
+				})
+			});
+		}
+		function ProjectMaterials({ action, t, value, change, disabled, onBusy, legacy }) {
+			const [open, setOpen] = (0, react.useState)(false);
+			const [items, setItems] = (0, react.useState)({});
+			const [fault, setFault] = (0, react.useState)("");
+			const [uploading, setUploading] = (0, react.useState)(false);
+			const input = (0, react.useRef)(null);
+			const live = (0, react.useRef)(true);
+			(0, react.useEffect)(() => {
+				live.current = true;
+				return () => {
+					live.current = false;
+				};
+			}, []);
+			const current = (0, react.useRef)(value);
+			current.current = value;
+			const actions = (0, react.useRef)(action);
+			actions.current = action;
+			const remember = (images) => setItems((old) => ({
+				...old,
+				...Object.fromEntries(images.map((x) => [x.id, x]))
+			}));
+			const ids = JSON.stringify(Array.from(/* @__PURE__ */ new Set([...value.materialIds, ...value.logoId ? [value.logoId] : []])));
+			(0, react.useEffect)(() => {
+				let active = true;
+				const selected = JSON.parse(ids);
+				if (!selected.length) return;
+				actions.current({
+					kind: "project-images",
+					selected
+				}).then((r) => {
+					if (active) remember(r.images ?? []);
+				}).catch(() => {});
+				return () => {
+					active = false;
+				};
+			}, [ids]);
+			async function logo(file) {
+				setFault("");
+				setUploading(true);
+				onBusy(true);
+				try {
+					const item = await upload(file, action, t);
+					if (!live.current) return;
+					remember([item]);
+					change({
+						...current.current,
+						logoId: item.id,
+						logoEnabled: true
+					});
+				} catch (e) {
+					if (live.current) setFault(String(e));
+				} finally {
+					if (live.current) {
+						setUploading(false);
+						onBusy(false);
+					}
+				}
+			}
+			const row = (title, detail, on, flip) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+				className: "project-switch-row",
+				children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("b", { children: title }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("small", { children: detail })] }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+					type: "button",
+					role: "switch",
+					"aria-label": title,
+					"aria-checked": on,
+					disabled: disabled || uploading,
+					onClick: flip,
+					children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("i", {})
+				})]
+			});
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("section", {
+				className: "project-options",
+				"aria-label": t("整套 PPT 设置", "Presentation settings"),
+				children: [
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "project-options-title",
+						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", { children: t("整套 PPT 设置", "Presentation settings") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Badge, {
+							tone: "gray",
+							children: t("可选", "Optional")
+						})]
+					}),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "project-material-line",
+						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("b", { children: t("素材图片", "Reference images") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("small", { children: t("多选素材库图片，也可上传本地图片", "Select multiple saved images or upload new ones") })] }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							disabled,
+							onClick: () => setOpen(true),
+							children: value.materialIds.length ? t(`管理 ${value.materialIds.length} 张`, `Manage ${value.materialIds.length}`) : t("选择 / 上传", "Choose / upload")
+						})]
+					}),
+					value.materialIds.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+						className: "project-material-strip",
+						children: value.materialIds.map((id, k) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							title: items[id]?.name,
+							children: [items[id] ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("img", {
+								src: items[id].preview,
+								alt: ""
+							}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: k + 1 }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								type: "button",
+								disabled,
+								"aria-label": t("移除素材 ", "Remove image ") + (items[id]?.name ?? k + 1),
+								onClick: () => change({
+									...value,
+									materialIds: value.materialIds.filter((x) => x !== id)
+								}),
+								children: "×"
+							})]
+						}, id))
+					}),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "project-layout",
+						children: [
+							row(t("固定页眉", "Fixed header"), t("每页顶部预留同一高度的空白区", "Reserve the same band at the top of each slide"), value.headerEnabled, () => change({
+								...value,
+								headerEnabled: !value.headerEnabled
+							})),
+							row(t("右上角企业 Logo", "Company logo"), t("每页右上角使用上传的原图", "Place the uploaded image at the top right on each slide"), value.logoEnabled, () => change({
+								...value,
+								logoEnabled: !value.logoEnabled
+							})),
+							(value.logoEnabled || value.logoId) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+								className: "project-logo-row",
+								children: [
+									value.logoId && items[value.logoId] && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("img", {
+										src: items[value.logoId].preview,
+										alt: "Logo"
+									}),
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										disabled: disabled || uploading,
+										onClick: () => input.current?.click(),
+										children: uploading ? t("上传中…", "Uploading…") : value.logoId ? t("更换 Logo", "Replace logo") : t("上传 Logo", "Upload logo")
+									}),
+									value.logoId && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "ghost",
+										disabled: disabled || uploading,
+										onClick: () => change({
+											...value,
+											logoId: null,
+											logoEnabled: false
+										}),
+										children: t("移除", "Remove")
+									})
+								]
+							}),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+								type: "file",
+								hidden: true,
+								ref: input,
+								accept,
+								onChange: (e) => {
+									const file = e.target.files?.[0];
+									e.target.value = "";
+									if (file) logo(file);
+								}
+							}),
+							fault && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+								className: "project-error",
+								role: "alert",
+								children: fault
+							}),
+							value.logoEnabled && !value.logoId && !uploading && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+								className: "project-error",
+								children: t("请上传 Logo，或关闭此选项。", "Upload a logo or turn off this option.")
+							}),
+							legacy && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+								className: "project-legacy",
+								children: t("此项目有旧素材方案。出稿前修改本区任一选项，将改用新的项目设置；原有素材不会删除。", "This project has legacy materials. Changing these settings opts in to the new layout without deleting old assets.")
+							})
+						]
+					}),
+					open && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(MaterialPicker, {
+						action,
+						t,
+						onBusy,
+						current: value.materialIds,
+						cached: items,
+						put: remember,
+						close: () => setOpen(false),
+						apply: (materialIds) => {
+							change({
+								...current.current,
+								materialIds
+							});
+							setOpen(false);
+						}
+					})
+				]
+			});
+		}
 		// src/client/OutlineEditor.tsx
 		function initialDraft(props) {
 			const w = props.deck.workflow;
@@ -8758,7 +8627,7 @@ html, body {
 					key: String(i + 1),
 					page
 				})),
-				brand: w.brand,
+				presentation: w.presentation,
 				sample: String(w.samplePage ?? Math.min(2, w.outline.length)),
 				count: w.candidateCount ?? 2
 			};
@@ -8780,18 +8649,21 @@ html, body {
 			});
 			const [selected, select] = (0, react.useState)(draft.sample);
 			const [busy, setBusy] = (0, react.useState)(false);
+			const [uploading, setUploading] = (0, react.useState)(false);
+			const submitting = (0, react.useRef)(false);
 			const [sent, setSent] = (0, react.useState)(false);
 			const [fault, setFault] = (0, react.useState)("");
 			const drag = (0, react.useRef)("");
 			const revision = (0, react.useRef)(w.outlineRevision);
+			const previousRevision = (0, react.useRef)();
 			const original = (0, react.useRef)(initialDraft(props));
-			const { rows, brand, count, sample } = draft;
+			const { rows, presentation, count, sample } = draft;
 			const index = Math.max(0, rows.findIndex((r) => r.key === selected));
 			const row = rows[index];
 			const samplePage = Math.max(1, rows.findIndex((r) => r.key === sample) + 1);
-			const dirty = JSON.stringify(rows.map((r) => r.page)) !== JSON.stringify(original.current.rows.map((r) => r.page)) || brand?.id !== original.current.brand?.id;
-			const valid = rows.every((r) => r.page.title.trim() && r.page.content.trim());
-			const freeze = busy || locked || sent;
+			const dirty = JSON.stringify(rows.map((r) => r.page)) !== JSON.stringify(original.current.rows.map((r) => r.page)) || JSON.stringify(presentation) !== JSON.stringify(original.current.presentation);
+			const valid = rows.every((r) => r.page.title.trim() && r.page.content.trim()) && (!presentation?.logoEnabled || Boolean(presentation.logoId));
+			const freeze = busy || locked || sent || uploading;
 			(0, react.useEffect)(() => {
 				if (locked || sent || revision.current !== w.outlineRevision) return;
 				try {
@@ -8826,7 +8698,8 @@ html, body {
 				});
 			}
 			async function submit(approve) {
-				if (busy || !valid || locked || sent && !approve) return;
+				if (submitting.current || freeze || !valid) return;
+				submitting.current = true;
 				setBusy(true);
 				setFault("");
 				try {
@@ -8835,23 +8708,25 @@ html, body {
 							kind: "outline",
 							revision: revision.current,
 							pages: rows.map((r) => r.page),
-							brandId: brand?.id ?? null
+							presentation
 						});
 						if (!result.revision) throw new Error(t("大纲保存失败", "Could not save outline"));
+						if (revision.current !== result.revision) previousRevision.current = revision.current;
 						revision.current = result.revision;
 						original.current = draft;
 					}
 					if (approve) {
-						const accepted = await request(t(`我确认大纲版本 ${revision.current}，用第 ${samplePage} 页生成 ${count} 张设计稿，完成后停下让我选。`, `Approve outline ${revision.current}. Generate ${count} design samples for page ${samplePage}, then stop for review.`));
-						setSent(accepted);
+						if (!await request(t(`我确认大纲版本 ${revision.current}，用第 ${samplePage} 页生成 ${count} 张设计稿，完成后停下让我选。`, `Approve outline ${revision.current}. Generate ${count} design samples for page ${samplePage}, then stop for review.`), false, void 0, true)) throw new Error(t("未提交确认。请检查当前会话，然后在这里重试。", "Approval was not submitted. Check the active conversation and retry here."));
+						setSent(true);
 					}
 				} catch (e) {
 					setFault(String(e));
 				} finally {
+					submitting.current = false;
 					setBusy(false);
 				}
 			}
-			const stale = !locked && revision.current !== w.outlineRevision && !busy;
+			const stale = !locked && revision.current !== w.outlineRevision && previousRevision.current !== w.outlineRevision && !busy;
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
 				/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("main", { children: [
 					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Intro, {
@@ -8865,7 +8740,7 @@ html, body {
 						})
 					}),
 					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-						className: "work",
+						className: "work outline-work",
 						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Panel, {
 							title: t("幻灯片顺序", "Slide order"),
 							meta: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Badge, {
@@ -8891,6 +8766,7 @@ html, body {
 										drag.current = "";
 									},
 									onDrop: (e) => {
+										if (!drag.current) return;
 										e.preventDefault();
 										move(rows.findIndex((a) => a.key === drag.current), i);
 										drag.current = "";
@@ -8935,130 +8811,103 @@ html, body {
 							})]
 						}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("section", {
 							className: "panel",
-							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-								className: "phead",
-								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-									className: "group",
-									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Badge, { children: [
-										t("第", "Slide"),
-										" ",
-										folio(index + 1),
-										" ",
-										t("页", "")
-									] }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", { children: t("页面内容", "Slide content") })]
-								}), !locked && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-									className: "ghost",
-									disabled: freeze || rows.length === 1,
-									onClick: () => {
-										const next = rows.filter((r) => r.key !== row.key);
-										const key = next[Math.min(index, next.length - 1)].key;
-										setDraft({
-											...draft,
-											rows: next,
-											sample: sample === row.key ? key : sample
-										});
-										select(key);
-									},
-									children: t("删除此页", "Delete slide")
-								})]
-							}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("fieldset", {
-								className: "form",
-								disabled: freeze,
-								children: [
-									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
-										className: "field",
-										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: t("页面标题", "Title") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
-											value: row.page.title,
-											maxLength: 4e3,
-											onChange: (e) => field("title", e.target.value)
-										})]
-									}),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
-										className: "field",
-										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: t("这页要讲什么", "Main takeaway") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
-											value: row.page.takeaway ?? "",
-											maxLength: 4e3,
-											onChange: (e) => field("takeaway", e.target.value)
-										})]
-									}),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
-										className: "field",
-										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: t("内容要点", "Key points") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("textarea", {
-											rows: 4,
-											value: row.page.content,
-											maxLength: 4e3,
-											onChange: (e) => field("content", e.target.value)
-										})]
-									}),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-										className: "kit-selection",
-										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: t("本次 PPT 素材", "Materials for this deck") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-											type: "button",
-											disabled: freeze,
-											onClick: props.openBrands,
-											children: brand?.name || t("选择素材方案", "Choose material kit")
-										})]
-									}),
-									/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-										className: "settingsBand",
-										children: [
-											/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", { children: [
-												t("样稿页", "Sample slide"),
-												" ",
-												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("select", {
-													value: sample,
-													onChange: (e) => setDraft({
-														...draft,
-														sample: e.target.value
-													}),
-													children: rows.map((r, i) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("option", {
-														value: r.key,
-														children: [
-															folio(i + 1),
-															" · ",
-															r.page.title
-														]
-													}, r.key))
-												})
-											] }),
-											/* @__PURE__ */ (0, react_jsx_runtime.jsx)("label", { children: t("设计稿数量", "Designs") }),
-											/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-												className: "seg",
-												children: [
-													1,
-													2,
-													3
-												].map((n) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-													"aria-pressed": count === n,
-													className: count === n ? "active" : "",
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+									className: "phead",
+									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+										className: "group",
+										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Badge, { children: [
+											t("第", "Slide"),
+											" ",
+											folio(index + 1),
+											" ",
+											t("页", "")
+										] }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", { children: t("页面内容", "Slide content") })]
+									}), !locked && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										className: "ghost",
+										disabled: freeze || rows.length === 1,
+										onClick: () => {
+											const next = rows.filter((r) => r.key !== row.key);
+											const key = next[Math.min(index, next.length - 1)].key;
+											setDraft({
+												...draft,
+												rows: next,
+												sample: sample === row.key ? key : sample
+											});
+											select(key);
+										},
+										children: t("删除此页", "Delete slide")
+									})]
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("fieldset", {
+									className: "form",
+									disabled: freeze,
+									children: [
+										/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+											className: "field",
+											children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: t("页面标题", "Title") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+												value: row.page.title,
+												maxLength: 4e3,
+												onChange: (e) => field("title", e.target.value)
+											})]
+										}),
+										/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+											className: "field",
+											children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: t("这页要讲什么", "Main takeaway") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+												value: row.page.takeaway ?? "",
+												maxLength: 4e3,
+												onChange: (e) => field("takeaway", e.target.value)
+											})]
+										}),
+										/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+											className: "field",
+											children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: t("内容要点", "Key points") }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("textarea", {
+												rows: 4,
+												value: row.page.content,
+												maxLength: 4e3,
+												onChange: (e) => field("content", e.target.value)
+											})]
+										}),
+										!locked && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+											className: "move-actions",
+											children: [
+												/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+													disabled: !index,
+													onClick: () => move(index, index - 1),
+													children: ["↑ ", t("上移", "Up")]
+												}),
+												/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+													disabled: index === rows.length - 1,
+													onClick: () => move(index, index + 1),
+													children: ["↓ ", t("下移", "Down")]
+												}),
+												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+													className: row.key === sample ? "sample-chosen" : "",
+													"aria-pressed": row.key === sample,
 													onClick: () => setDraft({
 														...draft,
-														count: n
+														sample: row.key
 													}),
-													children: n
-												}, n))
-											})
-										]
-									}),
-									!locked && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-										className: "move-actions",
-										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-											disabled: !index,
-											onClick: () => move(index, index - 1),
-											children: ["↑ ", t("上移", "Up")]
-										}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-											disabled: index === rows.length - 1,
-											onClick: () => move(index, index + 1),
-											children: ["↓ ", t("下移", "Down")]
-										})]
-									})
-								]
-							})]
+													children: row.key === sample ? t("✓ 当前样稿页", "✓ Sample slide") : t("设为样稿页", "Set as sample slide")
+												})
+											]
+										})
+									]
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)(ProjectMaterials, {
+									action,
+									t,
+									value: presentation ?? emptyLayout(),
+									disabled: freeze,
+									onBusy: setUploading,
+									change: (v) => setDraft((old) => ({
+										...old,
+										presentation: v
+									})),
+									legacy: Boolean(w.brand && !presentation)
+								})
+							]
 						})]
-					}),
-					fault && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
-						role: "alert",
-						children: fault
 					}),
 					stale && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", {
 						role: "alert",
@@ -9069,6 +8918,7 @@ html, body {
 								onClick: () => {
 									const next = initialDraft(props);
 									original.current = next;
+									previousRevision.current = void 0;
 									revision.current = w.outlineRevision;
 									setDraft(next);
 									select(next.sample);
@@ -9079,33 +8929,49 @@ html, body {
 						]
 					})
 				] }),
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Footer, {
-					status: locked ? t("大纲已确认", "Outline approved") : sent ? t("已提交设计稿请求", "Designs requested") : dirty ? t("大纲有修改", "Draft changes") : t("大纲已保存", "Outline saved"),
-					hint: t("确认后才生成设计稿。", "Design generation starts after approval."),
-					children: !locked && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [dirty && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-						disabled: freeze || !valid || stale,
-						onClick: () => void submit(false),
-						children: t("保存大纲", "Save outline")
-					}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-						className: "primary",
-						disabled: busy || !valid || stale,
-						onClick: () => void submit(true),
-						children: [sent ? t("重新请求设计稿", "Retry design request") : t(`确认大纲，生成 ${count} 张设计稿`, `Approve and generate ${count} designs`), " →"]
-					})] })
+				fault && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+					className: "project-action-error",
+					role: "alert",
+					children: fault
 				}),
-				props.brands && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(MaterialLibrary, {
-					t,
-					ratio: w.ratio,
-					action,
-					current: brand,
-					close: props.closeBrands,
-					choose: !freeze ? (b) => {
-						setDraft({
-							...draft,
-							brand: b
-						});
-						props.closeBrands();
-					} : void 0
+				/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Footer, {
+					status: locked ? t("大纲已确认", "Outline approved") : sent ? t("已确认 · 等待生成设计稿", "Approved · Waiting for designs") : busy ? t("正在提交…", "Submitting…") : dirty ? t("大纲有修改", "Draft changes") : t("大纲已保存", "Outline saved"),
+					hint: t(`第 ${folio(samplePage)} 页为样稿 · 确认后才生成`, `Sample: slide ${folio(samplePage)} · Generate after approval`),
+					children: !locked && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
+						/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							className: "outline-sample",
+							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: t(`样稿 ${folio(samplePage)}`, `Sample ${folio(samplePage)}`) }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+								className: "seg",
+								"aria-label": t("设计稿数量", "Design count"),
+								children: [
+									1,
+									2,
+									3
+								].map((n) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+									disabled: freeze,
+									"aria-label": t(`${n} 张设计稿`, `${n} designs`),
+									"aria-pressed": count === n,
+									className: count === n ? "active" : "",
+									onClick: () => setDraft({
+										...draft,
+										count: n
+									}),
+									children: n
+								}, n))
+							})]
+						}),
+						dirty && !sent && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							disabled: freeze || !valid || stale,
+							onClick: () => void submit(false),
+							children: t("保存", "Save")
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							className: "primary",
+							disabled: freeze || !valid || stale,
+							onClick: () => void submit(true),
+							children: sent ? t("✓ 已确认", "✓ Approved") : busy ? t("正在提交…", "Submitting…") : fault ? t("重试确认", "Retry approval") : t(`确认大纲，生成 ${count} 稿`, `Approve and generate ${count}`)
+						})
+					] })
 				})
 			] });
 		}
@@ -10032,6 +9898,8 @@ html, body {
 			const [object, setObject] = (0, react.useState)(-1);
 			const [inspection, setInspection] = (0, react.useState)();
 			const [sending, setSending] = (0, react.useState)(false);
+			const [conversionError, setConversionError] = (0, react.useState)("");
+			const convertLock = (0, react.useRef)(false);
 			const [sent, setSent] = (0, react.useState)("");
 			const [attempt, retry] = (0, react.useState)(0);
 			const revision = w.deckRevision ?? 1;
@@ -10101,12 +9969,18 @@ html, body {
 			const updated = !!changed?.includes(page);
 			const pending = sent === fileKey;
 			const convert = async (number) => {
-				if (sending || pending) return;
+				if (convertLock.current || sending || pending) return;
+				convertLock.current = true;
 				setSending(true);
+				setConversionError("");
 				try {
 					const msg = w.stage === "converting" ? t("继续当前可编辑转换，从已有进度继续。", "Resume the existing editable conversion.") : t("我确认图片成稿。使用 ", "I approve the image deck. Run ") + (number ? "approve-images --number " + number : "approve-images") + t("，执行 editable-prepare，仅重建计划中的页面，最后 editable-finalize 并尝试生成可编辑预览。保留原有其他页及纯图版。", ", then editable-prepare. Rebuild only planned slides, finalize and render the editable preview. Keep untouched slides and image PPTX.");
-					if (await request(msg)) setSent(fileKey);
+					if (!await request(msg, false, void 0, true)) throw new Error(t("未提交转换请求，请检查当前会话后重试。", "The conversion request was not submitted. Check the conversation and retry."));
+					setSent(fileKey);
+				} catch (e) {
+					setConversionError(String(e));
 				} finally {
+					convertLock.current = false;
 					setSending(false);
 				}
 			};
@@ -10171,7 +10045,7 @@ html, body {
 						]
 					})
 				}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-					className: "work",
+					className: "work slide-review-work",
 					children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Panel, {
 						title: native ? t("页面状态", "Page status") : t("成稿页面", "Slides"),
 						meta: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Badge, {
@@ -10341,17 +10215,30 @@ html, body {
 						]
 					})]
 				})] }),
+				conversionError && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+					className: "project-action-error",
+					role: "alert",
+					children: conversionError
+				}),
 				/* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Footer, {
-					status: pending ? t("转换请求已发送", "Conversion requested") : w.stage === "converting" ? t("正在转换可编辑版", "Converting editable deck") : native ? hasBase ? changed?.length ? t("有页面待更新", "Changes pending") : t("检查可编辑文件", "Review editable file") : t("可编辑转换为可选步骤", "Editable conversion is optional") : w.imagePptxRelPath ? t("纯图版已生成", "Image PPTX ready") : t("成稿生成中", "Producing slides"),
+					status: sending ? t("正在提交转换…", "Submitting conversion…") : pending ? t("转换请求已发送", "Conversion requested") : w.stage === "converting" ? t("正在转换可编辑版", "Converting editable deck") : native ? hasBase ? changed?.length ? t("有页面待更新", "Changes pending") : t("检查可编辑文件", "Review editable file") : t("可编辑转换为可选步骤", "Editable conversion is optional") : w.imagePptxRelPath ? t("纯图版已生成", "Image PPTX ready") : t("成稿生成中", "Producing slides"),
 					hint: !native && !w.imagePptxRelPath ? w.produced + " / " + total + t(" 页已生成", " slides ready") : native ? t("可在面板内编辑，保存后下载新版 PPTX。", "Edit here, save changes and download the updated PPTX.") : t("满意后可直接下载纯图版。", "Download the image deck when ready."),
-					children: [!native && w.imagePptxRelPath && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-						onClick: () => open(w.imagePptxRelPath),
-						children: t("下载纯图 PPTX", "Download image PPTX")
-					}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-						className: "primary",
-						onClick: props.enterEditable,
-						children: [t("可编辑版", "Editable version"), " →"]
-					})] }), native && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [download && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+					children: [!native && w.imagePptxRelPath && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							onClick: () => open(w.imagePptxRelPath),
+							children: t("下载纯图 PPTX", "Download image PPTX")
+						}),
+						w.stage === "image_ready" && !hasBase && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							className: "primary",
+							disabled: blocked,
+							onClick: () => void convert(),
+							children: sending ? t("正在提交…", "Submitting…") : pending ? t("已请求转换", "Conversion requested") : conversionError ? t("重试转换", "Retry conversion") : t("生成可编辑版", "Generate editable version")
+						}),
+						hasBase && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							onClick: props.enterEditable,
+							children: t("查看可编辑版", "View editable version")
+						})
+					] }), native && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [download && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 						className: "primary",
 						onClick: () => open(download),
 						children: t("下载可编辑 PPTX", "Download editable PPTX")
@@ -10437,7 +10324,7 @@ html, body {
 								className: "os-btn-surface os-btn-sm",
 								disabled,
 								onClick: () => setMode(mode === "edit" ? null : "edit"),
-								children: zh ? "修改这稿" : "Revise design"
+								children: zh ? `修改 ${String(n).padStart(2, "0")} 稿` : `Revise design ${n}`
 							}),
 							history.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 								type: "button",
@@ -10492,10 +10379,36 @@ html, body {
 			const { deck, t, request, face, workspaceRoot, locale, busy } = props;
 			const w = deck.workflow;
 			const [choice, setChoice] = (0, react.useState)(w.selected ?? 1);
-			const [compare, setCompare] = (0, react.useState)(false);
+			const [compare, setCompare] = (0, react.useState)(true);
+			const [submitting, setSubmitting] = (0, react.useState)(false);
+			const [approved, setApproved] = (0, react.useState)("");
+			const [fault, setFault] = (0, react.useState)("");
+			const lock = (0, react.useRef)(false);
 			const [zoom, setZoom] = (0, react.useState)(false);
 			const candidate = w.candidates.find((c) => c.number === choice) ?? w.candidates[0];
-			const canChoose = w.stage === "style_review" && !busy;
+			const sent = approved === w.reviewId + ":" + candidate?.sha256;
+			const canChoose = w.stage === "style_review" && !busy && !submitting && !sent;
+			async function approve() {
+				if (!candidate || !canChoose || lock.current) return;
+				lock.current = true;
+				setSubmitting(true);
+				setFault("");
+				try {
+					if (!await request(t("采用设计稿 ", "Approve design ") + candidate.number + " (" + candidate.sha256 + ") " + t("以它为参考生成其余页面，先导出纯图 PPTX。", "Produce the image PPTX using this reference."), true, candidate.number, true)) throw new Error(t("未提交选稿。请检查当前会话，然后在这里重试。", "The design was not approved. Check the active conversation and retry here."));
+					setApproved(w.reviewId + ":" + candidate.sha256);
+				} catch (e) {
+					setFault(String(e));
+				} finally {
+					lock.current = false;
+					setSubmitting(false);
+				}
+			}
+			const pick = (n) => {
+				if (!submitting && !busy && !sent) {
+					setChoice(n);
+					setFault("");
+				}
+			};
 			const picture = (n, thumb = false) => {
 				const file = deck.exploreSlides.find((s) => s.name === "design-" + folio(n) + ".png");
 				return file ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(ReviewImage, {
@@ -10521,13 +10434,14 @@ html, body {
 					title: t("选定设计风格", "Choose a design"),
 					hint: t("比较同一页的设计，选中喜欢的方向后再生成整套。", "Compare treatments of the same slide before producing the deck."),
 					children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+						className: "design-mode",
 						disabled: w.candidates.length < 2,
 						"aria-pressed": compare,
 						onClick: () => setCompare(!compare),
 						children: compare ? t("返回单稿", "Single view") : t("并排对比", "Compare designs")
 					})
 				}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-					className: "work",
+					className: "work draft-work " + (compare ? "is-compare" : ""),
 					children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Panel, {
 						title: t("候选设计", "Design options"),
 						meta: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Badge, {
@@ -10543,7 +10457,7 @@ html, body {
 							children: w.candidates.map((c) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
 								className: "candidate " + (candidate === c ? "active" : ""),
 								"aria-pressed": candidate === c,
-								onClick: () => setChoice(c.number),
+								onClick: () => pick(c.number),
 								children: [picture(c.number, true), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
 									className: "cmeta",
 									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", { children: t("方案 ", "Option ") + folio(c.number) }), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", { children: ["v", 1 + (c.history?.length ?? 0)] })]
@@ -10568,12 +10482,15 @@ html, body {
 								className: "stagebody " + (compare ? "compare" : ""),
 								children: compare ? w.candidates.map((c) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
 									className: "compare-item " + (c === candidate ? "active" : ""),
-									onClick: () => setChoice(c.number),
+									style: { "--draft-ratio": (w.ratio ?? "16:9").replace(":", " / ") },
+									onClick: () => pick(c.number),
 									"aria-pressed": c === candidate,
 									children: [picture(c.number), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", { children: [
 										folio(c.number),
 										" · ",
-										name(c)
+										name(c),
+										" ",
+										c === candidate && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Badge, { children: t("已选", "Selected") })
 									] })]
 								}, c.number)) : candidate ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 									className: "image-zoom",
@@ -10583,9 +10500,9 @@ html, body {
 								}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t("设计稿生成后会出现在这里。", "Designs will appear here as they are generated.") })
 							}),
 							candidate && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+								/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 									className: "stagefoot",
-									children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
 										className: "muted",
 										children: [
 											t("方案 ", "Option "),
@@ -10593,7 +10510,10 @@ html, body {
 											" · v",
 											(candidate.history?.length ?? 0) + 1
 										]
-									})
+									}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										onClick: () => setZoom(true),
+										children: t("放大当前稿", "Enlarge selected design")
+									})]
 								}),
 								candidate.style && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("details", {
 									className: "style-notes",
@@ -10614,14 +10534,19 @@ html, body {
 						]
 					})]
 				})] }),
+				fault && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+					className: "project-action-error",
+					role: "alert",
+					children: fault
+				}),
 				/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Footer, {
-					status: busy ? t("已提交，等待设计更新", "Request sent") : w.selected ? t("设计风格已确认", "Design approved") : t("确认后开始生成成稿", "Awaiting style approval"),
-					hint: t("成稿会沿用选中样稿的版式和视觉风格。", "The selected design guides the rest of the slides."),
-					children: w.stage === "style_review" && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+					status: submitting ? t("正在提交选稿…", "Submitting design…") : sent ? t("已确认 · 等待生成整套", "Approved · Waiting for slides") : busy ? t("已提交，等待设计更新", "Request sent") : w.selected ? t("设计风格已确认", "Design approved") : t("确认后开始生成成稿", "Awaiting style approval"),
+					hint: t("选中样稿页原样进入成稿。", "The approved sample is reused as-is."),
+					children: w.stage === "style_review" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 						className: "primary",
 						disabled: !canChoose || !candidate,
-						onClick: () => candidate && void request(t("采用设计稿 ", "Approve design ") + candidate.number + " (" + candidate.sha256 + ") " + t("以它为参考生成其余页面，先导出纯图 PPTX。", "Produce the image PPTX using this reference."), true, candidate.number),
-						children: [t("采用设计稿，生成成稿", "Use design and produce slides"), " →"]
+						onClick: () => void approve(),
+						children: sent ? t("✓ 已确认", "✓ Approved") : submitting ? t("正在提交…", "Submitting…") : fault ? t("重试选稿", "Retry approval") : t(`采用 ${folio(candidate?.number ?? 1)} 稿，生成成稿`, `Use design ${folio(candidate?.number ?? 1)} and generate`)
 					})
 				}),
 				zoom && candidate && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Modal, {
@@ -10668,22 +10593,15 @@ html, body {
 							]
 						}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 							className: "barRight",
-							children: [
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-									onClick: () => setModal("brands"),
-									children: t("PPT 素材库", "PPT materials")
-								}),
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-									onClick: () => setModal("settings"),
-									children: t("生图设置", "Image settings")
-								}),
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-									className: "refresh",
-									onClick: props.refresh,
-									"aria-label": t("刷新工作区", "Refresh workspace"),
-									children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(RefreshIcon, {})
-								})
-							]
+							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								onClick: () => setModal("settings"),
+								children: t("生图设置", "Image settings")
+							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								className: "refresh",
+								onClick: props.refresh,
+								"aria-label": t("刷新工作区", "Refresh workspace"),
+								children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(RefreshIcon, {})
+							})]
 						})]
 					}),
 					(props.decks.length > 1 || props.legacy) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
@@ -10719,24 +10637,12 @@ html, body {
 							}, n);
 						})
 					}),
-					step === 1 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OutlineEditor, {
-						...props,
-						brands: modal === "brands",
-						openBrands: () => setModal("brands"),
-						closeBrands: () => setModal(null)
-					}) : step === 2 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(StudioDesign, { ...props }) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)(SlideReview, {
+					step === 1 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OutlineEditor, { ...props }) : step === 2 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(StudioDesign, { ...props }) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)(SlideReview, {
 						...props,
 						step: step === 3 ? 3 : 4,
 						page: Math.max(1, Math.min(page, w.outline.length)),
 						onPage: selectPage,
 						enterEditable: () => setStep(4)
-					}),
-					modal === "brands" && step !== 1 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(MaterialLibrary, {
-						action: props.action,
-						t,
-						ratio: w.ratio,
-						current: w.brand,
-						close: () => setModal(null)
 					}),
 					modal === "settings" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Modal, {
 						wide: true,
@@ -11523,7 +11429,6 @@ html, body {
 		*/
 		function OilSlideTab({ face, locale, remoteReadyTick, previewSignal, sessionId, workspaceRoot, onBindRefresh, onOpenResource }) {
 			const [legacyId, setLegacyId] = (0, react.useState)("");
-			const [materialsOpen, setMaterialsOpen] = (0, react.useState)(false);
 			const [settingsOpen, setSettingsOpen] = (0, react.useState)(false);
 			const [resolvedWorkspace, setResolvedWorkspace] = (0, react.useState)(null);
 			const [brand, setBrand] = (0, react.useState)({
@@ -11825,7 +11730,7 @@ html, body {
 				activeDeck?.workflow?.stage,
 				refreshDecks
 			]);
-			const requestWorkflow = async (text, styleAction = false, selected) => {
+			const requestWorkflow = async (text, styleAction = false, selected, inline = false) => {
 				if (!activeDeck?.workflow) return false;
 				if (styleAction) {
 					if (sendingReview.current === reviewKey || reviewBusy) return false;
@@ -11837,32 +11742,31 @@ html, body {
 				}
 				const zh = locale === "zh";
 				const suffix = zh ? "工作区项目路径（JSON）：" : "Workspace deck path (JSON): ";
+				const fail = (zhText, enText) => {
+					if (styleAction) setSentReview(null);
+					const message = zh ? zhText : enText;
+					if (inline) throw new Error(message);
+					showToast(message);
+					return false;
+				};
+				let mode;
 				try {
-					const mode = await face.requestWorkflow?.(sessionId, `${text}\n\n${suffix}${JSON.stringify(activeDeck.relPath)}`, styleAction ? {
+					mode = await face.requestWorkflow?.(sessionId, `${text}\n\n${suffix}${JSON.stringify(activeDeck.relPath)}`, styleAction ? {
 						reviewId: activeDeck.workflow.reviewId,
 						selected,
 						candidates: activeDeck.workflow.candidates.map((c) => c.number),
 						legacySingleDeck: decks.length === 1
-					} : activeDeck.workflow.stage === "outline_review" && activeDeck.workflow.outlineQuestionId ? { outlineId: activeDeck.workflow.outlineQuestionId } : void 0);
-					if (mode === "blocked") {
-						if (styleAction) setSentReview(null);
-						showToast(zh ? "当前对话正在等待另一项确认，请先处理左侧问题。" : "Resolve the active chat question before continuing.");
-						return false;
-					}
-					if (mode === "answered") {
-						showToast(zh ? "已回答当前选择题" : "Answered in this conversation");
-						return true;
-					}
-					showToast(zh ? mode === "requested" ? "已在当前对话请求，请查看对话进度" : mode === "clipboard" ? "已复制请求，未覆盖草稿；请在当前对话粘贴发送" : "请在当前对话里发送确认" : mode === "requested" ? "Requested in this chat. Follow the progress there." : mode === "clipboard" ? "Copied without replacing your draft. Paste and send in this chat." : "Confirm in this chat to continue.");
-					if (mode !== "requested" && styleAction) setSentReview(null);
-					return mode === "requested";
+					} : activeDeck.workflow.stage === "outline_review" && activeDeck.workflow.outlineQuestionId ? { outlineId: activeDeck.workflow.outlineQuestionId } : void 0) ?? "none";
 				} catch {
-					showToast(zh ? "未能确认请求状态，请先检查当前对话" : "Request status unknown. Check the active chat.");
-					if (styleAction) setSentReview(null);
-					return false;
+					return fail("未能提交确认。可刷新工作区后重试。", "Could not submit approval. Refresh the workspace and retry.");
 				} finally {
 					if (sendingReview.current === reviewKey) sendingReview.current = null;
 				}
+				if (mode === "blocked") return fail("当前会话有另一项待确认请求，尚未提交这一步。", "A different question is pending; this step was not submitted.");
+				if (mode === "clipboard") return fail("请求未提交，已复制。为避免覆盖输入框草稿，没有自动发送。", "Not submitted. The request was copied without replacing your chat draft.");
+				if (mode === "none") return fail("未连接到可提交的会话，刷新后可重试。", "No eligible conversation. Refresh and retry.");
+				if (!inline) showToast(zh ? "已在当前会话提交" : "Submitted in the active conversation.");
+				return true;
 			};
 			const exportPptxLabel = compiling ? tUi(locale, "exportingPptx") : activeDeck?.pptxRelPath !== null && !activeDeck?.pptxStale ? tUi(locale, "openPptx") : tUi(locale, "exportPptx");
 			const compareLabel = compareDraft ? tUi(locale, "exitCompare") : tUi(locale, "compareDraft");
@@ -11923,35 +11827,18 @@ html, body {
 				"data-testid": "oil-slide-root",
 				"data-workspace-root": resolvedWorkspace ?? "",
 				children: [
-					materialsOpen && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-						className: "os4 kit-host",
-						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(MaterialLibrary, {
-							action: reviewAction,
-							t: (zh, en) => locale === "zh" ? zh : en,
-							close: () => setMaterialsOpen(false)
-						})
-					}),
 					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 						className: "os-channel-tools",
-						children: [
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-								type: "button",
-								className: "os-btn-surface os-btn-sm",
-								onClick: () => setMaterialsOpen(true),
-								children: locale === "zh" ? "PPT 素材库" : "PPT materials"
-							}),
-							activeDeck?.workflow && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-								className: "os-btn-surface os-btn-sm",
-								onClick: () => setLegacyId(""),
-								children: locale === "zh" ? "返回四步工作区" : "Return to workflow"
-							}),
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-								type: "button",
-								className: "os-btn-surface os-btn-sm",
-								onClick: () => setSettingsOpen(true),
-								children: locale === "zh" ? "生图设置" : "Image settings"
-							})
-						]
+						children: [activeDeck?.workflow && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							className: "os-btn-surface os-btn-sm",
+							onClick: () => setLegacyId(""),
+							children: locale === "zh" ? "返回四步工作区" : "Return to workflow"
+						}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: "os-btn-surface os-btn-sm",
+							onClick: () => setSettingsOpen(true),
+							children: locale === "zh" ? "生图设置" : "Image settings"
+						})]
 					}),
 					hasDeck && activeDeck !== null && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 						className: "os-toolbar",
@@ -12177,7 +12064,7 @@ html, body {
 			for (const tag of document.querySelectorAll(`style[data-plugin="${PLUGIN_ATTR}"]`)) tag.remove();
 		}
 		// \0dsh-oil-slide-css:src/client/styles.css.mjs
-		registerPluginCss("dsh-oil-slide/styles.css", "/* Oil Slide sidebar — strictly aligned with DESIGN.md (4 surfaces / 2 hairlines / 3 inks / 1 cobalt) */\n.os-workspace {\n  /* 4 neutral surfaces */\n  --os-paper: #f7f8fa;\n  --os-surface: #ffffff;\n  --os-well: #eef1f5;\n  --os-hover: #e5e9f0;\n\n  /* 2 hairlines */\n  --os-line: #e5e8ee;\n  --os-line-strong: #d1d6df;\n\n  /* 3 inks */\n  --os-ink: #14171f;\n  --os-ink-2: #545b69;\n  --os-ink-3: #858d9d;\n\n  /* 1 exclusive brand cobalt */\n  --os-brand: #3a83ef;\n  --os-brand-hover: #2f76e2;\n  --os-brand-active: #2668cf;\n  --os-brand-soft: #edf4ff;\n  --os-brand-tag-ink: #1f5fbf;\n\n  /* Shadows matching Studio globals.css */\n  --os-shadow-btn: 0 1px 1.5px rgba(20, 23, 31, 0.04);\n  --os-shadow-card:\n    0 0 0 1px rgba(20, 23, 31, 0.06),\n    0 1px 2px rgba(20, 23, 31, 0.03),\n    0 6px 20px rgba(20, 23, 31, 0.04);\n  --os-shadow-raised:\n    0 0 0 1px rgba(20, 23, 31, 0.07),\n    0 4px 16px rgba(20, 23, 31, 0.06);\n  --os-shadow-overlay:\n    0 0 0 1px rgba(20, 23, 31, 0.08),\n    0 18px 48px rgba(15, 23, 42, 0.14);\n\n  --os-ease: cubic-bezier(0.22, 1, 0.36, 1);\n  --os-serif: \"Instrument Serif\", \"Songti SC\", \"STSong\", \"Noto Serif SC\", Georgia, serif;\n  --os-sans: \"Inter\", -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif;\n  --os-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n\n  box-sizing: border-box;\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  height: 100%;\n  width: 100%;\n  min-height: 0;\n  min-width: 0;\n  background: var(--os-paper);\n  color: var(--os-ink);\n  font-family: var(--os-sans);\n  font-size: 13px;\n  line-height: 1.5;\n  overflow: hidden;\n  -webkit-font-smoothing: antialiased;\n  container-type: inline-size;\n}\n\n.os-error-stage {\n  align-items: center;\n  justify-content: center;\n  padding: 24px;\n}\n\n.os-error-card {\n  max-width: 360px;\n  width: 100%;\n  padding: 20px;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  box-shadow: var(--os-shadow-card);\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 10px;\n}\n\n.os-error-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 600;\n  color: var(--os-ink);\n}\n\n.os-error-detail {\n  margin: 0;\n  font-family: var(--os-mono);\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--os-ink-2);\n  word-break: break-word;\n}\n\n.os-workspace *,\n.os-workspace *::before,\n.os-workspace *::after {\n  box-sizing: border-box;\n}\n\n.os-workspace button:focus-visible,\n.os-workspace [role=\"button\"]:focus-visible {\n  outline: 2px solid var(--os-brand);\n  outline-offset: 2px;\n}\n\n.os-icon-brand {\n  color: var(--os-brand);\n}\n\n/* ── Unified Studio Button Primitives (matches globals.css) ── */\n.os-btn-sm {\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 8px;\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 1;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n.os-icon-btn {\n  appearance: none;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border-radius: 8px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex: none;\n}\n\n/* Primary CTA (#3A83EF solid cobalt — sole primary button per viewport) */\n.os-btn-primary {\n  appearance: none;\n  border: 0;\n  background: var(--os-brand);\n  color: var(--os-surface);\n  padding: 0 12px;\n  box-shadow:\n    inset 0 1px 0 rgba(255, 255, 255, 0.16),\n    0 1px 2px rgba(20, 56, 128, 0.16);\n  transition:\n    background-color 150ms var(--os-ease),\n    box-shadow 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-primary:hover:not(:disabled) {\n  background: var(--os-brand-hover);\n}\n\n.os-btn-primary:active:not(:disabled) {\n  background: var(--os-brand-active);\n  transform: scale(0.985);\n}\n\n.os-btn-primary:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n/* Secondary flat white surface button */\n.os-btn-surface {\n  appearance: none;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink);\n  box-shadow: var(--os-shadow-btn);\n  transition:\n    background-color 150ms var(--os-ease),\n    border-color 150ms var(--os-ease),\n    color 140ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-surface:hover:not(:disabled) {\n  background: var(--os-paper);\n  border-color: var(--os-line-strong);\n}\n\n.os-btn-surface:active:not(:disabled) {\n  background: var(--os-well);\n  transform: scale(0.985);\n}\n\n.os-btn-surface:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n/* Tertiary / ghost button */\n.os-btn-ghost {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--os-ink-2);\n  transition:\n    background-color 150ms var(--os-ease),\n    color 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-ghost:hover:not(:disabled) {\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-btn-ghost:active:not(:disabled) {\n  transform: scale(0.985);\n}\n\n.os-btn-ghost:disabled {\n  opacity: 0.25;\n  cursor: default;\n}\n\n/* Borderless soft cobalt toggle active button (matches Studio .oil-btn-active) */\n.os-btn-active {\n  appearance: none;\n  border: 1px solid transparent;\n  background: var(--os-brand-soft);\n  color: #1f5fbf;\n  transition:\n    background-color 140ms var(--os-ease),\n    color 140ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-active:hover:not(:disabled) {\n  background: #dfecff;\n  color: #1851a8;\n}\n\n.os-btn-active:active:not(:disabled) {\n  background: #d3e4ff;\n  transform: scale(0.985);\n}\n\n.os-pill-well {\n  border-radius: 999px;\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-pill-well:hover:not(:disabled) {\n  background: var(--os-hover);\n  color: var(--os-ink);\n}\n\n/* ── Single Internal Toolbar (48px, transparent over --os-paper) ── */\n.os-toolbar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  height: 48px;\n  padding: 4px 14px 0;\n  background: transparent;\n  flex: none;\n  z-index: 20;\n  min-width: 0;\n}\n\n.os-toolbar-right {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  flex-shrink: 1;\n}\n\n/* SegmentedControl (matches Studio SegmentedControl.tsx: borderless bg-well + 2px pad + 6px inner radius) */\n.os-segmented {\n  display: inline-grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  min-height: 32px;\n  padding: 2px;\n  border-radius: 8px;\n  background: var(--os-well);\n  user-select: none;\n  flex: none;\n}\n\n.os-seg-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--os-ink-2);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 500;\n  line-height: 1;\n  min-height: 28px;\n  padding: 0 12px;\n  border-radius: 6px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  white-space: nowrap;\n  cursor: pointer;\n  transition: color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;\n}\n\n.os-seg-btn:hover:not(:disabled) {\n  color: var(--os-ink);\n}\n\n.os-seg-btn:disabled {\n  opacity: 0.4;\n  cursor: default;\n}\n\n.os-seg-btn[data-active=\"true\"] {\n  background: var(--os-surface);\n  color: var(--os-ink);\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-seg-badge {\n  font-family: var(--os-mono);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n}\n\n.os-tool-btn-max {\n  max-width: 148px;\n}\n\n.os-tool-btn-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Custom sleek deck menu popover */\n.os-deck-picker {\n  position: relative;\n  display: inline-flex;\n}\n\n.os-deck-menu {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  min-width: 204px;\n  max-width: 280px;\n  padding: 6px;\n  border-radius: 12px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  box-shadow: var(--os-shadow-overlay);\n  z-index: 60;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.os-deck-menu-item {\n  appearance: none;\n  border: 0;\n  width: 100%;\n  background: transparent;\n  border-radius: 8px;\n  padding: 7px 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font: inherit;\n  font-size: 12px;\n  color: var(--os-ink-2);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n\n.os-deck-menu-item:hover {\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-deck-menu-item[data-selected=\"true\"] {\n  background: var(--os-brand-soft);\n  color: var(--os-brand-tag-ink);\n  font-weight: 500;\n}\n\n.os-deck-menu-name {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.os-deck-menu-meta {\n  font-family: var(--os-mono);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n  flex: none;\n}\n\n.os-deck-menu-item[data-selected=\"true\"] .os-deck-menu-meta {\n  color: var(--os-brand-tag-ink);\n  opacity: 0.78;\n}\n\n@container (max-width: 720px) {\n  .os-toolbar {\n    padding: 4px 12px 0;\n  }\n  .os-seg-btn {\n    padding: 0 9px;\n    gap: 5px;\n  }\n  .os-tool-btn-max {\n    max-width: 112px;\n  }\n  .os-export-html-label {\n    display: none;\n  }\n  .os-export-html-btn {\n    width: 28px;\n    padding: 0;\n  }\n}\n\n@container (max-width: 560px) {\n  .os-seg-btn svg {\n    display: none;\n  }\n  .os-seg-btn {\n    padding: 0 8px;\n    font-size: 12px;\n  }\n  .os-tool-btn-max {\n    max-width: 92px;\n  }\n}\n\n@container (max-width: 440px) {\n  .os-toolbar {\n    padding: 4px 8px 0;\n    gap: 4px;\n  }\n  .os-toolbar-right {\n    gap: 4px;\n  }\n  .os-btn-primary.os-btn-sm {\n    padding: 0 8px;\n  }\n  .os-tool-btn-max {\n    max-width: 72px;\n  }\n}\n\n/* ── Main Content Container ───────────────────────────── */\n.os-content {\n  position: relative;\n  flex: 1 1 auto;\n  min-height: 0;\n  width: 100%;\n  overflow: hidden;\n  background: transparent;\n}\n\n.os-tab-pane {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n\n/* ── Empty State: 16:9 Modern Luminous Cobalt Silk Studio Easel ── */\n.os-empty-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  height: 100%;\n  width: 100%;\n  padding: 28px 24px;\n  overflow-y: auto;\n}\n\n.os-empty-inner {\n  width: 100%;\n  max-width: 660px;\n}\n\n.os-easel {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 16 / 9;\n  overflow: hidden;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-paper);\n  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.06);\n}\n\n.os-easel-bg {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  object-position: right center;\n  opacity: 0.95;\n  user-select: none;\n  display: block;\n}\n\n.os-easel-fallback-bg {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  background:\n    radial-gradient(70% 90% at 92% 20%, rgba(58, 131, 239, 0.14) 0%, rgba(58, 131, 239, 0) 72%),\n    radial-gradient(58% 72% at 80% 88%, rgba(58, 131, 239, 0.1) 0%, rgba(58, 131, 239, 0) 68%);\n}\n\n.os-easel-veil {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(\n    96deg,\n    #ffffff 0%,\n    #f9fbfe 38%,\n    rgba(249, 251, 254, 0.68) 54%,\n    rgba(249, 251, 254, 0.06) 80%,\n    rgba(249, 251, 254, 0) 100%\n  );\n}\n\n.os-easel-chrome {\n  position: relative;\n  z-index: 10;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  height: 100%;\n  padding: 28px 32px;\n}\n\n.os-easel-top {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.os-easel-brand {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.os-easel-brand img {\n  width: 24px;\n  height: 24px;\n  display: block;\n  user-select: none;\n}\n\n.os-easel-brand-name {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: -0.01em;\n  color: rgba(20, 23, 31, 0.8);\n}\n\n.os-easel-ratio {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  letter-spacing: 0.08em;\n  color: rgba(84, 91, 105, 0.6);\n}\n\n.os-easel-copy {\n  max-width: 56%;\n}\n\n.os-easel-heading {\n  margin: 0;\n  font-family: var(--os-serif);\n  font-size: 26px;\n  font-weight: 600;\n  line-height: 1.32;\n  letter-spacing: -0.01em;\n  color: var(--os-ink);\n}\n\n.os-easel-desc {\n  margin: 10px 0 0;\n  font-size: 14px;\n  line-height: 1.7;\n  color: var(--os-ink-2);\n}\n\n.os-easel-status {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-easel-dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 999px;\n  background: rgba(58, 131, 239, 0.65);\n}\n\n.os-empty-steps {\n  margin-top: 20px;\n  padding: 0 4px;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n}\n\n.os-empty-step-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.os-empty-step-num {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-brand);\n}\n\n.os-empty-step-title {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-empty-step-desc {\n  margin: 2px 0 0;\n  font-size: 12px;\n  line-height: 1.4;\n  color: var(--os-ink-3);\n}\n\n@container (max-width: 460px) {\n  .os-easel-chrome {\n    padding: 18px 20px;\n  }\n  .os-easel-copy {\n    max-width: 68%;\n  }\n  .os-easel-heading {\n    font-size: 19px;\n  }\n  .os-easel-desc {\n    font-size: 12px;\n    margin-top: 6px;\n  }\n  .os-empty-steps {\n    grid-template-columns: 1fr;\n    gap: 10px;\n  }\n}\n\n/* ── Live HTML Canvas Stage (matches Studio HtmlCanvasEditor.tsx) ── */\n.os-canvas-root {\n  position: relative;\n  height: 100%;\n  width: 100%;\n  overflow: hidden;\n  background: transparent;\n  user-select: none;\n  outline: none;\n}\n\n.os-stage-frame {\n  position: absolute;\n  overflow: hidden;\n  border-radius: 10px;\n  background: var(--os-paper);\n  box-shadow: var(--os-shadow-card);\n  transition: box-shadow 200ms ease;\n}\n\n.os-stage-iframe {\n  position: absolute;\n  left: 50%;\n  top: 50%;\n  border: 0;\n  background: transparent;\n  transform-origin: center center;\n  transition: opacity 180ms ease;\n}\n\n.os-stage-loading {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--os-paper);\n  color: var(--os-ink-3);\n}\n\n/* ── Bottom SlideThumbStrip (matches Studio SlideThumbStrip.tsx) ── */\n.os-thumbstrip-anchor {\n  pointer-events: none;\n  position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 12px;\n  z-index: 30;\n  display: flex;\n  justify-content: center;\n  padding: 0 20px;\n}\n\n.os-thumbstrip-bar {\n  pointer-events: auto;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  max-width: 100%;\n  background: transparent;\n  border: 0;\n  padding: 0;\n  box-shadow: none;\n}\n\n.os-strip-scroll {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  overflow-x: auto;\n  padding: 2px 4px;\n  scrollbar-width: none;\n}\n\n.os-strip-scroll::-webkit-scrollbar {\n  display: none;\n}\n\n.os-thumb-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  position: relative;\n  flex: none;\n  border-radius: 12px;\n  padding: 5px;\n  cursor: pointer;\n  opacity: 0.82;\n  transition: opacity 150ms ease, background-color 150ms ease;\n}\n\n.os-thumb-btn:hover {\n  background: var(--os-well);\n  opacity: 1;\n}\n\n.os-thumb-btn[data-active=\"true\"] {\n  background: transparent;\n  opacity: 1;\n}\n\n.os-thumb-viewport {\n  position: relative;\n  overflow: hidden;\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  transition: border-color 150ms ease, box-shadow 150ms ease;\n}\n\n.os-thumb-btn:hover .os-thumb-viewport {\n  border-color: var(--os-line-strong);\n}\n\n.os-thumb-btn[data-active=\"true\"] .os-thumb-viewport {\n  border-color: transparent;\n  box-shadow: 0 0 0 2px var(--os-brand);\n}\n\n.os-thumb-iframe {\n  pointer-events: none;\n  position: absolute;\n  left: 0;\n  top: 0;\n  border: 0;\n  background: transparent;\n  transform-origin: top left;\n}\n\n.os-thumb-placeholder {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 100%;\n  height: 100%;\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n}\n\n.os-strip-divider {\n  width: 1px;\n  height: 20px;\n  background: var(--os-line);\n  margin: 0 2px;\n  flex: none;\n}\n\n.os-strip-action {\n  flex: none;\n}\n\n/* ── Reference Gallery (1:1 with Studio ReferenceGallery.tsx) ── */\n.os-gallery-scroll {\n  height: 100%;\n  width: 100%;\n  overflow-y: auto;\n  background: transparent;\n  padding: 16px 24px 28px;\n}\n\n.os-gallery-scroll::-webkit-scrollbar {\n  width: 6px;\n}\n\n.os-gallery-scroll::-webkit-scrollbar-thumb {\n  background: rgba(20, 23, 31, 0.14);\n  border-radius: 999px;\n}\n\n.os-gallery-empty {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  height: 100%;\n  padding: 0 32px;\n  text-align: center;\n}\n\n.os-gallery-empty-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-gallery-empty-desc {\n  margin: 6px 0 0;\n  max-width: 300px;\n  font-size: 12px;\n  line-height: 1.6;\n  color: var(--os-ink-3);\n}\n\n.os-gallery-inner {\n  max-width: 1040px;\n  margin: 0 auto;\n}\n\n.os-gallery-meta {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 16px;\n}\n\n.os-gallery-count {\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-gallery-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 20px;\n}\n\n@container (max-width: 540px) {\n  .os-gallery-scroll {\n    padding: 14px 14px 24px;\n  }\n  .os-gallery-grid {\n    grid-template-columns: 1fr;\n    gap: 16px;\n  }\n}\n\n.os-ref-card {\n  overflow: hidden;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  transition:\n    border-color 200ms ease,\n    transform 200ms var(--os-ease);\n}\n\n.os-ref-card:hover {\n  transform: translateY(-2px);\n  border-color: var(--os-line-strong);\n}\n\n.os-ref-media {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 16 / 9;\n  overflow: hidden;\n  background: var(--os-well);\n  cursor: zoom-in;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.os-ref-media-btn {\n  appearance: none;\n  border: 0;\n  padding: 0;\n  display: block;\n}\n\n.os-ref-media img {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n  transition: transform 300ms var(--os-ease);\n}\n\n.os-ref-card:hover .os-ref-media img {\n  transform: scale(1.018);\n}\n\n.os-ref-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 12px;\n}\n\n.os-ref-label {\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-ref-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  transition: opacity 150ms ease;\n}\n\n@media (hover: hover) {\n  .os-ref-actions[data-pinned=\"false\"] {\n    opacity: 0;\n  }\n  .os-ref-card:hover .os-ref-actions,\n  .os-ref-card:focus-within .os-ref-actions {\n    opacity: 1;\n  }\n}\n\n.os-ref-btn {\n  appearance: none;\n  border: 0;\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 8px;\n  background: var(--os-well);\n  color: var(--os-ink-2);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  cursor: pointer;\n  transition:\n    background-color 150ms var(--os-ease),\n    color 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-ref-btn:hover {\n  background: var(--os-hover);\n  color: var(--os-ink);\n}\n\n.os-ref-btn:active {\n  transform: scale(0.985);\n}\n\n.os-ref-btn[data-copied=\"true\"] {\n  background: var(--os-brand-soft);\n  color: var(--os-brand-tag-ink);\n}\n\n/* Exploration pool */\n.os-explore-section {\n  width: 100%;\n}\n\n.os-explore-divider {\n  margin-top: 28px;\n  padding-top: 20px;\n  border-top: 1px solid var(--os-line);\n}\n\n.os-explore-head {\n  margin-bottom: 12px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.os-explore-title {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-explore-grid {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n\n@container (max-width: 720px) {\n  .os-explore-grid {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n}\n\n@container (max-width: 480px) {\n  .os-explore-grid {\n    grid-template-columns: 1fr;\n  }\n}\n\n.os-explore-name {\n  font-family: var(--os-mono);\n  font-size: 12px;\n  color: var(--os-ink-2);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.os-explore-opt {\n  font-size: 11px;\n  color: var(--os-ink-3);\n  flex: none;\n}\n\n/* ── Studio-matched Lightbox Modal ─────────────────────── */\n.os-lightbox-backdrop {\n  position: fixed;\n  inset: 0;\n  z-index: 9999;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: rgba(0, 0, 0, 0.76);\n  backdrop-filter: blur(6px);\n  padding: 24px;\n}\n\n.os-lightbox-stage {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  max-width: 90vw;\n  max-height: 90vh;\n}\n\n.os-lightbox-frame {\n  position: relative;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  border-radius: 12px;\n}\n\n.os-lightbox-img {\n  max-width: 86vw;\n  max-height: 78vh;\n  border-radius: 12px;\n  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);\n  object-fit: contain;\n  display: block;\n}\n\n.os-lightbox-bar {\n  margin-top: 12px;\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  font-size: 12px;\n  color: rgba(255, 255, 255, 0.85);\n}\n\n.os-lightbox-info {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.os-lightbox-label {\n  font-weight: 500;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.os-lightbox-counter {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: rgba(255, 255, 255, 0.55);\n  white-space: nowrap;\n}\n\n.os-lightbox-pager {\n  display: flex;\n  align-items: center;\n  gap: 2px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.15);\n  background: rgba(255, 255, 255, 0.1);\n  backdrop-filter: blur(8px);\n  overflow-x: auto;\n  max-width: 55vw;\n  scrollbar-width: none;\n}\n\n.os-lightbox-pager::-webkit-scrollbar {\n  display: none;\n}\n\n.os-lightbox-page-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  height: 24px;\n  min-width: 26px;\n  padding: 0 6px;\n  border-radius: 999px;\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  color: rgba(255, 255, 255, 0.72);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-lightbox-page-btn:hover {\n  color: #ffffff;\n}\n\n.os-lightbox-page-btn[data-active=\"true\"] {\n  background: var(--os-brand);\n  color: #ffffff;\n}\n\n.os-lightbox-close-pill {\n  appearance: none;\n  border: 0;\n  border-radius: 999px;\n  background: rgba(255, 255, 255, 0.15);\n  color: #ffffff;\n  padding: 4px 12px;\n  font: inherit;\n  font-size: 12px;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\n.os-lightbox-close-pill:hover {\n  background: rgba(255, 255, 255, 0.25);\n}\n\n.os-lightbox-nav {\n  appearance: none;\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n  z-index: 10;\n  width: 40px;\n  height: 40px;\n  border-radius: 999px;\n  border: 0;\n  background: rgba(255, 255, 255, 0.14);\n  color: #ffffff;\n  backdrop-filter: blur(8px);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  padding: 0;\n  transition: background-color 140ms ease, transform 120ms ease;\n}\n\n.os-lightbox-nav:hover {\n  background: rgba(255, 255, 255, 0.24);\n}\n\n.os-lightbox-nav:active {\n  transform: translateY(-50%) scale(0.95);\n}\n\n.os-lightbox-nav[data-dir=\"prev\"] {\n  left: 20px;\n}\n\n.os-lightbox-nav[data-dir=\"next\"] {\n  right: 20px;\n}\n\n/* ── Subtle Studio Pill Toast ─────────────────────────── */\n.os-toast {\n  pointer-events: none;\n  position: absolute;\n  right: 16px;\n  top: 12px;\n  z-index: 70;\n  border-radius: 999px;\n  border: 1px solid var(--os-line);\n  background: rgba(255, 255, 255, 0.95);\n  padding: 6px 14px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);\n  backdrop-filter: blur(12px);\n}\n\n/* ── Spinner & Tab Title Chip ─────────────────────────── */\n@keyframes os-spin {\n  from {\n    transform: rotate(0deg);\n  }\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.os-spinner {\n  width: 13px;\n  height: 13px;\n  border: 1.6px solid currentColor;\n  border-right-color: transparent;\n  border-radius: 999px;\n  display: inline-block;\n  animation: os-spin 680ms linear infinite;\n}\n\n.oil-slide-title-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n/* ── Fullscreen Presentation Overlay ──────────────────── */\n.os-canvas-fullscreen {\n  position: fixed !important;\n  inset: 0 !important;\n  z-index: 9999 !important;\n  width: 100vw !important;\n  height: 100vh !important;\n  background: #0b0d11 !important;\n}\n\n.os-canvas-fullscreen .os-stage-frame {\n  border-radius: 6px;\n  box-shadow:\n    0 24px 80px rgba(0, 0, 0, 0.55),\n    0 0 0 1px rgba(255, 255, 255, 0.08);\n}\n\n.os-fs-close {\n  position: fixed;\n  top: 16px;\n  right: 20px;\n  z-index: 10001;\n  width: 36px;\n  height: 36px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.15);\n  background: rgba(0, 0, 0, 0.55);\n  color: rgba(255, 255, 255, 0.82);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  backdrop-filter: blur(10px);\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-fs-close:hover {\n  background: rgba(0, 0, 0, 0.8);\n  color: #ffffff;\n}\n\n.os-fs-controls {\n  position: fixed;\n  bottom: 16px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 10001;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 6px 12px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  background: rgba(0, 0, 0, 0.65);\n  color: rgba(255, 255, 255, 0.9);\n  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);\n  backdrop-filter: blur(12px);\n}\n\n.os-fs-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  width: 28px;\n  height: 28px;\n  border-radius: 999px;\n  color: rgba(255, 255, 255, 0.85);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.os-fs-btn:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.12);\n}\n\n.os-fs-btn:disabled {\n  opacity: 0.3;\n  cursor: not-allowed;\n}\n\n.os-fs-counter {\n  min-width: 54px;\n  text-align: center;\n  font-family: var(--os-mono);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  letter-spacing: 0.04em;\n  color: rgba(255, 255, 255, 0.85);\n}\n\n.os-fs-divider {\n  width: 1px;\n  height: 16px;\n  background: rgba(255, 255, 255, 0.15);\n  margin: 0 2px;\n}\n\n.os-fs-exit {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 999px;\n  color: rgba(255, 255, 255, 0.9);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-fs-exit:hover {\n  background: rgba(255, 255, 255, 0.12);\n}\n\n.os-fs-exit[data-active=\"true\"] {\n  background: rgba(255, 255, 255, 0.92);\n  color: var(--os-ink);\n}\n\n/* ── Studio-matched Light Draft vs HTML Split-Curtain Compare ── */\n.os-compare-overlay {\n  position: absolute;\n  inset: 0;\n  z-index: 25;\n  user-select: none;\n  container-type: inline-size;\n}\n\n.os-compare-img {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n\n.os-compare-scrubber {\n  position: absolute;\n  inset: 0;\n  cursor: ew-resize;\n  touch-action: pan-y;\n}\n\n.os-compare-scrubber:focus-visible {\n  outline: 2px solid var(--os-brand);\n  outline-offset: -3px;\n}\n\n.os-compare-divider {\n  pointer-events: none;\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  transform: translateX(-50%);\n}\n\n.os-compare-line {\n  width: 2px;\n  height: 100%;\n  background: var(--os-surface);\n  box-shadow:\n    0 0 0 1px rgba(20, 23, 31, 0.32),\n    0 2px 12px rgba(0, 0, 0, 0.28);\n}\n\n.os-compare-handle {\n  position: absolute;\n  left: 50%;\n  top: 50%;\n  transform: translate(-50%, -50%);\n  width: 36px;\n  height: 36px;\n  border-radius: 999px;\n  background: var(--os-brand);\n  color: var(--os-surface);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  box-shadow:\n    0 6px 20px rgba(20, 56, 128, 0.28),\n    0 0 0 2px rgba(255, 255, 255, 0.95);\n}\n\n/* Light bottom-corner badges matching Studio HtmlCanvasEditor.tsx */\n.os-compare-badge {\n  pointer-events: none;\n  position: absolute;\n  bottom: 12px;\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink-2);\n  padding: 4px 10px;\n  font-size: 12px;\n  font-weight: 500;\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-compare-badge-left {\n  left: 12px;\n}\n\n.os-compare-badge-right {\n  right: 12px;\n}\n\n@container (max-width: 640px) {\n  .os-compare-badge {\n    bottom: 52px;\n    padding: 3px 8px;\n    font-size: 11px;\n  }\n}\n\n.os-compare-empty {\n  pointer-events: none;\n  position: absolute;\n  left: 50%;\n  bottom: 56px;\n  transform: translateX(-50%);\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink-2);\n  padding: 6px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-compare-controls {\n  position: absolute;\n  bottom: 12px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 30;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.os-compare-segmented {\n  border: 1px solid var(--os-line);\n  box-shadow: var(--os-shadow-raised);\n}\n\n.os-compare-close {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n  color: var(--os-ink-2);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  box-shadow: var(--os-shadow-raised);\n  cursor: pointer;\n}\n\n.os-compare-close:hover {\n  color: var(--os-ink);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .os-workspace *,\n  .os-workspace *::before,\n  .os-workspace *::after {\n    transition-duration: 0.01ms !important;\n  }\n}\n\n/* Staged PPT creation, independent from the legacy HTML export toolbar. */\n.os-workflow { padding: 12px 16px; display: grid; gap: 9px; flex: 0 0 auto; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }\n.os-workflow p, .os-workflow ol { margin: 0; }\n.os-workflow-steps { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0; list-style: none; font-size: 12px; }\n.os-workflow-steps li { opacity: .64; }\n.os-workflow-steps li[aria-current=\"step\"] { opacity: 1; font-weight: 700; }\n.os-workflow-outline { max-height: 180px; overflow: auto; padding: 8px 8px 0 27px; }\n.os-workflow-outline li { padding: 2px 0 6px; }\n.os-workflow-outline span { display: block; white-space: pre-wrap; font-size: .9em; margin-top: 3px; }\n.os-workflow-actions { display: flex; flex-wrap: wrap; row-gap: 8px; column-gap: 8px; align-items: center; }\n.os-workflow-actions:empty { display: none; }\n.os-workflow-actions select { margin-inline-start: 6px; }\n\n.os-channel-tools { display: flex; justify-content: flex-end; padding: 5px 12px; }\n.os-image-settings {\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  min-height: 0;\n  padding: 16px;\n  overflow: auto;\n  font-size: 13px;\n}\n.os-image-settings h3, .os-image-settings h4, .os-image-settings p { margin: 0; }\n.os-image-settings h3 { font-size: 19px; font-weight: 650; }\n.os-image-settings h4 { font-size: 14px; font-weight: 650; }\n.os-image-settings p, .os-image-section-title > span, .os-image-detect > span {\n  color: var(--os-ink-2);\n  font-size: 12px;\n  line-height: 1.5;\n}\n.os-image-heading, .os-image-section-title, .os-image-actions, .os-image-detect, .os-image-model-tools {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n.os-image-heading, .os-image-section-title { justify-content: space-between; }\n.os-image-heading > div { display: grid; gap: 3px; min-width: 0; }\n.os-image-heading { align-items: flex-start; flex-wrap: nowrap; }\n.os-image-heading > button { flex-shrink: 0; }\n.os-image-editor, .os-image-card, .os-image-catalog { display: grid; gap: 10px; min-width: 0; }\n.os-image-card {\n  margin: 0;\n  padding: 12px;\n  border: 1px solid var(--os-line);\n  border-radius: 10px;\n  background: var(--os-surface);\n}\n.os-image-actions { justify-content: flex-end; }\n.os-image-card label { display: grid; gap: 4px; font-size: 12px; }\n.os-image-card .os-image-checkbox { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }\n.os-image-card input:not([type=checkbox]), .os-image-card select {\n  min-width: 0;\n  width: 100%;\n  padding: 7px 9px;\n  color: var(--os-ink);\n  background: var(--os-surface);\n  border: 1px solid var(--os-line-strong);\n  border-radius: 6px;\n  font: inherit;\n}\n.os-image-model-tools :is(input, select) { flex: 1 1 128px; }\n.os-image-model-list .os-image-badge { margin-left: auto; flex-shrink: 0; }\n.os-image-model-list {\n  display: grid;\n  gap: 6px;\n  max-height: 185px;\n  overflow: auto;\n  padding: 8px;\n  border: 1px solid var(--os-line);\n  border-radius: 6px;\n}\n.os-image-rows, .os-image-chips { list-style: none; margin: 0; padding: 0; }\n.os-image-row {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n  padding: 9px 0;\n  border-top: 1px solid var(--os-line);\n}\n.os-image-row-text { display: grid; gap: 2px; flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }\n.os-image-row-text > span { color: var(--os-ink-2); font-size: 11px; }\n.os-image-badge, .os-image-chips li {\n  padding: 3px 7px;\n  border-radius: 5px;\n  background: var(--os-well);\n  color: var(--os-ink-2);\n  font-size: 11px;\n}\n.os-image-badge-default { background: var(--os-brand-soft); color: var(--os-brand-tag-ink); }\n.os-image-chips { display: flex; flex-wrap: wrap; gap: 5px; }\n.os-image-chips li { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; min-width: 0; }\n.os-image-chips button { color: inherit; border: 0; background: transparent; cursor: pointer; }\n.os-image-settings .os-image-error {\n  padding: 8px 10px;\n  border: 1px solid var(--os-line-strong);\n  border-radius: 6px;\n  color: var(--os-ink);\n}\n\n.os-design-controls { padding: 0 10px 10px; }\n.os-review-actions, .os-review-bar, .os-review-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.os-new-designs { margin-top: 12px; }\n.os-design-history, .os-feedback { display: grid; gap: 8px; margin: 10px 0; }\n.os-feedback textarea, .os-feedback select, .os-design-history select, .os-review-bar select {\n  color: inherit; background: var(--os-surface, Canvas); font: inherit; border: 1px solid var(--os-border, #aab2bd);\n  border-radius: 6px; padding: 6px 8px; max-width: 100%; box-sizing: border-box;\n}\n.os-feedback textarea { width: 100%; resize: vertical; }\n.os-slide-review { box-sizing: border-box; height: 100%; overflow: auto; padding: 12px; display: grid; gap: 10px; align-content: start; min-width: 0; }\n.os-review-bar { justify-content: space-between; }\n.os-review-stage { background: rgba(128,128,128,.09); border-radius: 8px; overflow: hidden; }\n.os-review-image { display: grid; place-items: center; width: 100%; min-height: 24px; }\n.os-review-image img { display: block; max-width: 100%; max-height: 55vh; object-fit: contain; }\n.os-review-stage img { width: 100%; }\n.os-review-nav { justify-content: center; font-variant-numeric: tabular-nums; }\n.os-review-strip { display: flex; gap: 6px; overflow-x: auto; padding: 3px; }\n.os-review-strip button { flex: 0 0 80px; background: transparent; color: inherit; padding: 3px; border: 1px solid transparent; border-radius: 5px; cursor: pointer; }\n.os-review-strip .os-review-image { height: 48px; }\n.os-review-strip img { max-height: 48px; }\n.os-review-strip [aria-current=\"page\"] { border-color: var(--os-accent, #477beb); }\n.os-review-theater { position: fixed; inset: 0; z-index: 10000; background: var(--os-surface, Canvas); overflow: auto; }\n.os-review-theater .os-review-stage img { max-height: 72vh; }\n\n.os-outline-editor { max-height: 48vh; overflow: auto; }\n.os-outline-editor fieldset { border: 0; padding: 0; min-width: 0; }\n.os-outline-editor ol { list-style: none; margin: 8px 0; padding: 0; }\n.os-outline-editor li, .os-brand-form { background: var(--os-surface); padding: 9px; border: 1px solid var(--os-line); border-radius: 8px; margin-bottom: 6px; display: grid; gap: 6px; }\n.os-outline-editor [draggable] { cursor: grab; margin-right: auto; font-variant-numeric: tabular-nums; }\n.os-outline-editor input, .os-outline-editor textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--os-paper); border: 1px solid var(--os-line-strong); border-radius: 5px; padding: 6px; }\n.os-brand-form label { display: grid; gap: 4px; }\n.os-outline-editor button:not(.os-btn-primary), .os-region-review button:not(.os-btn-primary) { border-radius: 5px; padding: 3px 7px; border: 1px solid var(--os-line-strong); background: var(--os-surface); color: var(--os-ink); cursor: pointer; }\n.os-region-stage { display:flex; justify-content:center; }\n.os-region-surface { position:relative; width:fit-content; max-width:100%; align-self:center; }\n.os-region-stage .os-region-surface img { width:auto; max-width:100%; pointer-events:none; }\n.os-region-surface.is-drawing { touch-action:none; user-select:none; cursor:crosshair; }\n.os-region-box { position:absolute; pointer-events:none; border:2px solid var(--os-brand); box-sizing:border-box; background:rgba(58,131,239,.12); }\n.os-region-review { padding:8px 12px; border:1px solid var(--os-line); border-radius:8px; }\n\n/* Staged presentation workspace */\n.os4 * { box-sizing:border-box; }\n.os4 button, .os4 select, .os4 input, .os4 textarea { font:inherit; color:inherit; }\n.os4 button, .os4 select { cursor:pointer; }\n.os4 button { border:1px solid #dfe5df; border-radius:8px; background:white; padding:7px 13px; white-space:nowrap; display:inline-flex; gap:8px; align-items:center; justify-content:center; font-weight:600; }\n.os4 button:hover { border-color:#86a797; background:#f4f8f4; }\n.os4 button:focus-visible, .os4 select:focus-visible { outline:2px solid #2c785b; outline-offset:2px; }\n.os4 button.primary { background:#205341; border-color:#205341; color:white; padding:10px 16px; }\n.os4 button.primary:hover { background:#143d2f; }\n.os4 button.ghost { background:transparent; border-color:transparent; color:#536358; }\n.os4 button:disabled { opacity:.43; cursor:not-allowed; }\n.os4 .bar, .os4 .foot { display:flex; align-items:center; justify-content:space-between; padding:14px 30px; background:#fff; }\n.os4 .bar { border-bottom:1px solid #e6ebe6; min-height:62px; }\n.os4 .brand, .os4 .barRight, .os4 .group, .os4 .smallrow { display:flex; align-items:center; gap:10px; }\n.os4 .brand strong { font-size:18px; letter-spacing:-.65px; }\n.os4 .brand small { border-left:1px solid #dce5df; padding-left:12px; color:#5f6f65; }\n.os4 .logomark { width:28px; height:28px; background:#dbeadd; border-radius:8px; color:#205341; display:grid; place-items:center; }\n.os4 .icon { width:16px; height:16px; display:inline-block; vertical-align:middle; flex:none; }\n.os4 .steps { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; padding:0 30px; background:#fff; border-bottom:1px solid #e6ebe6; }\n.os4 .step { display:flex; align-items:center; justify-content:flex-start; gap:9px; border:0; border-bottom:2px solid transparent; background:transparent; border-radius:0; padding:11px 12px; color:#607066; }\n.os4 .step:hover { border-color:#96baa5; }\n.os4 .step.current { background:#f3f7f1; color:#205341; border-color:#347359; }\n.os4 .step span:first-child { width:24px; height:24px; border:1px solid #dce5dd; border-radius:7px; display:grid; place-items:center; font-size:11px; font-variant-numeric:tabular-nums; }\n.os4 .step.current span:first-child { background:#205341; color:white; border-color:#205341; }\n.os4 .step.done span:first-child { background:#e9f2ea; color:#2b664e; }\n.os4 .step em { font-style:normal; font-size:11px; color:#6e7e74; font-weight:400; margin-left:4px; }\n.os4 main { padding:24px 30px 20px; flex:1; }\n.os4 .intro { display:flex; align-items:flex-end; justify-content:space-between; margin-bottom:18px; gap:12px; }\n.os4 .eyebrow { font-size:11px; letter-spacing:1.5px; color:#537364; font-weight:700; display:flex; align-items:center; gap:8px; }\n.os4 .eyebrow:before { content:\"\"; width:15px; height:1px; background:#6f9b83; }\n.os4 .intro h1 { margin:4px 0 3px; font-size:30px; line-height:1.3; letter-spacing:-1.1px; }\n.os4 .intro p { margin:0; color:#5c6c61; }\n.os4 .work { display:grid; grid-template-columns:224px minmax(0,1fr); gap:14px; align-items:stretch; min-height:480px; }\n.os4 .panel { background:white; border:1px solid #dfe7df; border-radius:12px; overflow:hidden; min-width:0; }\n.os4 .phead { display:flex; align-items:center; justify-content:space-between; padding:12px 15px; gap:8px; border-bottom:1px solid #ebefea; min-height:54px; }\n.os4 .phead strong { font-size:14px; }\n.os4 .muted { font-size:12px; color:#68776d; }\n.os4 .badge { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; padding:3px 8px; border-radius:5px; background:#edf4ea; color:#37644c; font-size:11px; font-weight:700; }\n.os4 .badge.gray { background:#eff1ed; color:#667267; }\n.os4 .badge.warn { background:#fff1d7; color:#79520e; }\n.os4 .leftinner { padding:8px; }\n.os4 .listbtn { display:flex; width:100%; justify-content:flex-start; border-color:transparent; white-space:normal; text-align:left; min-height:48px; padding:8px; gap:8px; }\n.os4 .listbtn.active { background:#edf4ec; border-color:#d1e2d4; color:#1e533e; }\n.os4 .listbtn .num { font:11px/1 ui-monospace,monospace; color:#658174; }\n.os4 .listbtn .label { flex:1; }\n.os4 .listbtn .grip { color:#9da9a1; }\n.os4 .asideFoot { padding:10px 11px; border-top:1px solid #edf0ec; }\n.os4 .asideFoot button { width:100%; }\n.os4 .form { padding:15px 19px; }\n.os4 .field { display:block; margin:0 0 13px; font-weight:650; font-size:12px; }\n.os4 .field span { display:block; margin-bottom:5px; color:#45564b; }\n.os4 .field input, .os4 .field textarea { display:block; width:100%; border:1px solid #dce5dd; border-radius:8px; background:#fcfdfa; padding:8px 10px; outline:none; font-size:14px; }\n.os4 .field input:focus, .os4 .field textarea:focus { border-color:#568768; }\n.os4 .field textarea { resize:vertical; min-height:100px; }\n.os4 .settingsBand { display:flex; align-items:center; gap:13px; flex-wrap:wrap; padding:11px 12px; border:1px solid #e3ebe3; background:#f5f8f2; border-radius:8px; }\n.os4 .settingsBand label { font-size:12px; color:#475e51; font-weight:600; display:flex; align-items:center; gap:9px; }\n.os4 .settingsBand select { border:1px solid #dbe4db; border-radius:6px; background:#fff; padding:4px 7px; max-width:180px; }\n.os4 .seg { display:inline-flex; gap:2px; border:1px solid #dbe5dc; background:#f2f5f0; border-radius:7px; padding:2px; }\n.os4 .seg button { background:transparent; border:0; font-size:12px; padding:4px 9px; border-radius:5px; }\n.os4 .seg button.active { background:#fff; box-shadow:0 1px 2px #20382922; color:#215640; }\n.os4 .hint { padding:9px 12px; border-left:2px solid #82a890; background:#f4f8f2; color:#4c6556; font-size:12px; }\n.os4 .stageside { display:flex; flex-direction:column; }\n.os4 .stagebody { padding:12px 14px 11px; background:#eef2ed; display:grid; place-items:center; min-height:330px; }\n.os4 .stagebody.compare { grid-template-columns:1fr 1fr; gap:12px; align-content:center; }\n.os4 .candidate { display:block; width:100%; text-align:left; padding:7px; margin-bottom:7px; border-radius:8px; }\n.os4 .candidate.active { background:#edf5ec; border-color:#8ab29b; color:#235642; }\n.os4 .cmeta { display:flex; align-items:center; justify-content:space-between; gap:5px; padding:5px 1px 0; }\n.os4 .cmeta span { font-size:12px; }\n.os4 .stagefoot { padding:8px 12px; display:flex; justify-content:space-between; align-items:center; gap:7px; border-top:1px solid #e7eee7; background:white; }\n.os4 .stagefoot button { font-size:12px; padding:5px 9px; }\n.os4 .pagenav { font-variant-numeric:tabular-nums; }\n.os4 .layers { padding:9px; }\n.os4 .layers button { width:100%; justify-content:space-between; margin-bottom:7px; font-size:12px; }\n.os4 .layers button.active { border-color:#8eb6a0; background:#edf5ed; }\n.os4 .layers hr { border:0; border-top:1px solid #e6ede6; margin:9px 0; }\n.os4 .previewThumb { display:grid; grid-template-columns:73px 1fr; gap:8px; align-items:center; }\n.os4 .previewThumb span span { display:block; }\n.os4 .previewThumb .num { display:block; margin-bottom:4px; }\n.os4 .splitbar { display:flex; gap:10px; justify-content:space-between; padding:0 10px; align-items:center; }\n.os4 .bottomnote { display:flex; flex-direction:column; gap:2px; }\n.os4 .bottomnote b { font-size:13px; color:#314b3d; }\n.os4 .foot { min-height:70px; border-top:1px solid #e1e9e0; position:sticky; bottom:0; z-index:3; }\n.os4 .foot small { color:#596c60; }\n.os4 .statusdot { width:7px; height:7px; border-radius:50%; background:#528768; display:inline-block; margin-right:5px; }\n.os4 dialog { width:min(440px,92vw); border:1px solid #d6e4d8; border-radius:13px; padding:18px; box-shadow:0 20px 80px #10251833; }\n.os4 dialog::backdrop { background:#16271e55; }\n.os4 dialog textarea { width:100%; min-height:90px; padding:10px; border:1px solid #dbe5dc; border-radius:7px; }\n.os4 button.remove { padding:5px 8px; font-size:12px; }\n.os4 .sidehint { margin:8px 7px; color:#68776d; font-size:11px; }\n.os4 .tiny { font-size:11px; }\n@container (max-width: 650px) {\n.os4 .bar, .os4 .foot { padding:10px 14px; }\n.os4 .steps { padding:0 10px; }\n.os4 .step { padding:8px 5px; gap:4px; justify-content:center; font-size:12px; }\n.os4 .step em, .os4 .brand small { display:none; }\n.os4 main { padding:15px 12px; }\n.os4 .intro h1 { font-size:23px; }\n.os4 .intro { align-items:flex-start; flex-wrap:wrap; }\n.os4 .work { grid-template-columns:minmax(0,1fr); min-height:0; }\n.os4 .leftinner { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }\n.os4 .stagebody { min-height:0; }\n.os4 .foot { position:static; gap:8px; flex-wrap:wrap; }\n.os4 .phead { min-height:42px; padding:8px 11px; }\n.os4 .barRight button { font-size:12px; padding:5px 8px; }\n.os4 .stagefoot { flex-wrap:wrap; }\n}\n.os-studio-host { min-height: 0; height: 100%; overflow: hidden; }\n.os4 {\n  container-type: inline-size; flex: 1; display: flex; flex-direction: column;\n  width: 100%; height: 100%; min-width: 0; min-height: 0;\n  background: #fbfcf9; color: #202923; color-scheme: light;\n  font: 14px/1.55 Inter, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Microsoft Yahei\", sans-serif;\n  --os-brand: #205341; --os-ink: #202923;\n}\n.os4 > main { min-height: 0; overflow: auto; scrollbar-gutter: stable; }\n.os4 > .bar, .os4 > .steps, .os4 > .foot { flex: none; }\n.os4 .work { min-height: min(430px, 55vh); grid-template-columns: clamp(155px, 24cqw, 224px) minmax(0,1fr); }\n.os4 .rail { display: flex; flex-direction: column; align-self: start; }\n.os4 .leftinner { overflow: auto; max-height: 58vh; }\n.os4 .listbtn .label { min-width: 0; word-break: break-word; line-height: 1.4; }\n.os4 .form { margin: 0; border: 0; min-width: 0; }\n.os4 .field input, .os4 .field textarea { color: #202923; font-weight: 400; line-height: 1.55; }\n.os4 .move-actions, .os4 .project-switch, .os4 .sync-row { display: flex; gap: 8px; align-items: center; }\n.os4 .move-actions { margin-top: 12px; }\n.os4 .move-actions button, .os4 .project-switch :is(select,button) { font-size: 12px; }\n.os4 .project-switch { padding: 6px 16px; border-bottom: 1px solid #e6ebe6; }\n.os4 .project-switch select { max-width: 70%; }\n.os4 .foot { position: static; gap: 10px; }\n.os4 .foot .group, .os4 .stagefoot, .os4 .stagefoot .group { flex-wrap: wrap; }\n.os4 .stagebody { min-height: clamp(200px, 32cqw, 340px); }\n.os4 .stagebody.compare { grid-template-columns: repeat(auto-fit,minmax(min(170px,100%),1fr)); }\n.os4 .compare-item { display: grid; white-space: normal; width: 100%; }\n.os4 .compare-item.active { border-color: #347359; }\n.os4 .image-zoom { background: none; border: none; padding: 0; width: 100%; cursor: zoom-in; }\n.os4 .candidate .os-review-image img { max-height: 115px; }\n.os4 .previewThumb .os-review-image img { max-height: 52px; }\n.os4 .stagebody img, .os4 .studio-dialog img { height: auto; max-width: 100%; display: block; }\n.os4 .stagebody .os-review-stage { padding: 0; border: none; background: transparent; min-width: 0; width: 100%; }\n.os4 .review-body > :is(.os-feedback,.os-region-review) { width: 100%; }\n.os4 .thumb-empty, .os4 .empty-preview { padding: 13px; color: #68776d; text-align: center; white-space: normal; }\n.os4 .style-notes, .os4 .os-design-controls, .os4 .os-feedback { margin: 8px 14px; }\n.os4 .style-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }\n.os4 details summary { cursor: pointer; font-weight: 600; }\n.os4 .preview-tabs { align-self: flex-start; margin: 10px 14px; }\n/* Both versions share a slide-sized frame so the divider tracks the image at any zoom. */\n.os4 .editable-compare-body { gap: 8px; grid-template-columns: minmax(0, 1fr); align-content: center; }\n.os4 .editable-compare-frame {\n  position: relative;\n  max-width: 100%;\n  width: fit-content;\n  isolation: isolate;\n  overflow: hidden;\n  border-radius: 3px;\n  box-shadow: 0 1px 5px #1d332634;\n}\n.os4 .editable-compare-frame .editable-compare-base { width: auto; max-height: 55vh; }\n.os4 .editable-compare-frame .editable-compare-layer { height: 100%; object-fit: fill; }\n.os4 .editable-compare-frame .os-compare-badge { bottom: 8px; font-size: 11px; }\n.os4 .editable-compare-frame .os-compare-handle { width: 30px; height: 30px; }\n.os4 .editable-compare-status { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--os-ink-2); font-size: 12px; }\n.os4 .studio-dialog .editable-compare-body { min-height: 0; }\n.os4 .studio-dialog .editable-compare-base { max-height: 64vh; }\n.os4 .studio-dialog .editable-compare-body + .pagenav { justify-content: center; margin-top: 8px; }\n.os4 .object-box { position: absolute; border: 2px solid #267a5c; background: #29b47820; pointer-events: none; }\n.os4 .object-list { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); gap: 6px; max-height: 170px; overflow: auto; margin-top: 8px; }\n.os4 .object-list button { min-width: 0; margin: 0; }\n.os4 .object-list button span { overflow: hidden; text-overflow: ellipsis; }\n.os4 .sync-row { margin-top: 8px; }\n.os4 .sync-row button { width: auto; margin: 0; }\n.os4 .studio-dialog { padding: 0; max-height: 88vh; overflow: auto; color: #202923; background: #fff; }\n.os4 .studio-dialog.wide { width: min(900px,92vw); }\n.os4 .dialog-body { padding: 15px; }\n.os4 .dialog-body .os-image-settings { height: auto; max-height: none; padding: 0; }\n.os4 .brand-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid #e6ebe6; }\n.os4 .brand-row small { display: block; }\n.os4 .brand-row + .group { margin-top: 10px; }\n.os4 .phead strong { min-width: 0; overflow-wrap: anywhere; }\n.os4 .pagenav { flex-shrink: 0; font-size: 12px; }\n.os4 .os-btn-primary { background: #205341; color: #fff; }\n@container (max-width: 650px) {\n  .os4 .work { grid-template-columns: minmax(0,1fr); min-height: 0; gap: 10px; }\n  .os4 .leftinner { max-height: 126px; align-content: start; }\n  .os4 .candidate .os-review-image img { max-height: 64px; }\n  .os4 .stagebody { min-height: 150px; }\n  .os4 .foot { padding: 8px 12px; min-height: auto; }\n  .os4 .bottomnote small { display: none; }\n  .os4 .form { padding: 12px; }\n}\n@container (max-width: 430px) {\n  .os4 .bar, .os4 > main { padding-left: 9px; padding-right: 9px; }\n  .os4 .barRight, .os4 .brand, .os4 .pagenav, .os4 .group { gap: 4px; }\n  .os4 .step { gap: 3px; padding: 8px 1px; }\n  .os4 .step span:first-child { width: 18px; height: 18px; font-size: 10px; }\n  .os4 .previewThumb { grid-template-columns: 45px minmax(0,1fr); }\n  .os4 .foot .group { width: 100%; justify-content: flex-end; }\n  .os4 .foot button { padding: 7px 9px; font-size: 12px; }\n  .os4 .intro p { font-size: 12px; }\n}\n\n/* Reusable presentation materials */\n.os4 { position: relative; }\n.os4.kit-host { position: absolute; inset: 0; z-index: 12; background: transparent; }\n.os4 .kit-backdrop { position: absolute; inset: 0; z-index: 15; padding: clamp(8px,2.5cqw,24px); display: grid; place-items: center; background: #1d312847; }\n.os4 .kit-sheet { width: min(100%, 660px); max-height: 100%; min-height: 0; display: flex; flex-direction: column; background: #fff; border: 1px solid #dce5dd; border-radius: 16px; box-shadow: 0 20px 68px #142b2a30; outline: 0; }\n.os4 .kit-head, .os4 .kit-card, .os4 .kit-footer, .os4 .kit-selection, .os4 .kit-file-row { display: flex; align-items: center; gap: 10px; }\n.os4 .kit-head { padding: 14px 18px; border-bottom: 1px solid #e4ebe4; }\n.os4 .kit-head h2 { margin: 0; font-size: 18px; letter-spacing: -.4px; }\n.os4 .kit-symbol, .os4 .kit-icon { flex: none; display: grid; place-items: center; color: #31634d; background: #edf4ee; border-radius: 9px; }\n.os4 .kit-symbol { width: 33px; height: 33px; }\n.os4 .kit-close { margin-left: auto; padding: 6px; }\n.os4 .kit-scroll { min-height: 0; overflow: auto; padding: 16px 18px; overscroll-behavior: contain; }\n.os4 .kit-intro { margin: 0 0 14px; color: #52645a; }\n.os4 .kit-card { padding: 10px 0; border-bottom: 1px solid #e5ebe5; }\n.os4 .kit-caption { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n.os4 .kit-icon { width: 44px; height: 36px; background: #f1f4ee; overflow: hidden; }\n.os4 .kit-icon img { width: 90%; height: 85%; object-fit: contain; }\n.os4 .kit-card small, .os4 .kit-tile small, .os4 .kit-preview-wrap small { display: block; font-size: 12px; color: #58695e; font-weight: 400; }\n.os4 .kit-empty { padding: 27px 12px; display: grid; justify-items: center; gap: 6px; background: #f5f7f2; border-radius: 10px; text-align: center; color: #496354; }\n.os4 .kit-empty span { font-size: 12px; }\n.os4 .kit-form { display: grid; gap: 16px; }\n.os4 .kit-field { display: grid; gap: 5px; font-weight: 600; }\n.os4 .kit-field input { appearance: none; box-sizing: border-box; width: 100%; border: 1px solid #cdd9cf; background: #fff; border-radius: 8px; color: #243a2c; font: inherit; font-weight: 400; padding: 9px 11px; }\n.os4 .kit-form :focus-visible, .os4 .kit-card button:focus-visible { outline: 2px solid #38785a; outline-offset: 2px; }\n.os4 .kit-form h3 { font-size: 14px; margin: 0 0 7px; }\n.os4 .kit-upload input { display: none; }\n.os4 button.kit-tile { display: flex; align-items: center; width: 100%; justify-content: flex-start; text-align: start; padding: 9px; gap: 10px; font-size: 13px; border-style: dashed; white-space: normal; }\n.os4 .kit-tile > span:nth-child(2) { min-width: 0; overflow-wrap: anywhere; }\n.os4 .kit-tile > span:last-child { margin-left: auto; }\n.os4 .kit-upload + .kit-upload, .os4 .kit-file-row + .kit-upload { margin-top: 8px; }\n.os4 .kit-layout { display: grid; grid-template-columns: minmax(110px,1fr) minmax(150px,1fr); align-items: center; gap: 16px; margin-top: 10px; padding: 12px; background: #f5f7f3; border-radius: 11px; }\n.os4 .kit-preview { position: relative; margin: auto; max-width: 100%; width: 100%; background: #fff; border: 1px solid #dbe3da; box-shadow: 0 3px 8px #31463812; border-radius: 3px; }\n.os4 .kit-preview img { position: absolute; object-fit: contain; }\n.os4 .kit-preview-wrap { display: grid; justify-items: stretch; gap: 6px; }\n\n.os4 .kit-preview-wrap small { text-align: center; }\n.os4 .kit-fake-title,.os4 .kit-fake-copy { position: absolute; top: 28%; left: 8%; width: 42%; height: 4%; background: #90ab98; border-radius: 2px; }\n.os4 .kit-fake-copy { top: 38%; width: 28%; height: 2%; background: #d4dfd5; }\n.os4 .kit-fake-chart { position: absolute; bottom: 16%; left: 8%; height: 32%; width: 70%; display: flex; align-items: end; gap: 4%; border-bottom: 1px solid #d5dfd5; }\n.os4 .kit-fake-chart i { width: 16%; height: 35%; background: #dce5da; border-radius: 2px 2px 0 0; }\n.os4 .kit-fake-chart i:nth-child(2) { height: 62%; } .os4 .kit-fake-chart i:nth-child(3) { height: 50%; } .os4 .kit-fake-chart i:last-child { height: 90%; background: #92ad98; }\n.os4 .kit-options { display: grid; gap: 8px; }\n.os4 .kit-options b { display: block; margin-bottom: 3px; color: #516458; font-size: 12px; }\n.os4 .kit-corners,.os4 .kit-segments { display: grid; gap: 3px; grid-template-columns: repeat(2,1fr); }\n.os4 .kit-segments { grid-template-columns: repeat(3,1fr); }\n.os4 .kit-options button { padding: 4px; font-size: 12px; }\n.os4 .kit-options button[aria-pressed=\"true\"] { color: #1c5039; border-color: #90ad97; background: #e0eddf; }\n.os4 button.kit-link { border: 0; background: transparent; justify-self: start; color: #50695b; padding: 4px 0; font-size: 12px; }\n.os4 .kit-file-row { padding: 5px 3px; color: #475e50; }\n.os4 .kit-file-row span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }\n.os4 .kit-file-row button { padding: 2px 7px; }\n.os4 button.kit-more { justify-content: space-between; }\n.os4 .kit-details { display: grid; gap: 8px; }\n.os4 .kit-footer { justify-content: flex-end; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e3eae2; }\n.os4 .kit-selection { margin: 6px 0 10px; flex-wrap: wrap; font-size: 12px; color: #496253; }\n@container (max-width: 440px) { .os4 .kit-layout { grid-template-columns: 1fr; } .os4 .kit-preview-wrap { width: min(100%, 200px); margin: auto; } }\n\n.os4 .native-editor { display: grid; gap: 12px; color: #233a2b; }\n.os4 .native-editor header, .os4 .native-save, .os4 .native-type { display:flex; align-items:center; gap:8px; }\n.os4 .native-editor header { justify-content:space-between; }\n.os4 .native-editor header small, .os4 .native-hint, .os4 .native-render-note { color:#587060; font-size:12px; }\n.os4 .native-editor h2 { margin:0; font-size:20px; }\n.os4 .native-board { container-type:inline-size; position:relative; width:100%; margin:auto; overflow:hidden; outline:1px solid #dce4de; box-shadow:0 4px 16px #203c2712; }\n.os4 .native-board button.native-object { appearance:none; position:absolute; display:block; min-width:0; min-height:0; margin:0; padding:0; overflow:hidden; text-align:left; border:0; border-radius:0; white-space:pre-wrap; line-height:1.16; cursor:move; touch-action:none; user-select:none; }\n.os4 .native-board .native-object img { width:100%; height:100%; display:block; object-fit:cover; pointer-events:none; }\n.os4 .native-content { display:block; padding:0 1%; overflow-wrap:anywhere; }\n.os4 .native-grid { height:100%; display:grid; align-content:stretch; font-size:80%; }\n.os4 .native-grid > span { border:1px solid #abb9af; overflow:hidden; }\n.os4 .native-selection { position:absolute; pointer-events:none; outline:2px solid #307657; }\n.os4 .native-handle { position:absolute; right:0; bottom:0; transform:translate(35%,35%); width:14px; height:14px; border:2px solid #fff; border-radius:4px; background:#286848; pointer-events:auto; touch-action:none; cursor:nwse-resize; }\n.os4 .native-inspector { display:grid; grid-template-columns:minmax(96px, 28%) minmax(0,1fr); border:1px solid #dce5de; border-radius:10px; overflow:hidden; }\n.os4 .native-layer-list { background:#f4f7f4; padding:6px; max-height:230px; overflow:auto; }\n.os4 .native-layer-list button { width:100%; text-align:left; justify-content:start; border:1px solid transparent; background:transparent; padding:5px 6px; }\n.os4 .native-layer-list small { color:#587060; font-size:10px; }\n.os4 .native-layer-list span { overflow:hidden; text-overflow:ellipsis; }\n.os4 .native-layer-list button[aria-pressed=true], .os4 .native-type button[aria-pressed=true] { color:#164b32; background:#e1eee3; border-color:#accab4; }\n.os4 .native-fields { display:grid; gap:8px; align-content:start; margin:8px; padding:0; min-width:0; border:0; }\n.os4 .native-fields legend { color:#587060; font-size:12px; font-weight:600; }\n.os4 .native-fields label { display:grid; gap:3px; font-size:12px; }\n.os4 .native-fields :is(input:not([hidden]),textarea) { appearance:none; font:inherit; width:100%; min-width:0; padding:5px 7px; border:1px solid #cfdbd2; color:#1c3325; border-radius:5px; background:white; }\n.os4 .native-fields input[hidden] { display:none; }\n.os4 .native-fields textarea { resize:vertical; }\n.os4 .native-type { align-items:end; }\n.os4 .native-type label { max-width:82px; }\n.os4 .native-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(60px,1fr)); gap:6px; }\n.os4 .native-metric div { position:relative; } .os4 .native-metric small { position:absolute; right:4px; top:5px; color:#687f70; pointer-events:none; }\n.os4 .native-fields .native-metric input { padding-right:15px; }\n.os4 .native-cell-list { display:grid; gap:5px; max-height:175px; overflow:auto; }\n.os4 .native-cell-list > div { display:flex; gap:5px; }\n.os4 .native-cell-list label { flex:1 0 72px; }\n.os4 .native-save { position:sticky; bottom:-15px; background:white; justify-content:end; border-top:1px solid #dee8df; padding:9px 0; }\n.os4 .native-save > :first-child { margin-right:auto; }\n.os4 .native-render-note { margin:2px 14px; }\n\n.os4 .native-inline { position:absolute; z-index:2; padding:0; border:0; outline:2px solid #307657; border-radius:0; background:#fffffff2; resize:none; line-height:1.16; }\n.os4 .native-type { flex-wrap:wrap; }\n.os4 .native-swatches { display:flex; align-items:center; gap:4px; padding:4px 0; }\n.os4 .native-swatches button { width:17px; height:17px; padding:0; border:1px solid #a5b5aa; border-radius:50%; }\n.os4 .native-swatches button[aria-pressed=true] { outline:2px solid #3e7254; outline-offset:1px; }\n");
+		registerPluginCss("dsh-oil-slide/styles.css", "/* Oil Slide sidebar — strictly aligned with DESIGN.md (4 surfaces / 2 hairlines / 3 inks / 1 cobalt) */\n.os-workspace {\n  /* 4 neutral surfaces */\n  --os-paper: #f7f8fa;\n  --os-surface: #ffffff;\n  --os-well: #eef1f5;\n  --os-hover: #e5e9f0;\n\n  /* 2 hairlines */\n  --os-line: #e5e8ee;\n  --os-line-strong: #d1d6df;\n\n  /* 3 inks */\n  --os-ink: #14171f;\n  --os-ink-2: #545b69;\n  --os-ink-3: #858d9d;\n\n  /* 1 exclusive brand cobalt */\n  --os-brand: #3a83ef;\n  --os-brand-hover: #2f76e2;\n  --os-brand-active: #2668cf;\n  --os-brand-soft: #edf4ff;\n  --os-brand-tag-ink: #1f5fbf;\n\n  /* Shadows matching Studio globals.css */\n  --os-shadow-btn: 0 1px 1.5px rgba(20, 23, 31, 0.04);\n  --os-shadow-card:\n    0 0 0 1px rgba(20, 23, 31, 0.06),\n    0 1px 2px rgba(20, 23, 31, 0.03),\n    0 6px 20px rgba(20, 23, 31, 0.04);\n  --os-shadow-raised:\n    0 0 0 1px rgba(20, 23, 31, 0.07),\n    0 4px 16px rgba(20, 23, 31, 0.06);\n  --os-shadow-overlay:\n    0 0 0 1px rgba(20, 23, 31, 0.08),\n    0 18px 48px rgba(15, 23, 42, 0.14);\n\n  --os-ease: cubic-bezier(0.22, 1, 0.36, 1);\n  --os-serif: \"Instrument Serif\", \"Songti SC\", \"STSong\", \"Noto Serif SC\", Georgia, serif;\n  --os-sans: \"Inter\", -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif;\n  --os-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n\n  box-sizing: border-box;\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  height: 100%;\n  width: 100%;\n  min-height: 0;\n  min-width: 0;\n  background: var(--os-paper);\n  color: var(--os-ink);\n  font-family: var(--os-sans);\n  font-size: 13px;\n  line-height: 1.5;\n  overflow: hidden;\n  -webkit-font-smoothing: antialiased;\n  container-type: inline-size;\n}\n\n.os-error-stage {\n  align-items: center;\n  justify-content: center;\n  padding: 24px;\n}\n\n.os-error-card {\n  max-width: 360px;\n  width: 100%;\n  padding: 20px;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  box-shadow: var(--os-shadow-card);\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 10px;\n}\n\n.os-error-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 600;\n  color: var(--os-ink);\n}\n\n.os-error-detail {\n  margin: 0;\n  font-family: var(--os-mono);\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--os-ink-2);\n  word-break: break-word;\n}\n\n.os-workspace *,\n.os-workspace *::before,\n.os-workspace *::after {\n  box-sizing: border-box;\n}\n\n.os-workspace button:focus-visible,\n.os-workspace [role=\"button\"]:focus-visible {\n  outline: 2px solid var(--os-brand);\n  outline-offset: 2px;\n}\n\n.os-icon-brand {\n  color: var(--os-brand);\n}\n\n/* ── Unified Studio Button Primitives (matches globals.css) ── */\n.os-btn-sm {\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 8px;\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 1;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n.os-icon-btn {\n  appearance: none;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border-radius: 8px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  flex: none;\n}\n\n/* Primary CTA (#3A83EF solid cobalt — sole primary button per viewport) */\n.os-btn-primary {\n  appearance: none;\n  border: 0;\n  background: var(--os-brand);\n  color: var(--os-surface);\n  padding: 0 12px;\n  box-shadow:\n    inset 0 1px 0 rgba(255, 255, 255, 0.16),\n    0 1px 2px rgba(20, 56, 128, 0.16);\n  transition:\n    background-color 150ms var(--os-ease),\n    box-shadow 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-primary:hover:not(:disabled) {\n  background: var(--os-brand-hover);\n}\n\n.os-btn-primary:active:not(:disabled) {\n  background: var(--os-brand-active);\n  transform: scale(0.985);\n}\n\n.os-btn-primary:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n/* Secondary flat white surface button */\n.os-btn-surface {\n  appearance: none;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink);\n  box-shadow: var(--os-shadow-btn);\n  transition:\n    background-color 150ms var(--os-ease),\n    border-color 150ms var(--os-ease),\n    color 140ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-surface:hover:not(:disabled) {\n  background: var(--os-paper);\n  border-color: var(--os-line-strong);\n}\n\n.os-btn-surface:active:not(:disabled) {\n  background: var(--os-well);\n  transform: scale(0.985);\n}\n\n.os-btn-surface:disabled {\n  opacity: 0.4;\n  cursor: not-allowed;\n}\n\n/* Tertiary / ghost button */\n.os-btn-ghost {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--os-ink-2);\n  transition:\n    background-color 150ms var(--os-ease),\n    color 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-ghost:hover:not(:disabled) {\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-btn-ghost:active:not(:disabled) {\n  transform: scale(0.985);\n}\n\n.os-btn-ghost:disabled {\n  opacity: 0.25;\n  cursor: default;\n}\n\n/* Borderless soft cobalt toggle active button (matches Studio .oil-btn-active) */\n.os-btn-active {\n  appearance: none;\n  border: 1px solid transparent;\n  background: var(--os-brand-soft);\n  color: #1f5fbf;\n  transition:\n    background-color 140ms var(--os-ease),\n    color 140ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-btn-active:hover:not(:disabled) {\n  background: #dfecff;\n  color: #1851a8;\n}\n\n.os-btn-active:active:not(:disabled) {\n  background: #d3e4ff;\n  transform: scale(0.985);\n}\n\n.os-pill-well {\n  border-radius: 999px;\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-pill-well:hover:not(:disabled) {\n  background: var(--os-hover);\n  color: var(--os-ink);\n}\n\n/* ── Single Internal Toolbar (48px, transparent over --os-paper) ── */\n.os-toolbar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  height: 48px;\n  padding: 4px 14px 0;\n  background: transparent;\n  flex: none;\n  z-index: 20;\n  min-width: 0;\n}\n\n.os-toolbar-right {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  flex-shrink: 1;\n}\n\n/* SegmentedControl (matches Studio SegmentedControl.tsx: borderless bg-well + 2px pad + 6px inner radius) */\n.os-segmented {\n  display: inline-grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  min-height: 32px;\n  padding: 2px;\n  border-radius: 8px;\n  background: var(--os-well);\n  user-select: none;\n  flex: none;\n}\n\n.os-seg-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--os-ink-2);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 500;\n  line-height: 1;\n  min-height: 28px;\n  padding: 0 12px;\n  border-radius: 6px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  white-space: nowrap;\n  cursor: pointer;\n  transition: color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;\n}\n\n.os-seg-btn:hover:not(:disabled) {\n  color: var(--os-ink);\n}\n\n.os-seg-btn:disabled {\n  opacity: 0.4;\n  cursor: default;\n}\n\n.os-seg-btn[data-active=\"true\"] {\n  background: var(--os-surface);\n  color: var(--os-ink);\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-seg-badge {\n  font-family: var(--os-mono);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n}\n\n.os-tool-btn-max {\n  max-width: 148px;\n}\n\n.os-tool-btn-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Custom sleek deck menu popover */\n.os-deck-picker {\n  position: relative;\n  display: inline-flex;\n}\n\n.os-deck-menu {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  min-width: 204px;\n  max-width: 280px;\n  padding: 6px;\n  border-radius: 12px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  box-shadow: var(--os-shadow-overlay);\n  z-index: 60;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.os-deck-menu-item {\n  appearance: none;\n  border: 0;\n  width: 100%;\n  background: transparent;\n  border-radius: 8px;\n  padding: 7px 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font: inherit;\n  font-size: 12px;\n  color: var(--os-ink-2);\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease;\n}\n\n.os-deck-menu-item:hover {\n  background: var(--os-well);\n  color: var(--os-ink);\n}\n\n.os-deck-menu-item[data-selected=\"true\"] {\n  background: var(--os-brand-soft);\n  color: var(--os-brand-tag-ink);\n  font-weight: 500;\n}\n\n.os-deck-menu-name {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.os-deck-menu-meta {\n  font-family: var(--os-mono);\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n  flex: none;\n}\n\n.os-deck-menu-item[data-selected=\"true\"] .os-deck-menu-meta {\n  color: var(--os-brand-tag-ink);\n  opacity: 0.78;\n}\n\n@container (max-width: 720px) {\n  .os-toolbar {\n    padding: 4px 12px 0;\n  }\n  .os-seg-btn {\n    padding: 0 9px;\n    gap: 5px;\n  }\n  .os-tool-btn-max {\n    max-width: 112px;\n  }\n  .os-export-html-label {\n    display: none;\n  }\n  .os-export-html-btn {\n    width: 28px;\n    padding: 0;\n  }\n}\n\n@container (max-width: 560px) {\n  .os-seg-btn svg {\n    display: none;\n  }\n  .os-seg-btn {\n    padding: 0 8px;\n    font-size: 12px;\n  }\n  .os-tool-btn-max {\n    max-width: 92px;\n  }\n}\n\n@container (max-width: 440px) {\n  .os-toolbar {\n    padding: 4px 8px 0;\n    gap: 4px;\n  }\n  .os-toolbar-right {\n    gap: 4px;\n  }\n  .os-btn-primary.os-btn-sm {\n    padding: 0 8px;\n  }\n  .os-tool-btn-max {\n    max-width: 72px;\n  }\n}\n\n/* ── Main Content Container ───────────────────────────── */\n.os-content {\n  position: relative;\n  flex: 1 1 auto;\n  min-height: 0;\n  width: 100%;\n  overflow: hidden;\n  background: transparent;\n}\n\n.os-tab-pane {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  overflow: hidden;\n}\n\n/* ── Empty State: 16:9 Modern Luminous Cobalt Silk Studio Easel ── */\n.os-empty-stage {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  height: 100%;\n  width: 100%;\n  padding: 28px 24px;\n  overflow-y: auto;\n}\n\n.os-empty-inner {\n  width: 100%;\n  max-width: 660px;\n}\n\n.os-easel {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 16 / 9;\n  overflow: hidden;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-paper);\n  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.06);\n}\n\n.os-easel-bg {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  object-position: right center;\n  opacity: 0.95;\n  user-select: none;\n  display: block;\n}\n\n.os-easel-fallback-bg {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  background:\n    radial-gradient(70% 90% at 92% 20%, rgba(58, 131, 239, 0.14) 0%, rgba(58, 131, 239, 0) 72%),\n    radial-gradient(58% 72% at 80% 88%, rgba(58, 131, 239, 0.1) 0%, rgba(58, 131, 239, 0) 68%);\n}\n\n.os-easel-veil {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(\n    96deg,\n    #ffffff 0%,\n    #f9fbfe 38%,\n    rgba(249, 251, 254, 0.68) 54%,\n    rgba(249, 251, 254, 0.06) 80%,\n    rgba(249, 251, 254, 0) 100%\n  );\n}\n\n.os-easel-chrome {\n  position: relative;\n  z-index: 10;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n  height: 100%;\n  padding: 28px 32px;\n}\n\n.os-easel-top {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.os-easel-brand {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.os-easel-brand img {\n  width: 24px;\n  height: 24px;\n  display: block;\n  user-select: none;\n}\n\n.os-easel-brand-name {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: -0.01em;\n  color: rgba(20, 23, 31, 0.8);\n}\n\n.os-easel-ratio {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  letter-spacing: 0.08em;\n  color: rgba(84, 91, 105, 0.6);\n}\n\n.os-easel-copy {\n  max-width: 56%;\n}\n\n.os-easel-heading {\n  margin: 0;\n  font-family: var(--os-serif);\n  font-size: 26px;\n  font-weight: 600;\n  line-height: 1.32;\n  letter-spacing: -0.01em;\n  color: var(--os-ink);\n}\n\n.os-easel-desc {\n  margin: 10px 0 0;\n  font-size: 14px;\n  line-height: 1.7;\n  color: var(--os-ink-2);\n}\n\n.os-easel-status {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-easel-dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 999px;\n  background: rgba(58, 131, 239, 0.65);\n}\n\n.os-empty-steps {\n  margin-top: 20px;\n  padding: 0 4px;\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n}\n\n.os-empty-step-head {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.os-empty-step-num {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-brand);\n}\n\n.os-empty-step-title {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-empty-step-desc {\n  margin: 2px 0 0;\n  font-size: 12px;\n  line-height: 1.4;\n  color: var(--os-ink-3);\n}\n\n@container (max-width: 460px) {\n  .os-easel-chrome {\n    padding: 18px 20px;\n  }\n  .os-easel-copy {\n    max-width: 68%;\n  }\n  .os-easel-heading {\n    font-size: 19px;\n  }\n  .os-easel-desc {\n    font-size: 12px;\n    margin-top: 6px;\n  }\n  .os-empty-steps {\n    grid-template-columns: 1fr;\n    gap: 10px;\n  }\n}\n\n/* ── Live HTML Canvas Stage (matches Studio HtmlCanvasEditor.tsx) ── */\n.os-canvas-root {\n  position: relative;\n  height: 100%;\n  width: 100%;\n  overflow: hidden;\n  background: transparent;\n  user-select: none;\n  outline: none;\n}\n\n.os-stage-frame {\n  position: absolute;\n  overflow: hidden;\n  border-radius: 10px;\n  background: var(--os-paper);\n  box-shadow: var(--os-shadow-card);\n  transition: box-shadow 200ms ease;\n}\n\n.os-stage-iframe {\n  position: absolute;\n  left: 50%;\n  top: 50%;\n  border: 0;\n  background: transparent;\n  transform-origin: center center;\n  transition: opacity 180ms ease;\n}\n\n.os-stage-loading {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: var(--os-paper);\n  color: var(--os-ink-3);\n}\n\n/* ── Bottom SlideThumbStrip (matches Studio SlideThumbStrip.tsx) ── */\n.os-thumbstrip-anchor {\n  pointer-events: none;\n  position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 12px;\n  z-index: 30;\n  display: flex;\n  justify-content: center;\n  padding: 0 20px;\n}\n\n.os-thumbstrip-bar {\n  pointer-events: auto;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  max-width: 100%;\n  background: transparent;\n  border: 0;\n  padding: 0;\n  box-shadow: none;\n}\n\n.os-strip-scroll {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  overflow-x: auto;\n  padding: 2px 4px;\n  scrollbar-width: none;\n}\n\n.os-strip-scroll::-webkit-scrollbar {\n  display: none;\n}\n\n.os-thumb-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  position: relative;\n  flex: none;\n  border-radius: 12px;\n  padding: 5px;\n  cursor: pointer;\n  opacity: 0.82;\n  transition: opacity 150ms ease, background-color 150ms ease;\n}\n\n.os-thumb-btn:hover {\n  background: var(--os-well);\n  opacity: 1;\n}\n\n.os-thumb-btn[data-active=\"true\"] {\n  background: transparent;\n  opacity: 1;\n}\n\n.os-thumb-viewport {\n  position: relative;\n  overflow: hidden;\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  transition: border-color 150ms ease, box-shadow 150ms ease;\n}\n\n.os-thumb-btn:hover .os-thumb-viewport {\n  border-color: var(--os-line-strong);\n}\n\n.os-thumb-btn[data-active=\"true\"] .os-thumb-viewport {\n  border-color: transparent;\n  box-shadow: 0 0 0 2px var(--os-brand);\n}\n\n.os-thumb-iframe {\n  pointer-events: none;\n  position: absolute;\n  left: 0;\n  top: 0;\n  border: 0;\n  background: transparent;\n  transform-origin: top left;\n}\n\n.os-thumb-placeholder {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 100%;\n  height: 100%;\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: var(--os-ink-3);\n}\n\n.os-strip-divider {\n  width: 1px;\n  height: 20px;\n  background: var(--os-line);\n  margin: 0 2px;\n  flex: none;\n}\n\n.os-strip-action {\n  flex: none;\n}\n\n/* ── Reference Gallery (1:1 with Studio ReferenceGallery.tsx) ── */\n.os-gallery-scroll {\n  height: 100%;\n  width: 100%;\n  overflow-y: auto;\n  background: transparent;\n  padding: 16px 24px 28px;\n}\n\n.os-gallery-scroll::-webkit-scrollbar {\n  width: 6px;\n}\n\n.os-gallery-scroll::-webkit-scrollbar-thumb {\n  background: rgba(20, 23, 31, 0.14);\n  border-radius: 999px;\n}\n\n.os-gallery-empty {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  height: 100%;\n  padding: 0 32px;\n  text-align: center;\n}\n\n.os-gallery-empty-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-gallery-empty-desc {\n  margin: 6px 0 0;\n  max-width: 300px;\n  font-size: 12px;\n  line-height: 1.6;\n  color: var(--os-ink-3);\n}\n\n.os-gallery-inner {\n  max-width: 1040px;\n  margin: 0 auto;\n}\n\n.os-gallery-meta {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 16px;\n}\n\n.os-gallery-count {\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-gallery-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 20px;\n}\n\n@container (max-width: 540px) {\n  .os-gallery-scroll {\n    padding: 14px 14px 24px;\n  }\n  .os-gallery-grid {\n    grid-template-columns: 1fr;\n    gap: 16px;\n  }\n}\n\n.os-ref-card {\n  overflow: hidden;\n  border-radius: 16px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  transition:\n    border-color 200ms ease,\n    transform 200ms var(--os-ease);\n}\n\n.os-ref-card:hover {\n  transform: translateY(-2px);\n  border-color: var(--os-line-strong);\n}\n\n.os-ref-media {\n  position: relative;\n  width: 100%;\n  aspect-ratio: 16 / 9;\n  overflow: hidden;\n  background: var(--os-well);\n  cursor: zoom-in;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.os-ref-media-btn {\n  appearance: none;\n  border: 0;\n  padding: 0;\n  display: block;\n}\n\n.os-ref-media img {\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n  transition: transform 300ms var(--os-ease);\n}\n\n.os-ref-card:hover .os-ref-media img {\n  transform: scale(1.018);\n}\n\n.os-ref-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 12px;\n}\n\n.os-ref-label {\n  font-size: 12px;\n  color: var(--os-ink-3);\n}\n\n.os-ref-actions {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  transition: opacity 150ms ease;\n}\n\n@media (hover: hover) {\n  .os-ref-actions[data-pinned=\"false\"] {\n    opacity: 0;\n  }\n  .os-ref-card:hover .os-ref-actions,\n  .os-ref-card:focus-within .os-ref-actions {\n    opacity: 1;\n  }\n}\n\n.os-ref-btn {\n  appearance: none;\n  border: 0;\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 8px;\n  background: var(--os-well);\n  color: var(--os-ink-2);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  cursor: pointer;\n  transition:\n    background-color 150ms var(--os-ease),\n    color 150ms var(--os-ease),\n    transform 120ms var(--os-ease);\n}\n\n.os-ref-btn:hover {\n  background: var(--os-hover);\n  color: var(--os-ink);\n}\n\n.os-ref-btn:active {\n  transform: scale(0.985);\n}\n\n.os-ref-btn[data-copied=\"true\"] {\n  background: var(--os-brand-soft);\n  color: var(--os-brand-tag-ink);\n}\n\n/* Exploration pool */\n.os-explore-section {\n  width: 100%;\n}\n\n.os-explore-divider {\n  margin-top: 28px;\n  padding-top: 20px;\n  border-top: 1px solid var(--os-line);\n}\n\n.os-explore-head {\n  margin-bottom: 12px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.os-explore-title {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n}\n\n.os-explore-grid {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 16px;\n}\n\n@container (max-width: 720px) {\n  .os-explore-grid {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n}\n\n@container (max-width: 480px) {\n  .os-explore-grid {\n    grid-template-columns: 1fr;\n  }\n}\n\n.os-explore-name {\n  font-family: var(--os-mono);\n  font-size: 12px;\n  color: var(--os-ink-2);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.os-explore-opt {\n  font-size: 11px;\n  color: var(--os-ink-3);\n  flex: none;\n}\n\n/* ── Studio-matched Lightbox Modal ─────────────────────── */\n.os-lightbox-backdrop {\n  position: fixed;\n  inset: 0;\n  z-index: 9999;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  background: rgba(0, 0, 0, 0.76);\n  backdrop-filter: blur(6px);\n  padding: 24px;\n}\n\n.os-lightbox-stage {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  max-width: 90vw;\n  max-height: 90vh;\n}\n\n.os-lightbox-frame {\n  position: relative;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  border-radius: 12px;\n}\n\n.os-lightbox-img {\n  max-width: 86vw;\n  max-height: 78vh;\n  border-radius: 12px;\n  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);\n  object-fit: contain;\n  display: block;\n}\n\n.os-lightbox-bar {\n  margin-top: 12px;\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  font-size: 12px;\n  color: rgba(255, 255, 255, 0.85);\n}\n\n.os-lightbox-info {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.os-lightbox-label {\n  font-weight: 500;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.os-lightbox-counter {\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  color: rgba(255, 255, 255, 0.55);\n  white-space: nowrap;\n}\n\n.os-lightbox-pager {\n  display: flex;\n  align-items: center;\n  gap: 2px;\n  padding: 2px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.15);\n  background: rgba(255, 255, 255, 0.1);\n  backdrop-filter: blur(8px);\n  overflow-x: auto;\n  max-width: 55vw;\n  scrollbar-width: none;\n}\n\n.os-lightbox-pager::-webkit-scrollbar {\n  display: none;\n}\n\n.os-lightbox-page-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  height: 24px;\n  min-width: 26px;\n  padding: 0 6px;\n  border-radius: 999px;\n  font-family: var(--os-mono);\n  font-size: 11px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  color: rgba(255, 255, 255, 0.72);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-lightbox-page-btn:hover {\n  color: #ffffff;\n}\n\n.os-lightbox-page-btn[data-active=\"true\"] {\n  background: var(--os-brand);\n  color: #ffffff;\n}\n\n.os-lightbox-close-pill {\n  appearance: none;\n  border: 0;\n  border-radius: 999px;\n  background: rgba(255, 255, 255, 0.15);\n  color: #ffffff;\n  padding: 4px 12px;\n  font: inherit;\n  font-size: 12px;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\n.os-lightbox-close-pill:hover {\n  background: rgba(255, 255, 255, 0.25);\n}\n\n.os-lightbox-nav {\n  appearance: none;\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n  z-index: 10;\n  width: 40px;\n  height: 40px;\n  border-radius: 999px;\n  border: 0;\n  background: rgba(255, 255, 255, 0.14);\n  color: #ffffff;\n  backdrop-filter: blur(8px);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  padding: 0;\n  transition: background-color 140ms ease, transform 120ms ease;\n}\n\n.os-lightbox-nav:hover {\n  background: rgba(255, 255, 255, 0.24);\n}\n\n.os-lightbox-nav:active {\n  transform: translateY(-50%) scale(0.95);\n}\n\n.os-lightbox-nav[data-dir=\"prev\"] {\n  left: 20px;\n}\n\n.os-lightbox-nav[data-dir=\"next\"] {\n  right: 20px;\n}\n\n/* ── Subtle Studio Pill Toast ─────────────────────────── */\n.os-toast {\n  pointer-events: none;\n  position: absolute;\n  right: 16px;\n  top: 12px;\n  z-index: 70;\n  border-radius: 999px;\n  border: 1px solid var(--os-line);\n  background: rgba(255, 255, 255, 0.95);\n  padding: 6px 14px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--os-ink);\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);\n  backdrop-filter: blur(12px);\n}\n\n/* ── Spinner & Tab Title Chip ─────────────────────────── */\n@keyframes os-spin {\n  from {\n    transform: rotate(0deg);\n  }\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.os-spinner {\n  width: 13px;\n  height: 13px;\n  border: 1.6px solid currentColor;\n  border-right-color: transparent;\n  border-radius: 999px;\n  display: inline-block;\n  animation: os-spin 680ms linear infinite;\n}\n\n.oil-slide-title-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n/* ── Fullscreen Presentation Overlay ──────────────────── */\n.os-canvas-fullscreen {\n  position: fixed !important;\n  inset: 0 !important;\n  z-index: 9999 !important;\n  width: 100vw !important;\n  height: 100vh !important;\n  background: #0b0d11 !important;\n}\n\n.os-canvas-fullscreen .os-stage-frame {\n  border-radius: 6px;\n  box-shadow:\n    0 24px 80px rgba(0, 0, 0, 0.55),\n    0 0 0 1px rgba(255, 255, 255, 0.08);\n}\n\n.os-fs-close {\n  position: fixed;\n  top: 16px;\n  right: 20px;\n  z-index: 10001;\n  width: 36px;\n  height: 36px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.15);\n  background: rgba(0, 0, 0, 0.55);\n  color: rgba(255, 255, 255, 0.82);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  backdrop-filter: blur(10px);\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-fs-close:hover {\n  background: rgba(0, 0, 0, 0.8);\n  color: #ffffff;\n}\n\n.os-fs-controls {\n  position: fixed;\n  bottom: 16px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 10001;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 6px 12px;\n  border-radius: 999px;\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  background: rgba(0, 0, 0, 0.65);\n  color: rgba(255, 255, 255, 0.9);\n  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);\n  backdrop-filter: blur(12px);\n}\n\n.os-fs-btn {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  width: 28px;\n  height: 28px;\n  border-radius: 999px;\n  color: rgba(255, 255, 255, 0.85);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.os-fs-btn:hover:not(:disabled) {\n  background: rgba(255, 255, 255, 0.12);\n}\n\n.os-fs-btn:disabled {\n  opacity: 0.3;\n  cursor: not-allowed;\n}\n\n.os-fs-counter {\n  min-width: 54px;\n  text-align: center;\n  font-family: var(--os-mono);\n  font-size: 12px;\n  font-variant-numeric: tabular-nums;\n  letter-spacing: 0.04em;\n  color: rgba(255, 255, 255, 0.85);\n}\n\n.os-fs-divider {\n  width: 1px;\n  height: 16px;\n  background: rgba(255, 255, 255, 0.15);\n  margin: 0 2px;\n}\n\n.os-fs-exit {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  height: 28px;\n  padding: 0 10px;\n  border-radius: 999px;\n  color: rgba(255, 255, 255, 0.9);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  cursor: pointer;\n  transition: background-color 140ms ease, color 140ms ease;\n}\n\n.os-fs-exit:hover {\n  background: rgba(255, 255, 255, 0.12);\n}\n\n.os-fs-exit[data-active=\"true\"] {\n  background: rgba(255, 255, 255, 0.92);\n  color: var(--os-ink);\n}\n\n/* ── Studio-matched Light Draft vs HTML Split-Curtain Compare ── */\n.os-compare-overlay {\n  position: absolute;\n  inset: 0;\n  z-index: 25;\n  user-select: none;\n  container-type: inline-size;\n}\n\n.os-compare-img {\n  pointer-events: none;\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  object-fit: cover;\n  display: block;\n}\n\n.os-compare-scrubber {\n  position: absolute;\n  inset: 0;\n  cursor: ew-resize;\n  touch-action: pan-y;\n}\n\n.os-compare-scrubber:focus-visible {\n  outline: 2px solid var(--os-brand);\n  outline-offset: -3px;\n}\n\n.os-compare-divider {\n  pointer-events: none;\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  transform: translateX(-50%);\n}\n\n.os-compare-line {\n  width: 2px;\n  height: 100%;\n  background: var(--os-surface);\n  box-shadow:\n    0 0 0 1px rgba(20, 23, 31, 0.32),\n    0 2px 12px rgba(0, 0, 0, 0.28);\n}\n\n.os-compare-handle {\n  position: absolute;\n  left: 50%;\n  top: 50%;\n  transform: translate(-50%, -50%);\n  width: 36px;\n  height: 36px;\n  border-radius: 999px;\n  background: var(--os-brand);\n  color: var(--os-surface);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  box-shadow:\n    0 6px 20px rgba(20, 56, 128, 0.28),\n    0 0 0 2px rgba(255, 255, 255, 0.95);\n}\n\n/* Light bottom-corner badges matching Studio HtmlCanvasEditor.tsx */\n.os-compare-badge {\n  pointer-events: none;\n  position: absolute;\n  bottom: 12px;\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink-2);\n  padding: 4px 10px;\n  font-size: 12px;\n  font-weight: 500;\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-compare-badge-left {\n  left: 12px;\n}\n\n.os-compare-badge-right {\n  right: 12px;\n}\n\n@container (max-width: 640px) {\n  .os-compare-badge {\n    bottom: 52px;\n    padding: 3px 8px;\n    font-size: 11px;\n  }\n}\n\n.os-compare-empty {\n  pointer-events: none;\n  position: absolute;\n  left: 50%;\n  bottom: 56px;\n  transform: translateX(-50%);\n  border-radius: 8px;\n  border: 1px solid var(--os-line);\n  background: var(--os-surface);\n  color: var(--os-ink-2);\n  padding: 6px 12px;\n  font-size: 12px;\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  box-shadow: var(--os-shadow-btn);\n}\n\n.os-compare-controls {\n  position: absolute;\n  bottom: 12px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 30;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.os-compare-segmented {\n  border: 1px solid var(--os-line);\n  box-shadow: var(--os-shadow-raised);\n}\n\n.os-compare-close {\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border-radius: 8px;\n  color: var(--os-ink-2);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  box-shadow: var(--os-shadow-raised);\n  cursor: pointer;\n}\n\n.os-compare-close:hover {\n  color: var(--os-ink);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .os-workspace *,\n  .os-workspace *::before,\n  .os-workspace *::after {\n    transition-duration: 0.01ms !important;\n  }\n}\n\n/* Staged PPT creation, independent from the legacy HTML export toolbar. */\n.os-workflow { padding: 12px 16px; display: grid; gap: 9px; flex: 0 0 auto; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }\n.os-workflow p, .os-workflow ol { margin: 0; }\n.os-workflow-steps { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0; list-style: none; font-size: 12px; }\n.os-workflow-steps li { opacity: .64; }\n.os-workflow-steps li[aria-current=\"step\"] { opacity: 1; font-weight: 700; }\n.os-workflow-outline { max-height: 180px; overflow: auto; padding: 8px 8px 0 27px; }\n.os-workflow-outline li { padding: 2px 0 6px; }\n.os-workflow-outline span { display: block; white-space: pre-wrap; font-size: .9em; margin-top: 3px; }\n.os-workflow-actions { display: flex; flex-wrap: wrap; row-gap: 8px; column-gap: 8px; align-items: center; }\n.os-workflow-actions:empty { display: none; }\n.os-workflow-actions select { margin-inline-start: 6px; }\n\n.os-channel-tools { display: flex; justify-content: flex-end; padding: 5px 12px; }\n.os-image-settings {\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  min-height: 0;\n  padding: 16px;\n  overflow: auto;\n  font-size: 13px;\n}\n.os-image-settings h3, .os-image-settings h4, .os-image-settings p { margin: 0; }\n.os-image-settings h3 { font-size: 19px; font-weight: 650; }\n.os-image-settings h4 { font-size: 14px; font-weight: 650; }\n.os-image-settings p, .os-image-section-title > span, .os-image-detect > span {\n  color: var(--os-ink-2);\n  font-size: 12px;\n  line-height: 1.5;\n}\n.os-image-heading, .os-image-section-title, .os-image-actions, .os-image-detect, .os-image-model-tools {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n.os-image-heading, .os-image-section-title { justify-content: space-between; }\n.os-image-heading > div { display: grid; gap: 3px; min-width: 0; }\n.os-image-heading { align-items: flex-start; flex-wrap: nowrap; }\n.os-image-heading > button { flex-shrink: 0; }\n.os-image-editor, .os-image-card, .os-image-catalog { display: grid; gap: 10px; min-width: 0; }\n.os-image-card {\n  margin: 0;\n  padding: 12px;\n  border: 1px solid var(--os-line);\n  border-radius: 10px;\n  background: var(--os-surface);\n}\n.os-image-actions { justify-content: flex-end; }\n.os-image-card label { display: grid; gap: 4px; font-size: 12px; }\n.os-image-card .os-image-checkbox { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }\n.os-image-card input:not([type=checkbox]), .os-image-card select {\n  min-width: 0;\n  width: 100%;\n  padding: 7px 9px;\n  color: var(--os-ink);\n  background: var(--os-surface);\n  border: 1px solid var(--os-line-strong);\n  border-radius: 6px;\n  font: inherit;\n}\n.os-image-model-tools :is(input, select) { flex: 1 1 128px; }\n.os-image-model-list .os-image-badge { margin-left: auto; flex-shrink: 0; }\n.os-image-model-list {\n  display: grid;\n  gap: 6px;\n  max-height: 185px;\n  overflow: auto;\n  padding: 8px;\n  border: 1px solid var(--os-line);\n  border-radius: 6px;\n}\n.os-image-rows, .os-image-chips { list-style: none; margin: 0; padding: 0; }\n.os-image-row {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n  padding: 9px 0;\n  border-top: 1px solid var(--os-line);\n}\n.os-image-row-text { display: grid; gap: 2px; flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }\n.os-image-row-text > span { color: var(--os-ink-2); font-size: 11px; }\n.os-image-badge, .os-image-chips li {\n  padding: 3px 7px;\n  border-radius: 5px;\n  background: var(--os-well);\n  color: var(--os-ink-2);\n  font-size: 11px;\n}\n.os-image-badge-default { background: var(--os-brand-soft); color: var(--os-brand-tag-ink); }\n.os-image-chips { display: flex; flex-wrap: wrap; gap: 5px; }\n.os-image-chips li { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; min-width: 0; }\n.os-image-chips button { color: inherit; border: 0; background: transparent; cursor: pointer; }\n.os-image-settings .os-image-error {\n  padding: 8px 10px;\n  border: 1px solid var(--os-line-strong);\n  border-radius: 6px;\n  color: var(--os-ink);\n}\n\n.os-design-controls { padding: 0 10px 10px; }\n.os-review-actions, .os-review-bar, .os-review-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.os-new-designs { margin-top: 12px; }\n.os-design-history, .os-feedback { display: grid; gap: 8px; margin: 10px 0; }\n.os-feedback textarea, .os-feedback select, .os-design-history select, .os-review-bar select {\n  color: inherit; background: var(--os-surface, Canvas); font: inherit; border: 1px solid var(--os-border, #aab2bd);\n  border-radius: 6px; padding: 6px 8px; max-width: 100%; box-sizing: border-box;\n}\n.os-feedback textarea { width: 100%; resize: vertical; }\n.os-slide-review { box-sizing: border-box; height: 100%; overflow: auto; padding: 12px; display: grid; gap: 10px; align-content: start; min-width: 0; }\n.os-review-bar { justify-content: space-between; }\n.os-review-stage { background: rgba(128,128,128,.09); border-radius: 8px; overflow: hidden; }\n.os-review-image { display: grid; place-items: center; width: 100%; min-height: 24px; }\n.os-review-image img { display: block; max-width: 100%; max-height: 55vh; object-fit: contain; }\n.os-review-stage img { width: 100%; }\n.os-review-nav { justify-content: center; font-variant-numeric: tabular-nums; }\n.os-review-strip { display: flex; gap: 6px; overflow-x: auto; padding: 3px; }\n.os-review-strip button { flex: 0 0 80px; background: transparent; color: inherit; padding: 3px; border: 1px solid transparent; border-radius: 5px; cursor: pointer; }\n.os-review-strip .os-review-image { height: 48px; }\n.os-review-strip img { max-height: 48px; }\n.os-review-strip [aria-current=\"page\"] { border-color: var(--os-accent, #477beb); }\n.os-review-theater { position: fixed; inset: 0; z-index: 10000; background: var(--os-surface, Canvas); overflow: auto; }\n.os-review-theater .os-review-stage img { max-height: 72vh; }\n\n.os-outline-editor { max-height: 48vh; overflow: auto; }\n.os-outline-editor fieldset { border: 0; padding: 0; min-width: 0; }\n.os-outline-editor ol { list-style: none; margin: 8px 0; padding: 0; }\n.os-outline-editor li, .os-brand-form { background: var(--os-surface); padding: 9px; border: 1px solid var(--os-line); border-radius: 8px; margin-bottom: 6px; display: grid; gap: 6px; }\n.os-outline-editor [draggable] { cursor: grab; margin-right: auto; font-variant-numeric: tabular-nums; }\n.os-outline-editor input, .os-outline-editor textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--os-paper); border: 1px solid var(--os-line-strong); border-radius: 5px; padding: 6px; }\n.os-brand-form label { display: grid; gap: 4px; }\n.os-outline-editor button:not(.os-btn-primary), .os-region-review button:not(.os-btn-primary) { border-radius: 5px; padding: 3px 7px; border: 1px solid var(--os-line-strong); background: var(--os-surface); color: var(--os-ink); cursor: pointer; }\n.os-region-stage { display:flex; justify-content:center; }\n.os-region-surface { position:relative; width:fit-content; max-width:100%; align-self:center; }\n.os-region-stage .os-region-surface img { width:auto; max-width:100%; pointer-events:none; }\n.os-region-surface.is-drawing { touch-action:none; user-select:none; cursor:crosshair; }\n.os-region-box { position:absolute; pointer-events:none; border:2px solid var(--os-brand); box-sizing:border-box; background:rgba(58,131,239,.12); }\n.os-region-review { padding:8px 12px; border:1px solid var(--os-line); border-radius:8px; }\n\n/* Staged presentation workspace */\n.os4 * { box-sizing:border-box; }\n.os4 button, .os4 select, .os4 input, .os4 textarea { font:inherit; color:inherit; }\n.os4 button, .os4 select { cursor:pointer; }\n.os4 button { border:1px solid #dfe5df; border-radius:8px; background:white; padding:7px 13px; white-space:nowrap; display:inline-flex; gap:8px; align-items:center; justify-content:center; font-weight:600; }\n.os4 button:hover { border-color:#86a797; background:#f4f8f4; }\n.os4 button:focus-visible, .os4 select:focus-visible { outline:2px solid #2c785b; outline-offset:2px; }\n.os4 button.primary { background:#205341; border-color:#205341; color:white; padding:10px 16px; }\n.os4 button.primary:hover { background:#143d2f; }\n.os4 button.ghost { background:transparent; border-color:transparent; color:#536358; }\n.os4 button:disabled { opacity:.43; cursor:not-allowed; }\n.os4 .bar, .os4 .foot { display:flex; align-items:center; justify-content:space-between; padding:14px 30px; background:#fff; }\n.os4 .bar { border-bottom:1px solid #e6ebe6; min-height:62px; }\n.os4 .brand, .os4 .barRight, .os4 .group, .os4 .smallrow { display:flex; align-items:center; gap:10px; }\n.os4 .brand strong { font-size:18px; letter-spacing:-.65px; }\n.os4 .brand small { border-left:1px solid #dce5df; padding-left:12px; color:#5f6f65; }\n.os4 .logomark { width:28px; height:28px; background:#dbeadd; border-radius:8px; color:#205341; display:grid; place-items:center; }\n.os4 .icon { width:16px; height:16px; display:inline-block; vertical-align:middle; flex:none; }\n.os4 .steps { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; padding:0 30px; background:#fff; border-bottom:1px solid #e6ebe6; }\n.os4 .step { display:flex; align-items:center; justify-content:flex-start; gap:9px; border:0; border-bottom:2px solid transparent; background:transparent; border-radius:0; padding:11px 12px; color:#607066; }\n.os4 .step:hover { border-color:#96baa5; }\n.os4 .step.current { background:#f3f7f1; color:#205341; border-color:#347359; }\n.os4 .step span:first-child { width:24px; height:24px; border:1px solid #dce5dd; border-radius:7px; display:grid; place-items:center; font-size:11px; font-variant-numeric:tabular-nums; }\n.os4 .step.current span:first-child { background:#205341; color:white; border-color:#205341; }\n.os4 .step.done span:first-child { background:#e9f2ea; color:#2b664e; }\n.os4 .step em { font-style:normal; font-size:11px; color:#6e7e74; font-weight:400; margin-left:4px; }\n.os4 main { padding:24px 30px 20px; flex:1; }\n.os4 .intro { display:flex; align-items:flex-end; justify-content:space-between; margin-bottom:18px; gap:12px; }\n.os4 .eyebrow { font-size:11px; letter-spacing:1.5px; color:#537364; font-weight:700; display:flex; align-items:center; gap:8px; }\n.os4 .eyebrow:before { content:\"\"; width:15px; height:1px; background:#6f9b83; }\n.os4 .intro h1 { margin:4px 0 3px; font-size:30px; line-height:1.3; letter-spacing:-1.1px; }\n.os4 .intro p { margin:0; color:#5c6c61; }\n.os4 .work { display:grid; grid-template-columns:224px minmax(0,1fr); gap:14px; align-items:stretch; min-height:480px; }\n.os4 .panel { background:white; border:1px solid #dfe7df; border-radius:12px; overflow:hidden; min-width:0; }\n.os4 .phead { display:flex; align-items:center; justify-content:space-between; padding:12px 15px; gap:8px; border-bottom:1px solid #ebefea; min-height:54px; }\n.os4 .phead strong { font-size:14px; }\n.os4 .muted { font-size:12px; color:#68776d; }\n.os4 .badge { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; padding:3px 8px; border-radius:5px; background:#edf4ea; color:#37644c; font-size:11px; font-weight:700; }\n.os4 .badge.gray { background:#eff1ed; color:#667267; }\n.os4 .badge.warn { background:#fff1d7; color:#79520e; }\n.os4 .leftinner { padding:8px; }\n.os4 .listbtn { display:flex; width:100%; justify-content:flex-start; border-color:transparent; white-space:normal; text-align:left; min-height:48px; padding:8px; gap:8px; }\n.os4 .listbtn.active { background:#edf4ec; border-color:#d1e2d4; color:#1e533e; }\n.os4 .listbtn .num { font:11px/1 ui-monospace,monospace; color:#658174; }\n.os4 .listbtn .label { flex:1; }\n.os4 .listbtn .grip { color:#9da9a1; }\n.os4 .asideFoot { padding:10px 11px; border-top:1px solid #edf0ec; }\n.os4 .asideFoot button { width:100%; }\n.os4 .form { padding:15px 19px; }\n.os4 .field { display:block; margin:0 0 13px; font-weight:650; font-size:12px; }\n.os4 .field span { display:block; margin-bottom:5px; color:#45564b; }\n.os4 .field input, .os4 .field textarea { display:block; width:100%; border:1px solid #dce5dd; border-radius:8px; background:#fcfdfa; padding:8px 10px; outline:none; font-size:14px; }\n.os4 .field input:focus, .os4 .field textarea:focus { border-color:#568768; }\n.os4 .field textarea { resize:vertical; min-height:100px; }\n.os4 .settingsBand { display:flex; align-items:center; gap:13px; flex-wrap:wrap; padding:11px 12px; border:1px solid #e3ebe3; background:#f5f8f2; border-radius:8px; }\n.os4 .settingsBand label { font-size:12px; color:#475e51; font-weight:600; display:flex; align-items:center; gap:9px; }\n.os4 .settingsBand select { border:1px solid #dbe4db; border-radius:6px; background:#fff; padding:4px 7px; max-width:180px; }\n.os4 .seg { display:inline-flex; gap:2px; border:1px solid #dbe5dc; background:#f2f5f0; border-radius:7px; padding:2px; }\n.os4 .seg button { background:transparent; border:0; font-size:12px; padding:4px 9px; border-radius:5px; }\n.os4 .seg button.active { background:#fff; box-shadow:0 1px 2px #20382922; color:#215640; }\n.os4 .hint { padding:9px 12px; border-left:2px solid #82a890; background:#f4f8f2; color:#4c6556; font-size:12px; }\n.os4 .stageside { display:flex; flex-direction:column; }\n.os4 .stagebody { padding:12px 14px 11px; background:#eef2ed; display:grid; place-items:center; min-height:330px; }\n.os4 .stagebody.compare { grid-template-columns:1fr 1fr; gap:12px; align-content:center; }\n.os4 .candidate { display:block; width:100%; text-align:left; padding:7px; margin-bottom:7px; border-radius:8px; }\n.os4 .candidate.active { background:#edf5ec; border-color:#8ab29b; color:#235642; }\n.os4 .cmeta { display:flex; align-items:center; justify-content:space-between; gap:5px; padding:5px 1px 0; }\n.os4 .cmeta span { font-size:12px; }\n.os4 .stagefoot { padding:8px 12px; display:flex; justify-content:space-between; align-items:center; gap:7px; border-top:1px solid #e7eee7; background:white; }\n.os4 .stagefoot button { font-size:12px; padding:5px 9px; }\n.os4 .pagenav { font-variant-numeric:tabular-nums; }\n.os4 .layers { padding:9px; }\n.os4 .layers button { width:100%; justify-content:space-between; margin-bottom:7px; font-size:12px; }\n.os4 .layers button.active { border-color:#8eb6a0; background:#edf5ed; }\n.os4 .layers hr { border:0; border-top:1px solid #e6ede6; margin:9px 0; }\n.os4 .previewThumb { display:grid; grid-template-columns:73px 1fr; gap:8px; align-items:center; }\n.os4 .previewThumb span span { display:block; }\n.os4 .previewThumb .num { display:block; margin-bottom:4px; }\n.os4 .splitbar { display:flex; gap:10px; justify-content:space-between; padding:0 10px; align-items:center; }\n.os4 .bottomnote { display:flex; flex-direction:column; gap:2px; }\n.os4 .bottomnote b { font-size:13px; color:#314b3d; }\n.os4 .foot { min-height:70px; border-top:1px solid #e1e9e0; position:sticky; bottom:0; z-index:3; }\n.os4 .foot small { color:#596c60; }\n.os4 .statusdot { width:7px; height:7px; border-radius:50%; background:#528768; display:inline-block; margin-right:5px; }\n.os4 dialog { width:min(440px,92vw); border:1px solid #d6e4d8; border-radius:13px; padding:18px; box-shadow:0 20px 80px #10251833; }\n.os4 dialog::backdrop { background:#16271e55; }\n.os4 dialog textarea { width:100%; min-height:90px; padding:10px; border:1px solid #dbe5dc; border-radius:7px; }\n.os4 button.remove { padding:5px 8px; font-size:12px; }\n.os4 .sidehint { margin:8px 7px; color:#68776d; font-size:11px; }\n.os4 .tiny { font-size:11px; }\n@container (max-width: 650px) {\n.os4 .bar, .os4 .foot { padding:10px 14px; }\n.os4 .steps { padding:0 10px; }\n.os4 .step { padding:8px 5px; gap:4px; justify-content:center; font-size:12px; }\n.os4 .step em, .os4 .brand small { display:none; }\n.os4 main { padding:15px 12px; }\n.os4 .intro h1 { font-size:23px; }\n.os4 .intro { align-items:flex-start; flex-wrap:wrap; }\n.os4 .work { grid-template-columns:minmax(0,1fr); min-height:0; }\n.os4 .leftinner { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }\n.os4 .stagebody { min-height:0; }\n.os4 .foot { position:static; gap:8px; flex-wrap:wrap; }\n.os4 .phead { min-height:42px; padding:8px 11px; }\n.os4 .barRight button { font-size:12px; padding:5px 8px; }\n.os4 .stagefoot { flex-wrap:wrap; }\n}\n.os-studio-host { min-height: 0; height: 100%; overflow: hidden; }\n.os4 {\n  container-type: inline-size; flex: 1; display: flex; flex-direction: column;\n  width: 100%; height: 100%; min-width: 0; min-height: 0;\n  background: #fbfcf9; color: #202923; color-scheme: light;\n  font: 14px/1.55 Inter, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Microsoft Yahei\", sans-serif;\n  --os-brand: #205341; --os-ink: #202923;\n}\n.os4 > main { min-height: 0; overflow: auto; scrollbar-gutter: stable; }\n.os4 > .bar, .os4 > .steps, .os4 > .foot { flex: none; }\n.os4 .work { min-height: min(430px, 55vh); grid-template-columns: clamp(155px, 24cqw, 224px) minmax(0,1fr); }\n.os4 .rail { display: flex; flex-direction: column; align-self: start; }\n.os4 .leftinner { overflow: auto; max-height: 58vh; }\n.os4 .listbtn .label { min-width: 0; word-break: break-word; line-height: 1.4; }\n.os4 .form { margin: 0; border: 0; min-width: 0; }\n.os4 .field input, .os4 .field textarea { color: #202923; font-weight: 400; line-height: 1.55; }\n.os4 .move-actions, .os4 .project-switch, .os4 .sync-row { display: flex; gap: 8px; align-items: center; }\n.os4 .move-actions { margin-top: 12px; }\n.os4 .move-actions button, .os4 .project-switch :is(select,button) { font-size: 12px; }\n.os4 .project-switch { padding: 6px 16px; border-bottom: 1px solid #e6ebe6; }\n.os4 .project-switch select { max-width: 70%; }\n.os4 .foot { position: static; gap: 10px; }\n.os4 .foot .group, .os4 .stagefoot, .os4 .stagefoot .group { flex-wrap: wrap; }\n.os4 .stagebody { min-height: clamp(200px, 32cqw, 340px); }\n.os4 .stagebody.compare { grid-template-columns: repeat(auto-fit,minmax(min(170px,100%),1fr)); }\n.os4 .compare-item { display: grid; white-space: normal; width: 100%; }\n.os4 .compare-item.active { border-color: #347359; }\n.os4 .image-zoom { background: none; border: none; padding: 0; width: 100%; cursor: zoom-in; }\n.os4 .candidate .os-review-image img { max-height: 115px; }\n.os4 .previewThumb .os-review-image img { max-height: 52px; }\n.os4 .stagebody img, .os4 .studio-dialog img { height: auto; max-width: 100%; display: block; }\n.os4 .stagebody .os-review-stage { padding: 0; border: none; background: transparent; min-width: 0; width: 100%; }\n.os4 .review-body > :is(.os-feedback,.os-region-review) { width: 100%; }\n.os4 .thumb-empty, .os4 .empty-preview { padding: 13px; color: #68776d; text-align: center; white-space: normal; }\n.os4 .style-notes, .os4 .os-design-controls, .os4 .os-feedback { margin: 8px 14px; }\n.os4 .style-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }\n.os4 details summary { cursor: pointer; font-weight: 600; }\n.os4 .preview-tabs { align-self: flex-start; margin: 10px 14px; }\n/* Both versions share a slide-sized frame so the divider tracks the image at any zoom. */\n.os4 .editable-compare-body { gap: 8px; grid-template-columns: minmax(0, 1fr); align-content: center; }\n.os4 .editable-compare-frame {\n  position: relative;\n  max-width: 100%;\n  width: fit-content;\n  isolation: isolate;\n  overflow: hidden;\n  border-radius: 3px;\n  box-shadow: 0 1px 5px #1d332634;\n}\n.os4 .editable-compare-frame .editable-compare-base { width: auto; max-height: 55vh; }\n.os4 .editable-compare-frame .editable-compare-layer { height: 100%; object-fit: fill; }\n.os4 .editable-compare-frame .os-compare-badge { bottom: 8px; font-size: 11px; }\n.os4 .editable-compare-frame .os-compare-handle { width: 30px; height: 30px; }\n.os4 .editable-compare-status { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--os-ink-2); font-size: 12px; }\n.os4 .studio-dialog .editable-compare-body { min-height: 0; }\n.os4 .studio-dialog .editable-compare-base { max-height: 64vh; }\n.os4 .studio-dialog .editable-compare-body + .pagenav { justify-content: center; margin-top: 8px; }\n.os4 .object-box { position: absolute; border: 2px solid #267a5c; background: #29b47820; pointer-events: none; }\n.os4 .object-list { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); gap: 6px; max-height: 170px; overflow: auto; margin-top: 8px; }\n.os4 .object-list button { min-width: 0; margin: 0; }\n.os4 .object-list button span { overflow: hidden; text-overflow: ellipsis; }\n.os4 .sync-row { margin-top: 8px; }\n.os4 .sync-row button { width: auto; margin: 0; }\n.os4 .studio-dialog { padding: 0; max-height: 88vh; overflow: auto; color: #202923; background: #fff; }\n.os4 .studio-dialog.wide { width: min(900px,92vw); }\n.os4 .dialog-body { padding: 15px; }\n.os4 .dialog-body .os-image-settings { height: auto; max-height: none; padding: 0; }\n.os4 .brand-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid #e6ebe6; }\n.os4 .brand-row small { display: block; }\n.os4 .brand-row + .group { margin-top: 10px; }\n.os4 .phead strong { min-width: 0; overflow-wrap: anywhere; }\n.os4 .pagenav { flex-shrink: 0; font-size: 12px; }\n.os4 .os-btn-primary { background: #205341; color: #fff; }\n@container (max-width: 650px) {\n  .os4 .work { grid-template-columns: minmax(0,1fr); min-height: 0; gap: 10px; }\n  .os4 .leftinner { max-height: 126px; align-content: start; }\n  .os4 .candidate .os-review-image img { max-height: 64px; }\n  .os4 .stagebody { min-height: 150px; }\n  .os4 .foot { padding: 8px 12px; min-height: auto; }\n  .os4 .bottomnote small { display: none; }\n  .os4 .form { padding: 12px; }\n}\n@container (max-width: 430px) {\n  .os4 .bar, .os4 > main { padding-left: 9px; padding-right: 9px; }\n  .os4 .barRight, .os4 .brand, .os4 .pagenav, .os4 .group { gap: 4px; }\n  .os4 .step { gap: 3px; padding: 8px 1px; }\n  .os4 .step span:first-child { width: 18px; height: 18px; font-size: 10px; }\n  .os4 .previewThumb { grid-template-columns: 45px minmax(0,1fr); }\n  .os4 .foot .group { width: 100%; justify-content: flex-end; }\n  .os4 .foot button { padding: 7px 9px; font-size: 12px; }\n  .os4 .intro p { font-size: 12px; }\n}\n\n/* Reusable presentation materials */\n.os4 { position: relative; }\n.os4 .native-editor { display: grid; gap: 12px; color: #233a2b; }\n.os4 .native-editor header, .os4 .native-save, .os4 .native-type { display:flex; align-items:center; gap:8px; }\n.os4 .native-editor header { justify-content:space-between; }\n.os4 .native-editor header small, .os4 .native-hint, .os4 .native-render-note { color:#587060; font-size:12px; }\n.os4 .native-editor h2 { margin:0; font-size:20px; }\n.os4 .native-board { container-type:inline-size; position:relative; width:100%; margin:auto; overflow:hidden; outline:1px solid #dce4de; box-shadow:0 4px 16px #203c2712; }\n.os4 .native-board button.native-object { appearance:none; position:absolute; display:block; min-width:0; min-height:0; margin:0; padding:0; overflow:hidden; text-align:left; border:0; border-radius:0; white-space:pre-wrap; line-height:1.16; cursor:move; touch-action:none; user-select:none; }\n.os4 .native-board .native-object img { width:100%; height:100%; display:block; object-fit:cover; pointer-events:none; }\n.os4 .native-content { display:block; padding:0 1%; overflow-wrap:anywhere; }\n.os4 .native-grid { height:100%; display:grid; align-content:stretch; font-size:80%; }\n.os4 .native-grid > span { border:1px solid #abb9af; overflow:hidden; }\n.os4 .native-selection { position:absolute; pointer-events:none; outline:2px solid #307657; }\n.os4 .native-handle { position:absolute; right:0; bottom:0; transform:translate(35%,35%); width:14px; height:14px; border:2px solid #fff; border-radius:4px; background:#286848; pointer-events:auto; touch-action:none; cursor:nwse-resize; }\n.os4 .native-inspector { display:grid; grid-template-columns:minmax(96px, 28%) minmax(0,1fr); border:1px solid #dce5de; border-radius:10px; overflow:hidden; }\n.os4 .native-layer-list { background:#f4f7f4; padding:6px; max-height:230px; overflow:auto; }\n.os4 .native-layer-list button { width:100%; text-align:left; justify-content:start; border:1px solid transparent; background:transparent; padding:5px 6px; }\n.os4 .native-layer-list small { color:#587060; font-size:10px; }\n.os4 .native-layer-list span { overflow:hidden; text-overflow:ellipsis; }\n.os4 .native-layer-list button[aria-pressed=true], .os4 .native-type button[aria-pressed=true] { color:#164b32; background:#e1eee3; border-color:#accab4; }\n.os4 .native-fields { display:grid; gap:8px; align-content:start; margin:8px; padding:0; min-width:0; border:0; }\n.os4 .native-fields legend { color:#587060; font-size:12px; font-weight:600; }\n.os4 .native-fields label { display:grid; gap:3px; font-size:12px; }\n.os4 .native-fields :is(input:not([hidden]),textarea) { appearance:none; font:inherit; width:100%; min-width:0; padding:5px 7px; border:1px solid #cfdbd2; color:#1c3325; border-radius:5px; background:white; }\n.os4 .native-fields input[hidden] { display:none; }\n.os4 .native-fields textarea { resize:vertical; }\n.os4 .native-type { align-items:end; }\n.os4 .native-type label { max-width:82px; }\n.os4 .native-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(60px,1fr)); gap:6px; }\n.os4 .native-metric div { position:relative; } .os4 .native-metric small { position:absolute; right:4px; top:5px; color:#687f70; pointer-events:none; }\n.os4 .native-fields .native-metric input { padding-right:15px; }\n.os4 .native-cell-list { display:grid; gap:5px; max-height:175px; overflow:auto; }\n.os4 .native-cell-list > div { display:flex; gap:5px; }\n.os4 .native-cell-list label { flex:1 0 72px; }\n.os4 .native-save { position:sticky; bottom:-15px; background:white; justify-content:end; border-top:1px solid #dee8df; padding:9px 0; }\n.os4 .native-save > :first-child { margin-right:auto; }\n.os4 .native-render-note { margin:2px 14px; }\n\n.os4 .native-inline { position:absolute; z-index:2; padding:0; border:0; outline:2px solid #307657; border-radius:0; background:#fffffff2; resize:none; line-height:1.16; }\n.os4 .native-type { flex-wrap:wrap; }\n.os4 .native-swatches { display:flex; align-items:center; gap:4px; padding:4px 0; }\n.os4 .native-swatches button { width:17px; height:17px; padding:0; border:1px solid #a5b5aa; border-radius:50%; }\n.os4 .native-swatches button[aria-pressed=true] { outline:2px solid #3e7254; outline-offset:1px; }\n\n/* Four-stage DSH studio: the action tray is outside the pane scroll. */\n.os4 > main { flex: 1; }\n.os4 > .foot { box-shadow: 0 -3px 18px #253c2810; }\n.os4 .project-action-error { flex: none; padding: 5px 14px; margin: 0; font-size: 12px; background: #fff2ea; color: #882f1b; overflow-wrap: anywhere; }\n.os4 .outline-sample { display: flex; align-items: center; gap: 6px; color: #496255; font-size: 11px; white-space: nowrap; }\n.os4 .outline-sample .seg button { padding: 4px 8px; min-width: 29px; }\n.os4 .move-actions { flex-wrap: wrap; }\n.os4 button.sample-chosen { color: #225b43; border-color: #c5dec9; background: #eef6ee; }\n.os4 .project-options { border-top: 1px solid #e4ebe4; padding: 12px 15px; display: grid; gap: 8px; color: #253e30; }\n.os4 .project-options-title, .os4 .project-material-line, .os4 .project-switch-row, .os4 .project-logo-row { display: flex; align-items: center; gap: 8px; }\n.os4 .project-material-line, .os4 .project-switch-row { justify-content: space-between; }\n.os4 .project-material-line b, .os4 .project-switch-row b, .os4 .project-material-line small, .os4 .project-switch-row small { display: block; }\n.os4 .project-material-line b, .os4 .project-switch-row b { font-size: 12px; }\n.os4 .project-material-line small, .os4 .project-switch-row small, .os4 .project-legacy { color: #5a6a60; font-size: 11px; }\n.os4 .project-material-line button, .os4 .project-logo-row button { font-size: 11px; padding: 5px 8px; }\n.os4 .project-layout { display: grid; gap: 0; border: 1px solid #e3eae2; border-radius: 9px; padding: 1px 9px; background: #fafcf9; }\n.os4 .project-switch-row { padding: 7px 0; min-height: 43px; }\n.os4 .project-switch-row + .project-switch-row { border-top: 1px solid #e7eee6; }\n.os4 .project-layout button[role=switch] { position: relative; min-width: 34px; width: 34px; height: 20px; padding: 0; border-radius: 99px; border-color: #dae2d9; background: #dfe7de; }\n.os4 .project-layout button[role=switch] i { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #314c4540; }\n.os4 .project-layout button[role=switch][aria-checked=true] { border-color: #285c45; background: #285c45; }\n.os4 .project-layout button[role=switch][aria-checked=true] i { left: 16px; }\n.os4 .project-logo-row { flex-wrap: wrap; padding: 2px 0 8px; }\n.os4 .project-logo-row img { width: 58px; height: 31px; object-fit: contain; background: #fff; border: 1px solid #e0e9df; border-radius: 5px; }\n.os4 .project-legacy { margin: 5px 0; }\n.os4 .project-error { margin: 4px 0; color: #923b24; white-space: pre-line; overflow-wrap: anywhere; font-size: 12px; }\n.os4 .project-material-strip { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }\n.os4 .project-material-strip > div { display: grid; position: relative; place-items: center; width: 49px; height: 35px; border: 1px solid #dfe9df; border-radius: 6px; background: #f3f7f1; }\n.os4 .project-material-strip img { width: 100%; height: 100%; object-fit: cover; border-radius: 5px; }\n.os4 .project-material-strip button { position: absolute; right: 1px; top: 1px; background: #fff; padding: 0 3px; border: 0; line-height: 1.2; font-size: 12px; }\n.os4 .project-picker { display: grid; gap: 10px; }\n.os4 .project-picker-head, .os4 .project-picker-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }\n.os4 .project-picker-head p { margin: 0; color: #586b60; font-size: 12px; flex: 1 0 135px; }\n.os4 .project-picker-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(112px,100%),1fr)); gap: 7px; }\n.os4 .project-picker-grid button { display: grid; position: relative; min-width: 0; text-align: left; padding: 5px; align-content: start; justify-content: stretch; gap: 4px; }\n.os4 .project-picker-grid button > img { display: block; width: 100%; height: 65px; object-fit: contain; background: #f1f5ef; border-radius: 4px; }\n.os4 .project-picker-grid button > span { overflow: hidden; text-overflow: ellipsis; font-size: 10px; }\n.os4 .project-picker-grid button[aria-pressed=true] { border-color: #3d7658; background: #eaf4e9; }\n.os4 .project-picker-grid button i { position: absolute; right: 9px; top: 9px; width: 16px; height: 16px; border: 1px solid #8ba596; border-radius: 50%; background: white; text-align: center; font: 11px/14px sans-serif; }\n.os4 .project-picker-grid button[aria-pressed=true] i { background: #2e644d; border-color: #2e644d; color: white; }\n.os4 .project-picker-empty { background: #f4f7f3; border: 1px dashed #dce6dc; color: #526659; padding: 14px; border-radius: 7px; font-size: 12px; }\n.os4 .project-picker-foot { border-top: 1px solid #e2ebe3; padding: 8px 0 4px; color: #426253; font-size: 12px; }\n@container (min-width: 651px) {\n  .os4 .draft-work.is-compare { grid-template-columns: minmax(0,1fr); }\n  .os4 .draft-work.is-compare > .rail { order: 2; }\n  .os4 .draft-work.is-compare > .rail .leftinner { display: none; }\n  .os4 .draft-work.is-compare > .rail:not(:has(.asideFoot)) { display: none; }\n  .os4 .draft-work.is-compare > .rail .phead { display: none; }\n  .os4 .stagebody.compare { grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); grid-template-columns: none; }\n}\n@container (max-width: 650px) {\n  .os4 .draft-work > .rail .leftinner { display: flex; align-items: start; gap: 5px; overflow-x: auto; }\n  .os4 .draft-work > .rail .candidate { width: clamp(79px,23cqw,126px); min-width: 79px; flex: none; }\n  .os4 .design-mode { display:none; }\n  .os4 .draft-work .compare-item:not(.active) { display:none; }\n  .os4 .draft-work .stagebody.compare { grid-template-columns: minmax(0,1fr); }\n  .os4 .outline-work .rail .leftinner { max-height: 130px; }\n}\n.os4 .stagebody.compare .compare-item { grid-template-columns: minmax(0,1fr); justify-content: stretch; align-content: start; padding: 7px; min-width: 0; }\n.os4 .stagebody.compare .compare-item .os-review-image { aspect-ratio: var(--draft-ratio, 16 / 9); overflow: hidden; border-radius: 5px; background: #e9eee9; }\n.os4 .stagebody.compare .compare-item .os-review-image img { width: 100%; height: 100%; max-height: none; }\n.os4 .stagebody.compare .compare-item > span:last-child { min-height: 24px; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 5px; }\n");
 		// src/client/index.tsx
 		const TAB_ID = "dsh-oil-slide";
 		const TAB_KIND = "oil-slide";

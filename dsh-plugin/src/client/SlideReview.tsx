@@ -20,6 +20,8 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
   const [object,setObject]=useState(-1);
   const [inspection,setInspection]=useState<{key:string; data?:NativePage; error?:string}>();
   const [sending,setSending]=useState(false);
+  const [conversionError,setConversionError]=useState("");
+  const convertLock=useRef(false);
   const [sent,setSent]=useState("");
   const [attempt,retry]=useState(0);
   const revision=w.deckRevision??1;
@@ -50,15 +52,17 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
   const updated=!!changed?.includes(page);
   const pending=sent===fileKey;
   const convert=async(number?:number)=>{
-    if(sending||pending)return;
-    setSending(true);
+    if(convertLock.current||sending||pending)return;
+    convertLock.current=true;setSending(true);setConversionError("");
     try {
       const msg=w.stage==="converting"?t("继续当前可编辑转换，从已有进度继续。","Resume the existing editable conversion."):
         t("我确认图片成稿。使用 ","I approve the image deck. Run ")+(number?"approve-images --number "+number:"approve-images")+
         t("，执行 editable-prepare，仅重建计划中的页面，最后 editable-finalize 并尝试生成可编辑预览。保留原有其他页及纯图版。",
         ", then editable-prepare. Rebuild only planned slides, finalize and render the editable preview. Keep untouched slides and image PPTX.");
-      if(await request(msg))setSent(fileKey);
-    } finally {setSending(false);}
+      if(!await request(msg,false,undefined,true)) throw new Error(t("未提交转换请求，请检查当前会话后重试。","The conversion request was not submitted. Check the conversation and retry."));
+      setSent(fileKey);
+    } catch(e) {setConversionError(String(e));}
+    finally {convertLock.current=false;setSending(false);}
   };
   const waitingForInspection = hasBase && !info;
   const missingPreview = waitingForInspection
@@ -85,7 +89,7 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
     hint={native?t("对照原图检查文字和图形，原图修改后可以按页更新。","Compare native objects with the image and update changed slides individually."):
       t("在右侧直接翻页，圈出要改的位置，或者给整页提意见。","Review each slide here. Select an area or give feedback on the whole slide.")}>
     <Badge tone="gray">{total} {t("页","slides")}</Badge></Intro>
-    <div className="work"><Panel title={native?t("页面状态","Page status"):t("成稿页面","Slides")} meta={<Badge tone="gray">v{revision}</Badge>}>
+    <div className="work slide-review-work"><Panel title={native?t("页面状态","Page status"):t("成稿页面","Slides")} meta={<Badge tone="gray">v{revision}</Badge>}>
       <div className="leftinner">{w.outline.map((p,i)=>{const n=i+1;const s=deck.slides.find(a=>a.slideNumber===n);return <button key={n} aria-current={n===page?"page":undefined}
         className={"listbtn "+(native?"":"previewThumb ")+(page===n?"active":"")} onClick={()=>onPage(n)}>
         {!native && (s?image(s,true):<span className="thumb-empty">{folio(n)}</span>)}<span className="label"><span className="num">{folio(n)}</span> {p.title}</span>
@@ -111,12 +115,15 @@ export function SlideReview(props: StageProps & { step: 3|4; page: number; onPag
             <span>{o.label}</span><small>{{text:t("文字","Text"),image:t("图片","Image"),table:t("表格","Table"),shape:t("形状","Shape")}[o.kind]}</small></button>)}</div></details>}
         {updated && <div className="sync-row"><Badge tone="warn">{t("原图已更新","Source changed")}</Badge><button disabled={blocked||w.stage==="converting"} onClick={()=>void convert(page)}>{t("只更新这一页","Update just this slide")}</button></div>}</div>}
       </section></div></main>
-    <Footer status={pending?t("转换请求已发送","Conversion requested"):w.stage==="converting"?t("正在转换可编辑版","Converting editable deck"):native?
+    {conversionError&&<div className="project-action-error" role="alert">{conversionError}</div>}
+    <Footer status={sending?t("正在提交转换…","Submitting conversion…"):pending?t("转换请求已发送","Conversion requested"):w.stage==="converting"?t("正在转换可编辑版","Converting editable deck"):native?
       (hasBase?(changed?.length?t("有页面待更新","Changes pending"):t("检查可编辑文件","Review editable file")):t("可编辑转换为可选步骤","Editable conversion is optional")):
       (w.imagePptxRelPath?t("纯图版已生成","Image PPTX ready"):t("成稿生成中","Producing slides"))}
       hint={!native && !w.imagePptxRelPath?w.produced+" / "+total+t(" 页已生成"," slides ready"):native?t("可在面板内编辑，保存后下载新版 PPTX。","Edit here, save changes and download the updated PPTX."):t("满意后可直接下载纯图版。","Download the image deck when ready.")}>
       {!native && w.imagePptxRelPath && <><button onClick={()=>open(w.imagePptxRelPath!)}>{t("下载纯图 PPTX","Download image PPTX")}</button>
-        <button className="primary" onClick={props.enterEditable}>{t("可编辑版","Editable version")} →</button></>}
+        {w.stage==="image_ready"&&!hasBase&&<button className="primary" disabled={blocked} onClick={()=>void convert()}>
+          {sending?t("正在提交…","Submitting…"):pending?t("已请求转换","Conversion requested"):conversionError?t("重试转换","Retry conversion"):t("生成可编辑版","Generate editable version")}</button>}
+        {hasBase&&<button onClick={props.enterEditable}>{t("查看可编辑版","View editable version")}</button>}</>}
       {native && <>{download && <button className="primary" onClick={()=>open(download)}>{t("下载可编辑 PPTX","Download editable PPTX")}</button>}
         {(!hasBase || !!changed?.length || w.stage==="converting") && <button className={download?"":"primary"} disabled={blocked} onClick={()=>void convert()}>
           {w.stage==="converting"?t("继续转换","Resume conversion"):hasBase?t("更新全部变更页","Update changed slides"):t("生成可编辑 PPTX","Generate editable PPTX")}</button>}</>}</Footer>

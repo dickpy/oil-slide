@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,7 +14,8 @@ import sys
 import tempfile
 import uuid
 from types import SimpleNamespace
-from slide_brand import list_brands, save_brand, attach_brand, brand_inputs, applies, logo_box
+from slide_brand import (list_brands, save_brand, attach_brand, presentation_inputs,
+                         applies, logo_box, library, PRESENTATION_LOGO)
 
 
 STATE = "slide-workflow.json"
@@ -81,7 +83,15 @@ def lock(root):
         handle.close()
 
 
-def canvas_image(src, out, ratio):
+def header_height(height):
+    return round(height * .11)
+
+
+def header_enabled(state):
+    return bool((state.get("presentation") or {}).get("headerEnabled"))
+
+
+def canvas_image(src, out, ratio, *, header=False):
     from io import BytesIO
     from PIL import Image, ImageOps
     with Image.open(src) as raw:
@@ -90,34 +100,74 @@ def canvas_image(src, out, ratio):
         # Normalize before showing a candidate. Later reuse this exact PNG with no
         # scaling/redrawing. If a provider returns a different aspect ratio, keep
         # all the slide text; pad rather than cropping or distorting.
+        full_width, full_height = CANVASES[ratio]
+        top = header_height(full_height) if header else 0
         image = ImageOps.exif_transpose(raw).convert("RGBA")
-        image = ImageOps.contain(image, CANVASES[ratio], method=Image.Resampling.LANCZOS)
+        image = ImageOps.contain(image, (full_width, full_height - top), method=Image.Resampling.LANCZOS)
         color = image.getpixel((0, 0))
-        bg = Image.new("RGB", CANVASES[ratio], color[:3] if color[3] == 255 else "white")
-        bg.paste(image, ((bg.width - image.width) // 2, (bg.height - image.height) // 2), image)
+        bg = Image.new("RGB", (full_width, full_height), color[:3] if color[3] == 255 else "white")
+        bg.paste(image, ((full_width - image.width) // 2, top + (full_height - top - image.height) // 2), image)
         buf = BytesIO()
         bg.save(buf, format="PNG")
         atomic_write(out, buf.getvalue())
 
 
-def logo_file(root, brand):
-    return inside(root, f"assets/brand-presets/{brand['id']}/logo.png")
+def setup_presentation(root, value):
+    need(isinstance(value, dict), "Invalid presentation settings")
+    header, enabled = value.get("headerEnabled"), value.get("logoEnabled")
+    need(type(header) is bool and type(enabled) is bool, "Invalid presentation switches")
+    logo, materials = value.get("logoId"), value.get("materialIds")
+    need(isinstance(materials, list) and len(materials) <= 8, "Choose up to eight reference images")
+    valid_key = lambda key: isinstance(key, str) and bool(re.fullmatch("[0-9a-f]{64}", key))
+    need(all(valid_key(key) for key in materials) and (logo is None or valid_key(logo)),
+         "Invalid presentation image identifier")
+    need(not enabled or logo is not None, "Upload a logo before enabling it")
+    materials = list(dict.fromkeys(materials))
+    sources = library().parent.resolve() / "images"
+    # A committed project is portable even if the global image is later removed.
+    for key in dict.fromkeys([*materials, *([logo] if logo else [])]):
+        target = inside(root, f"assets/presentation-inputs/{key}.png")
+        if not target.is_file():
+            src = sources / f"{key}.png"
+            need(src.resolve().is_relative_to(sources) and src.is_file(), "Selected presentation image is missing")
+            need(src.stat().st_size <= 20 << 20, "Selected presentation image is too large")
+            data = src.read_bytes()
+            need(len(data) <= 20 << 20 and hashlib.sha256(data).hexdigest() == key,
+                 "Selected presentation image is invalid")
+            atomic_write(target, data)
+        need(digest(target) == key, "Project presentation image was modified")
+    return dict(headerEnabled=header, logoEnabled=enabled, logoId=logo, materialIds=materials)
+
+
+def slide_logo(root, state, number):
+    settings = state.get("presentation")
+    if settings is not None:
+        if not settings["logoEnabled"]:
+            return None
+        key = settings["logoId"]
+        logo = inside(root, f"assets/presentation-inputs/{key}.png")
+        need(digest(logo) == key, "Project logo was modified")
+        return logo, PRESENTATION_LOGO, "Company Logo"
+    brand = state.get("brand")
+    if applies(brand, number):
+        return inside(root, f"assets/brand-presets/{brand['id']}/logo.png"), brand["logoPlacement"], f"{brand['name']} · Logo"
+    return None
 
 
 def clean_file(root, state, image, number):
-    if not applies(state.get("brand"), number):
+    if slide_logo(root, state, number) is None:
         return image
     clean = inside(root, f"assets/logo-backgrounds/{digest(image)}.png")
     need(clean.is_file(), f"Missing logo-free artwork for page {number}")
     return clean
 
 
-def place_logo(root, state, clean, out):
+def place_logo(root, mark_config, clean, out):
     from io import BytesIO
     from PIL import Image
-    brand = state["brand"]
-    with Image.open(clean) as page, Image.open(logo_file(root, brand)) as logo:
-        x, y, w, h = logo_box(brand["logoPlacement"], page.size, logo.size)
+    logo_path, placement, _ = mark_config
+    with Image.open(clean) as page, Image.open(logo_path) as logo:
+        x, y, w, h = logo_box(placement, page.size, logo.size)
         mark = logo.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
         merged = page.convert("RGB")
         merged.paste(mark, (x, y), mark)
@@ -130,32 +180,34 @@ def place_logo(root, state, clean, out):
 
 
 def import_artwork(root, state, number, image, out):
-    if not applies(state.get("brand"), number):
-        canvas_image(image, out, state["ratio"])
+    logo = slide_logo(root, state, number)
+    if logo is None:
+        canvas_image(image, out, state["ratio"], header=header_enabled(state))
         return
     with tempfile.TemporaryDirectory() as tmp:
         clean = Path(tmp) / "normalized.png"
-        canvas_image(image, clean, state["ratio"])
-        place_logo(root, state, clean, out)
+        canvas_image(image, clean, state["ratio"], header=header_enabled(state))
+        place_logo(root, logo, clean, out)
 
 
 def native_logos(root, state, numbers, source, out):
     """Stamp only newly reconstructed slides, before merging them into the user's file."""
     from PIL import Image
     from pptx import Presentation
-    brand = state.get("brand")
-    if not any(applies(brand, n) for n in numbers):
+    logos = [slide_logo(root, state, n) for n in numbers]
+    if not any(logos):
         return source
     pres = Presentation(source)
     need(len(pres.slides) == len(numbers), "Editable conversion returned the wrong slide count")
-    logo = logo_file(root, brand)
     canvas = CANVASES[state["ratio"]]
-    with Image.open(logo) as image:
-        box = logo_box(brand["logoPlacement"], canvas, image.size)
-    dims = [round(n * axis / px) for n, axis, px in zip(box, (pres.slide_width, pres.slide_height) * 2, canvas * 2)]
-    for slide, number in zip(pres.slides, numbers):
-        if applies(brand, number):
-            slide.shapes.add_picture(str(logo), *dims).name = f"{brand['name']} · Logo"
+    for slide, config in zip(pres.slides, logos):
+        if config is not None:
+            logo, placement, label = config
+            with Image.open(logo) as image:
+                box = logo_box(placement, canvas, image.size)
+            dims = [round(n * axis / px) for n, axis, px in zip(
+                box, (pres.slide_width, pres.slide_height) * 2, canvas * 2)]
+            slide.shapes.add_picture(str(logo), *dims).name = label
     pres.save(out)
     return out
 
@@ -329,7 +381,7 @@ Approved visual direction: {draft['style']}
 
 
 def provider_render(root, prompt, refs, state, out, a, page, *, overlay=True):
-    brand_prompt, brand_refs = brand_inputs(state, page)
+    brand_prompt, brand_refs = presentation_inputs(state, page)
     prompt += brand_prompt
     # Keep the style anchor first and the previously rendered page last.
     split = 1 if refs else 0
@@ -366,12 +418,15 @@ def update(root, a):
         old = json.loads(file.read_text(encoding="utf-8")) if file.is_file() else None
         need(not old or old["stage"] == "outline_review", "The outline has already been approved")
         brand = (old or {}).get("brand")
+        presentation = (old or {}).get("presentation")
         if a.cmd == "edit-outline":
             data = json.loads(a.file.read_text(encoding="utf-8"))
             need(old and old["outlineRevision"] == data["revision"], "The outline changed. Refresh and reapply your changes.")
             pages = validate_outline(data["pages"])
             ratio = old["ratio"]
-            if "brandId" in data:
+            if "presentation" in data:
+                presentation = setup_presentation(root, data["presentation"])
+            elif "brandId" in data:
                 brand = attach_brand(root, data["brandId"]) if data["brandId"] else None
         else:
             pages = read_outline(a.file)
@@ -383,6 +438,9 @@ def update(root, a):
         if brand:
             state["brand"] = brand
             identity.append(brand["id"])
+        if presentation is not None:
+            state["presentation"] = presentation
+            identity.append(presentation)
         state["outlineRevision"] = hashlib.sha256(json.dumps(
             identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
     else:
@@ -463,7 +521,7 @@ def update(root, a):
     elif a.cmd == "page-prompt":
         need(stage == "production", "Confirm a visual draft before producing pages")
         job = production_prompt(root, state, a.number)
-        guidelines, references = brand_inputs(state, a.number)
+        guidelines, references = presentation_inputs(state, a.number)
         return dict(job, prompt=job["prompt"] + guidelines, materialReferences=references)
     elif a.cmd in {"add-page", "render-page"}:
         need(stage == "production", "Confirm a visual draft before recording final images")
@@ -480,6 +538,9 @@ def update(root, a):
             if pending:
                 refs.append(clean_file(root, state, inside(root, pending["previous"]), a.number).relative_to(root))
             provider_render(root, job["prompt"], refs, state, p, a, a.number)
+        elif getattr(a, "approved_region", False):
+            # Already normalized and composited in propose-region; use the exact reviewed image.
+            atomic_write(p, a.image.read_bytes())
         else:
             import_artwork(root, state, a.number, a.image, p)
         state["pages"][str(a.number)] = dict(path=rel, sha256=digest(p))
@@ -581,6 +642,11 @@ def update(root, a):
         need(0 <= x < right <= 1000 and 0 <= y < bottom <= 1000, "Invalid region coordinates")
         from PIL import Image, ImageDraw
         source = clean_file(root, state, checked_pages(root, state)[a.number - 1], a.number)
+        if header_enabled(state):
+            h = CANVASES[state["ratio"]][1]
+            # Intersect with the content area so a local edit cannot paint into the fixed band.
+            y = max(y, (header_height(h)*1000 + h - 1)//h)
+            need(y < bottom, "Select a region below the fixed header")
         proposal = uuid.uuid4().hex
         folder = inside(root, f"assets/region-edits/{proposal}")
         folder.mkdir(parents=True)
@@ -599,13 +665,14 @@ def update(root, a):
                 merged = original.convert("RGB")
                 merged.paste(result.crop(box), box[:2])
                 candidate = folder / "candidate.png"
-                if applies(state.get("brand"), a.number):
+                logo = slide_logo(root, state, a.number)
+                if logo is not None:
                     clean = Path(tmp) / "merged.png"
                     merged.save(clean)
-                    place_logo(root, state, clean, candidate)
+                    place_logo(root, logo, clean, candidate)
                 else:
                     merged.save(candidate)
-        state["regionProposal"] = dict(id=proposal, number=a.number, revision=a.revision, box=a.box,
+        state["regionProposal"] = dict(id=proposal, number=a.number, revision=a.revision, box=[x, y, right, bottom],
                                        feedback=a.feedback, sha256=digest(folder / "candidate.png"))
     elif a.cmd == "resolve-region":
         item = state.get("regionProposal")
@@ -626,7 +693,8 @@ def update(root, a):
             need(state.get("deckRevision") == rev + 1, "Proposal revision no longer active")
             if state["stage"] == "production":
                 if str(page) not in state["pages"]:
-                    state = update(root, SimpleNamespace(cmd="add-page", number=page, image=clean_file(root, state, candidate, page)))
+                    state = update(root, SimpleNamespace(cmd="add-page", number=page, image=candidate,
+                                                         approved_region=True))
                 state = update(root, SimpleNamespace(cmd="export-images"))
         del state["regionProposal"]
     elif a.cmd == "revise-pages":
@@ -683,7 +751,7 @@ def update(root, a):
             return dict(run=str(target), pages=0, changed=[], reused=len(pages), next=["editable-finalize"])
         if not (target / "deck_manifest.json").is_file():
             source = inside(root, IMAGE_PPTX)
-            if plan or any(applies(state.get("brand"), n) for n in changed):
+            if plan or any(slide_logo(root, state, n) for n in changed):
                 source = target.parent / "conversion-input.pptx"
                 assemble(root, dict(state, outline=[state["outline"][n-1] for n in changed]),
                          [clean_file(root, state, pages[n-1], n) for n in changed], source)

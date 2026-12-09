@@ -154,6 +154,17 @@ const regionSchema = z.object({
 const coord = z.number().int().min(0).max(1e3);
 const slideNumber = z.number().int().min(1).max(60);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const projectImageSchema = z.object({
+	id: digest,
+	name: z.string().max(120),
+	preview: z.string()
+});
+const presentationSchema = z.object({
+	headerEnabled: z.boolean(),
+	logoEnabled: z.boolean(),
+	logoId: digest.nullable(),
+	materialIds: z.array(digest).max(8)
+});
 const box = z.tuple([
 	z.number(),
 	z.number(),
@@ -239,7 +250,18 @@ const operationSchema = z.discriminatedUnion("kind", [
 		kind: z.literal("outline"),
 		revision: z.string(),
 		pages: z.array(pageSchema).min(1).max(60),
-		brandId: key.nullable()
+		brandId: key.nullable().optional(),
+		presentation: presentationSchema.optional()
+	}),
+	z.object({
+		kind: z.literal("project-images"),
+		offset: z.number().int().min(0).max(1e5).optional(),
+		selected: z.array(digest).max(9).optional()
+	}),
+	z.object({
+		kind: z.literal("upload-project-image"),
+		name: z.string().trim().min(1).max(120),
+		data: z.string().min(1).max(4194304)
 	}),
 	z.object({
 		kind: z.literal("region"),
@@ -290,6 +312,9 @@ const reviewResultSchema = z.object({
 	brand: brandSchema.optional(),
 	busy: z.boolean().optional(),
 	error: z.string().optional(),
+	images: z.array(projectImageSchema).optional(),
+	image: projectImageSchema.optional(),
+	nextOffset: z.number().nullable().optional(),
 	editor: editorSchema.optional(),
 	version: digest.optional(),
 	native: nativePageSchema.optional(),
@@ -341,6 +366,7 @@ const workflowStateOnDiskSchema = z.object({
 	ratio: z.string().optional(),
 	outline: workflowOutlineSchema,
 	brand: brandSchema.optional(),
+	presentation: presentationSchema.optional(),
 	regionProposal: regionSchema.optional(),
 	outlineRevision: z.string().regex(/^[a-f0-9]{12}$/),
 	count: z.number().int().min(1).max(3).optional(),
@@ -357,6 +383,7 @@ const deckWorkflowSummarySchema = z.object({
 	ratio: z.string().optional(),
 	outline: workflowOutlineSchema,
 	brand: brandSchema.optional(),
+	presentation: presentationSchema.optional(),
 	regionProposal: regionSchema.optional(),
 	outlineRevision: z.string(),
 	candidateCount: z.number().optional(),
@@ -1478,6 +1505,7 @@ async function inspectWorkflow(workspaceRoot, deckDir) {
 				stage: state.stage,
 				ratio: state.ratio,
 				brand: state.brand,
+				presentation: state.presentation,
 				regionProposal: state.regionProposal,
 				outline: state.outline,
 				outlineRevision: state.outlineRevision,
@@ -1902,6 +1930,11 @@ async function runReview(assets, workspace, deck, op) {
 		];
 		const file = join(tmp, "input.json");
 		switch (op.kind) {
+			case "project-images":
+			case "upload-project-image":
+				await writeFile(file, JSON.stringify(op), { mode: 384 });
+				args.splice(0, args.length, join(assets.scriptsDir, "slide_images.py"), "--file", file);
+				break;
 			case "save-native":
 				await writeFile(file, JSON.stringify(op), { mode: 384 });
 				args.push("save-native", "--number", String(op.number), "--file", file);
@@ -1942,6 +1975,7 @@ async function runReview(assets, workspace, deck, op) {
 			windowsHide: true
 		});
 		const state = JSON.parse(stdout);
+		if (op.kind === "project-images" || op.kind === "upload-project-image") return state;
 		if (op.kind === "open-native") return { editor: state };
 		if (op.kind === "save-native" || op.kind === "render-native") return { version: state.version };
 		if (op.kind === "inspect-native") return { native: state };

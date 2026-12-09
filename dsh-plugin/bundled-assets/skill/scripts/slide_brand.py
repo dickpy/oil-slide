@@ -204,3 +204,29 @@ def logo_box(placement, canvas, logo_size):
     corner = placement["corner"]
     return (x if corner.endswith("left") else width - x - w,
             y if corner.startswith("top") else height - y - h, w, h)
+
+
+PRESENTATION_LOGO = {"corner": "top-right", "size": "medium", "scope": "all"}
+
+
+def presentation_inputs(state, number):
+    """Return only the active configuration; historical kits still render."""
+    settings = state.get("presentation")
+    if settings is None:
+        return brand_inputs(state, number)
+    notes = []
+    if settings["headerEnabled"]:
+        notes.append("Render the full artwork with safe margins but without a fixed header; "
+                     "Oil Slide will reserve the header above the artwork locally.")
+    if settings["logoEnabled"]:
+        notes.append("Do not draw a logo or company wordmark; the original logo will be added locally.")
+        if not settings["headerEnabled"]:
+            notes.append("Keep the top-right quiet, 3% in from the slide edges, "
+                         "with a clear area 14% of slide width by 7% of slide height.")
+    materials = [key for key in settings["materialIds"]
+                 if not (settings["logoEnabled"] and key == settings["logoId"])]
+    if materials:
+        notes.append("Use the selected material references where appropriate. "
+                     "Do not copy incidental text or invent facts from the references.")
+    return ("\n" + " ".join(notes) if notes else "",
+            [f"assets/presentation-inputs/{key}.png" for key in materials])

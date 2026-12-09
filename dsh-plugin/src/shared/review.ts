@@ -21,6 +21,12 @@ export const regionSchema = z.object({ id: key, number: z.number().int().positiv
 const coord = z.number().int().min(0).max(1000);
 const slideNumber = z.number().int().min(1).max(60);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const projectImageSchema = z.object({ id: digest, name: z.string().max(120), preview: z.string() });
+export const presentationSchema = z.object({
+  headerEnabled: z.boolean(), logoEnabled: z.boolean(), logoId: digest.nullable(), materialIds: z.array(digest).max(8),
+});
+export type PresentationLayout = z.infer<typeof presentationSchema>;
+export type ProjectImage = z.infer<typeof projectImageSchema>;
 const box = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 const editSchema = z.object({
   id: z.number().int().positive(), box: box.optional(), text: z.string().max(32000).optional(),
@@ -48,7 +54,9 @@ export const operationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("save-brand"), ...fields, baseId: key.optional(), logo: asset.nullable().optional(),
     logoPlacement: placement.optional(), template: asset.nullable().optional(),
     materials: z.array(z.object({ name: z.string().max(120), file: z.string().optional(), asset: asset.optional() })).max(4).optional() }),
-  z.object({ kind: z.literal("outline"), revision: z.string(), pages: z.array(pageSchema).min(1).max(60), brandId: key.nullable() }),
+  z.object({ kind: z.literal("outline"), revision: z.string(), pages: z.array(pageSchema).min(1).max(60), brandId: key.nullable().optional(), presentation: presentationSchema.optional() }),
+  z.object({ kind: z.literal("project-images"), offset: z.number().int().min(0).max(100000).optional(), selected: z.array(digest).max(9).optional() }),
+  z.object({ kind: z.literal("upload-project-image"), name: z.string().trim().min(1).max(120), data: z.string().min(1).max(4*1024*1024) }),
   z.object({ kind: z.literal("region"), revision: z.number().int().positive(), number: z.number().int().min(1).max(60),
     feedback: z.string().trim().min(1).max(4000), box: z.tuple([coord, coord, coord, coord]) }),
   z.object({ kind: z.literal("region-status") }),
@@ -63,6 +71,7 @@ const nativePageSchema = z.object({
 export type NativePage = z.infer<typeof nativePageSchema>;
 export const reviewResultSchema = z.object({
   brands: z.array(brandSchema).optional(), brand: brandSchema.optional(), busy: z.boolean().optional(), error: z.string().optional(),
+  images: z.array(projectImageSchema).optional(), image: projectImageSchema.optional(), nextOffset: z.number().nullable().optional(),
   editor: editorSchema.optional(), version: digest.optional(), native: nativePageSchema.optional(), revision: z.string().optional(),
 });
 export type OutlinePage = z.infer<typeof pageSchema>;

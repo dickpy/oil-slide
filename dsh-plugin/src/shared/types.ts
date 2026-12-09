@@ -1,4 +1,4 @@
-import type { Brand, OutlinePage, RegionProposal } from "./review.ts";
+import type { Brand, OutlinePage, RegionProposal, PresentationLayout } from "./review.ts";
 export type DeckImageKind = "slide" | "overview" | "verify" | "explore";
 
 export interface DeckSlideInfo {
@@ -16,6 +16,7 @@ export interface DeckWorkflowSummary {
   ratio?: string;
   outline: OutlinePage[];
   brand?: Brand;
+  presentation?: PresentationLayout;
   regionProposal?: RegionProposal;
   outlineRevision: string;
   candidateCount?: number;

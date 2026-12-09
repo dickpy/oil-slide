@@ -1,4 +1,4 @@
-import { pageSchema, brandSchema, regionSchema } from "./review.ts";
+import { pageSchema, brandSchema, regionSchema, presentationSchema } from "./review.ts";
 import { z } from "zod";
 
 export const emptyRequestSchema = z.object({});
@@ -36,6 +36,7 @@ export const workflowStateOnDiskSchema = z.object({
   ratio: z.string().optional(),
   outline: workflowOutlineSchema,
   brand: brandSchema.optional(),
+  presentation: presentationSchema.optional(),
   regionProposal: regionSchema.optional(),
   outlineRevision: z.string().regex(/^[a-f0-9]{12}$/),
   count: z.number().int().min(1).max(3).optional(),
@@ -52,6 +53,7 @@ export const deckWorkflowSummarySchema = z.object({
   ratio: z.string().optional(),
   outline: workflowOutlineSchema,
   brand: brandSchema.optional(),
+  presentation: presentationSchema.optional(),
   regionProposal: regionSchema.optional(),
   outlineRevision: z.string(),
   candidateCount: z.number().optional(),
