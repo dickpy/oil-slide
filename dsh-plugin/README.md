@@ -10,8 +10,8 @@ Oil Slide plugin for DeepSeek Harness. Review an outline, pick from 1–3 design
 
 ## Requirements
 
-- **DeepSeek Harness**: `>=0.2.1-rc.2 <0.3.0-0` (Web UI / Desktop profile, e.g. `web`)
-- **Node.js**: `>=22.19.0`
+- **DeepSeek Harness**: `>=0.3.0-rc.1 <0.4.0-0` (Web UI / Desktop profile, e.g. `web`)
+- **Node.js**: `>=24.22.3`
 - **Staged image PPTX**: Python `3.10+`, Pillow, requests, and python-pptx
 - **Optional editable reconstruction**: The bundled `editppt` CLI, installed from `oil-slide/vendor/image-to-editable-ppt/cli`. See [setup and verification](../oil-slide/references/staged-pptx.md#4-optional-separate-editable-pptx).
 - **Optional HTML preview and compilation**: Playwright with Chromium. Run `oil_slide_doctor` in DSH for the environment check.

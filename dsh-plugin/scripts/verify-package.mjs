@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 const archive = process.argv[2];
 assert(archive, "Pass the npm .tgz file");
 const tar = (...args) => execFileSync("tar", [...args, archive], { encoding: "utf8" });
-const files = new Set(tar("-tzf").trimEnd().split("\n"));
+const files = new Set(tar("-tzf").trimEnd().split(/\r?\n/));
 const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const packed = JSON.parse(execFileSync("tar", ["-xOzf", archive, "package/package.json"], { encoding: "utf8" }));
 assert.equal(packed.name, manifest.name);

@@ -43,7 +43,7 @@ export function NativeEditor({page, action, t, close, onSaved}: {
   const [loading,setLoading]=useState(true);
   const board=useRef<HTMLDivElement>(null);
   const upload=useRef<HTMLInputElement>(null);
-  const drag=useRef<Drag>();
+  const drag=useRef<Drag | undefined>(undefined);
   const [moving,setMoving]=useState<{id:number;box:Box}>();
   const history=useRef<Edits[]>([]);
   const alive=useRef(true);

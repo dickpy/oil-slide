@@ -1,5 +1,11 @@
 # Changelog
 
+## DeepSeek Harness 插件 0.3.3
+
+- 适配 DeepSeek Harness `0.3.0-rc.1`：更新 Cordis 4.2、React 19 与 Node.js 24.22.3 要求。
+- 修复 React 19 类型下的侧栏对象编辑器与大纲编辑器引用初始化。
+- 重新构建插件产物，并补齐 Windows 下测试的跨平台路径与超时设置。
+
 ## DeepSeek Harness 插件 0.3.2
 
 - 优化大纲、设计稿、成稿和可编辑版四步操作，支持同页设计稿并排比较。

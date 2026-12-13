@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -211,14 +211,14 @@ describe("workspace deck scanner, HTML preview inliner & doctor", () => {
         platform: "linux",
         homeDir: fakeHome,
       }),
-    ).toBe(join(xdgDir, "oil-slide", "config.json"));
+    ).toBe(posix.join(xdgDir, "oil-slide", "config.json"));
     expect(
       resolveOilSlideConfigPath({
         env: {},
         platform: "darwin",
         homeDir: fakeHome,
       }),
-    ).toBe(join(fakeHome, ".config", "oil-slide", "config.json"));
+    ).toBe(posix.join(fakeHome, ".config", "oil-slide", "config.json"));
     expect(
       resolveOilSlideConfigPath({
         env: { APPDATA: appData },

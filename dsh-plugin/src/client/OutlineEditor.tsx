@@ -29,7 +29,7 @@ export function OutlineEditor(props: StageProps) {
   const [fault,setFault] = useState("");
   const drag = useRef("");
   const revision = useRef(w.outlineRevision);
-  const previousRevision = useRef<string>();
+  const previousRevision = useRef<string | undefined>(undefined);
   const original = useRef(initialDraft(props));
   const { rows, presentation, count, sample } = draft;
   const index = Math.max(0, rows.findIndex(r=>r.key === selected));
