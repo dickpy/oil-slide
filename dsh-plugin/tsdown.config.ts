@@ -41,7 +41,7 @@ function inlineCssPlugin() {
         PROJECT_ROOT,
         id.slice(CSS_PREFIX.length, -CSS_SUFFIX.length),
       );
-      const css = await readFile(file, "utf8");
+      const css = (await readFile(file, "utf8")).replace(/\r\n?/g, "\n");
       const tagId = `${CSS_ID}/${basename(file)}`;
       const registry = resolve(PROJECT_ROOT, "src/client/pluginCss.ts");
       return [
